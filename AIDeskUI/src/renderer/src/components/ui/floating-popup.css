@@ -1,0 +1,43 @@
+.floating-popup {
+  position: fixed;
+  z-index: 1000;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 5px;
+  background: white;
+  border: 1px solid #dedede;
+  border-radius: 10px;
+  box-shadow:
+    0 9px 30px #0000001a,
+    0 2px 5px #0000000a;
+  -webkit-app-region: no-drag;
+  color: #333;
+}
+.floating-popup [role='menuitem'] {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 8px 9px;
+  gap: 8px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.floating-popup [role='menuitem'] > svg {
+  width: 15px;
+  height: 15px;
+  color: #808080;
+}
+.floating-popup [role='menuitem']:focus-visible {
+  outline: none;
+  background: #f0f0f0;
+}
+.floating-popup-label {
+  display: block;
+  padding: 6px 9px 8px;
+  color: #999;
+  font-size: 10px;
+  border-bottom: 1px solid #f0f0f0;
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

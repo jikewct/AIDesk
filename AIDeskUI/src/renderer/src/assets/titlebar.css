@@ -1,0 +1,41 @@
+/* From Orca renderer/src/assets/main.css. See docs/Orca-LICENSE. */
+.titlebar {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  /* Tabs can sit in the title bar, so it paints the tab strip color. */
+  background: var(--bg-titlebar, var(--tab-bar, var(--card)));
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Reserve the same 36px header height for macOS traffic lights and sidebar chrome. */
+.titlebar-left {
+  height: var(--app-header-height);
+  min-height: var(--app-header-height);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  /* Why: in workspace view this strip sits directly above the worktree
+     sidebar — match its surface so the left column reads as one panel. */
+  background: var(--worktree-sidebar);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+[data-terminal-focus-release-surface='true'] {
+  -webkit-app-region: drag;
+}
+
+/* On macOS let the preload capture pointer events instead of AppKit swallowing them. */
+:root[data-manual-window-drag] :is(.titlebar, .titlebar-left, [data-terminal-focus-release-surface='true']) {
+  -webkit-app-region: no-drag;
+}

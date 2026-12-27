@@ -1,0 +1,7 @@
+out
+package-lock.json
+src/shared/styles
+src/shared/terminal-themes
+src/renderer/src/components/tab-bar/strip
+src/renderer/src/components/terminal-pane/terminal-xterm-overrides.css
+src/renderer/src/lib/list-interaction

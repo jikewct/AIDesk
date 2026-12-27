@@ -1,0 +1,17 @@
+{
+  "name": "aidesk-monorepo",
+  "private": true,
+  "scripts": {
+    "setup": "git submodule update --init --recursive && npm --prefix AIDeskUI ci",
+    "dev": "npm run build:runtime && npm run dev:ui",
+    "dev:ui": "npm --prefix AIDeskUI run dev",
+    "build": "npm run build:runtime && npm run build:ui",
+    "build:runtime": "cargo build --manifest-path AIDeskRuntime/Cargo.toml --locked -p aidesk-runtime --features desktop",
+    "build:ui": "npm --prefix AIDeskUI run build",
+    "start": "npm --prefix AIDeskUI start",
+    "test": "npm run test:ui && npm run test:runtime",
+    "test:ui": "npm --prefix AIDeskUI test && npm --prefix AIDeskUI run test:sdk",
+    "test:runtime": "cargo test --manifest-path AIDeskRuntime/Cargo.toml --locked -p aidesk-runtime --features desktop --lib --test terminal_cli",
+    "smoke": "npm run build && npm --prefix AIDeskUI run smoke:projects"
+  }
+}

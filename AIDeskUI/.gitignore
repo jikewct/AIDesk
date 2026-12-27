@@ -1,0 +1,6 @@
+.DS_Store
+.orca/
+/codex/gamma_vis/.vscode/
+
+node_modules/
+out/

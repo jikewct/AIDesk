@@ -1,0 +1,279 @@
+import { projectError } from '../../store/projects'
+import { ProjectRow } from './ProjectRow'
+import { useState, useEffect } from 'react'
+import {
+  ChevronRight,
+  Laptop,
+  Monitor,
+  MonitorPlay,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Settings,
+  PanelLeft,
+  Plus
+} from 'lucide-react'
+import { AccountButton, DeviceActions } from '../account/Account'
+import { FloatingPopup } from '../ui/FloatingPopup'
+import {
+  canOpenTerminal,
+  LOCAL_MACHINE,
+  type Machine,
+  type ViewerUpdate
+} from '../../../../shared/api'
+import { useScrolledUnder } from '../../lib/list-interaction/use-scrolled-under'
+import { useDesk } from '../../store/workspace'
+
+export const labels = {
+  online: '在线',
+  offline: '离线',
+  unknown: '状态未知',
+  unreachable: '探测未响应'
+}
+
+export function Sidebar({ hide, settings }: { hide: () => void; settings: () => void }) {
+  const {
+    machines,
+    account,
+    tasks,
+    target,
+    select,
+    refresh,
+    refreshProjects,
+    projectErrors,
+    busy,
+    warning,
+    editTask
+  } = useDesk()
+  const [viewers, setViewers] = useState<Record<string, ViewerUpdate>>({})
+  useEffect(
+    () =>
+      window.desk.viewer.subscribe((update) => {
+        setViewers((previous) => ({ ...previous, [update.id]: update }))
+      }),
+    []
+  )
+  async function openViewer(machine: Machine) {
+    if (!machine.endpointId || !account) return
+    const id = machine.id
+    try {
+      await window.desk.viewer.open({
+        machineId: id,
+        endpointId: machine.endpointId,
+        scope: account.scope
+      })
+    } catch (error) {
+      setViewers((previous) => ({
+        ...previous,
+        [id]: { id, state: previous[id]?.state ?? 'failed', error: projectError(error) }
+      }))
+    }
+  }
+  const [menu, setMenu] = useState<{
+    id: string
+    anchor: HTMLElement
+    point: { x: number; y: number }
+  }>()
+  const selectedDevice = machines.find((m) => m.id === menu?.id)
+  const [query, search] = useState('')
+  const [folded, fold] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('aidesk-folded') || '[]')
+    } catch {
+      return []
+    }
+  })
+  useEffect(() => localStorage.setItem('aidesk-folded', JSON.stringify(folded)), [folded])
+  const [sentinel, scrolled] = useScrolledUnder()
+  const filter = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase())
+  return (
+    <aside>
+      <header className="titlebar-left">
+        <strong>AIDesk</strong>
+        <button title="收起侧栏" onClick={hide}>
+          <PanelLeft />
+        </button>
+      </header>
+      <label className="search">
+        <Search />
+        <input
+          aria-label="搜索设备、项目或会话"
+          placeholder="搜索设备、项目或会话"
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
+        <kbd>⌕</kbd>
+      </label>
+      <div className="heading device-heading">
+        <b>设备</b>
+        <button title="刷新设备" onClick={() => refresh()}>
+          <RefreshCw className={busy ? 'spin' : ''} />
+        </button>
+      </div>
+      <div className={'tree scrollbar-sleek ' + (scrolled ? 'scrolled' : '')}>
+        <div ref={sentinel} />
+        {machines.map((m) => {
+          const local = m.id === LOCAL_MACHINE.id
+          const viewer = viewers[m.id]
+          const connecting = viewer?.state === 'connecting'
+          const active = viewer?.state === 'connected' || viewer?.state === 'paused'
+          const desktopLabel = !canOpenTerminal(m)
+            ? '设备离线'
+            : connecting
+              ? '正在连接远程桌面'
+              : active
+                ? '切换到远程桌面'
+                : '远程桌面'
+          const children = tasks.filter((t) => t.machineId === m.id)
+          const deviceMatch = filter([m.name, m.id, m.deviceCode].join(' '))
+          if (
+            !deviceMatch &&
+            !children.some((t) => filter(t.name) || t.sessions?.some((s) => filter(s.title)))
+          )
+            return null
+          const closed = folded.includes(m.id) && !query
+          return (
+            <section key={m.id} data-machine={local ? 'local' : 'remote'}>
+              <div
+                className={
+                  'machine ' + (target.machineId === m.id && !target.taskId ? 'selected' : '')
+                }
+              >
+                <button
+                  title={closed ? '展开设备' : '折叠设备'}
+                  aria-expanded={!closed}
+                  onClick={() => {
+                    if (closed) void refreshProjects(m.id)
+                    fold(closed ? folded.filter((id) => id !== m.id) : [...folded, m.id])
+                  }}
+                >
+                  <ChevronRight className={closed ? '' : 'expanded'} />
+                </button>
+                <button
+                  className="name"
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    setMenu({
+                      id: m.id,
+                      anchor: e.currentTarget,
+                      point: { x: e.clientX, y: e.clientY }
+                    })
+                  }}
+                  title={local ? '本地机器' : m.id}
+                  onClick={() => {
+                    select({ machineId: m.id })
+                    void refreshProjects(m.id)
+                    fold(folded.filter((id) => id !== m.id))
+                  }}
+                >
+                  {local ? <Laptop /> : <Monitor />}
+                  <strong>{m.name}</strong>
+                  {local && <small className="device-badge">本机</small>}
+                  {m.pending && <small className="device-badge">待关联</small>}
+                </button>
+                {!local && (
+                  <button
+                    className={'device-viewer' + (active ? ' active' : '')}
+                    title={desktopLabel + ' · ' + m.name}
+                    aria-label={m.name + ' 远程桌面'}
+                    aria-busy={connecting}
+                    disabled={!canOpenTerminal(m) || connecting}
+                    onClick={() => void openViewer(m)}
+                  >
+                    {connecting ? <LoaderCircle className="spin" /> : <MonitorPlay />}
+                  </button>
+                )}
+                <i className={m.status} title={labels[m.status]} aria-label={labels[m.status]} />
+                <button
+                  className="device-add"
+                  disabled={!canOpenTerminal(m)}
+                  title={`在 ${m.name} 新建项目`}
+                  onClick={() => {
+                    fold(folded.filter((id) => id !== m.id))
+                    editTask({ machineId: m.id, mode: 'create' })
+                  }}
+                >
+                  <Plus />
+                </button>
+              </div>
+              {viewer?.error && (
+                <div role="alert" className="device-warning">
+                  {viewer.error}
+                </div>
+              )}
+              {!closed && (
+                <div className="children task-list">
+                  {projectErrors[m.id] && canOpenTerminal(m) && (
+                    <div role="status" className="device-warning">
+                      {projectErrors[m.id]}
+                    </div>
+                  )}
+                  {children
+                    .filter(
+                      (t) =>
+                        deviceMatch ||
+                        filter(t.name) ||
+                        t.sessions?.some((item) => filter(item.title))
+                    )
+                    .map((task) => (
+                      <ProjectRow
+                        key={task.id}
+                        task={task}
+                        online={canOpenTerminal(m)}
+                        query={deviceMatch || filter(task.name) ? '' : query.trim()}
+                      />
+                    ))}
+                  {!children.length && !query && canOpenTerminal(m) && (
+                    <button
+                      className="new-task-inline"
+                      onClick={() => editTask({ machineId: m.id, mode: 'create' })}
+                    >
+                      <Plus />
+                      新建项目
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+        {query &&
+          !machines.some(
+            (m) =>
+              filter([m.name, m.id, m.deviceCode].join(' ')) ||
+              tasks.some(
+                (t) =>
+                  t.machineId === m.id &&
+                  (filter(t.name) || t.sessions?.some((s) => filter(s.title)))
+              )
+          ) && <p className="search-empty">没有匹配的设备或项目</p>}
+      </div>
+      {menu && selectedDevice && (
+        <FloatingPopup
+          label="设备操作"
+          anchor={menu.anchor}
+          point={menu.point}
+          onClose={() => setMenu(undefined)}
+        >
+          <DeviceActions
+            key={selectedDevice.id}
+            machine={selectedDevice}
+            menu
+            close={() => setMenu(undefined)}
+          />
+        </FloatingPopup>
+      )}
+      {warning && (
+        <div className="device-warning" role="status">
+          {warning}
+        </div>
+      )}
+      <div className="sidebar-footer">
+        <AccountButton />
+        <button title="终端设置" onClick={settings}>
+          <Settings />
+        </button>
+      </div>
+    </aside>
+  )
+}

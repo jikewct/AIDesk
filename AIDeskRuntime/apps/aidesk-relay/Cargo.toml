@@ -1,0 +1,9 @@
+[package]
+name = "aidesk-relay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+rc-relay = { workspace = true, features = ["server"] }

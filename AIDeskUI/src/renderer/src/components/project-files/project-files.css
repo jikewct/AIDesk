@@ -1,0 +1,333 @@
+.project-explorer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: 100%;
+  min-width: 0;
+  max-width: 42vw;
+  margin: 0;
+  border-left: 1px solid var(--border);
+  background: #fafafa;
+}
+.project-titlebar {
+  flex: none;
+  padding: 0 10px 0 13px;
+  gap: 7px;
+  background: #fafafa;
+  color: #888;
+}
+.project-titlebar > svg {
+  width: 14px;
+  height: 14px;
+}
+.project-titlebar strong {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 500;
+}
+.project-titlebar button {
+  color: #888;
+}
+.project-resizer {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  cursor: col-resize;
+  -webkit-app-region: no-drag;
+  outline: none;
+}
+.project-resizer:hover,
+.project-resizer:focus-visible {
+  background: #8883;
+}
+.project-files-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  gap: 8px;
+  text-align: center;
+}
+.project-files-empty > svg {
+  width: 26px;
+  height: 26px;
+  color: #bbb;
+}
+.project-files-empty p {
+  font-size: 11px;
+  line-height: 1.7;
+}
+.project-tree-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 9px 9px 6px 13px;
+  flex: none;
+}
+.project-tree-toolbar > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  color: #777;
+}
+.project-tree-toolbar button {
+  color: #999;
+  min-height: 23px;
+  padding: 4px;
+}
+.project-tree-toolbar svg {
+  width: 13px;
+  height: 13px;
+}
+.project-tree {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding: 0 7px 12px;
+}
+.project-node {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 26px;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: #666;
+}
+.project-node > span:not(.project-node-chevron),
+.project-node > strong {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.project-node > svg {
+  width: 13px;
+  height: 13px;
+  color: #8b8b8b;
+}
+.project-node.file-node > svg {
+  color: #83976c;
+}
+.project-node.selected {
+  background: #e9e9e9;
+  color: #222;
+}
+.project-node-chevron {
+  width: 11px;
+  display: flex;
+  flex: none;
+  color: #999;
+}
+.project-node-chevron svg {
+  width: 11px;
+  height: 11px;
+}
+.project-root {
+  color: #555;
+  padding-left: 9px;
+}
+.project-root strong {
+  font-weight: 500;
+}
+.project-node > svg.project-node-loading {
+  width: 10px;
+  height: 10px;
+  color: #aaa;
+}
+.project-tree-note {
+  font-size: 10px;
+  margin: 7px 8px;
+  color: #aaa;
+  line-height: 1.6;
+}
+.project-tree-error {
+  font-size: 10px;
+  color: #a76c63;
+  padding: 6px 7px;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.project-tree-error button {
+  font-size: 10px;
+  justify-content: flex-start;
+  min-height: 22px;
+  padding-left: 0;
+}
+.project-tree-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px 6px 13px;
+  border-top: 1px solid #eee;
+  flex: none;
+  color: #aaa;
+}
+.project-tree-footer > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10px;
+}
+.project-tree-footer button {
+  min-height: 22px;
+  padding: 4px;
+  color: #aaa;
+}
+.project-tree-footer svg {
+  width: 12px;
+  height: 12px;
+}
+.file-preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: white;
+}
+.file-preview > header {
+  display: flex;
+  min-height: 34px;
+  flex: none;
+  border-bottom: 1px solid #eee;
+  padding: 3px 13px;
+  gap: 7px;
+  color: #888;
+}
+.file-preview > header > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.file-preview > header small {
+  font-size: 10px;
+  white-space: nowrap;
+  color: #aaa;
+}
+.file-preview > header svg {
+  width: 13px;
+  height: 13px;
+}
+.file-preview > header button {
+  color: #999;
+}
+.file-preview-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 0;
+  user-select: text;
+}
+.file-preview-content pre {
+  margin: 0;
+  font:
+    12px/1.8 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  tab-size: 2;
+}
+.file-preview-numbers {
+  color: #b7b7b7;
+  padding: 0 15px;
+  text-align: right;
+  border-right: 1px solid #f3f3f3;
+  user-select: none;
+  flex: none;
+}
+.file-preview-code {
+  color: #444;
+  padding: 0 15px 14px;
+  flex: 1;
+}
+.file-preview-empty {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  color: #999;
+  font-size: 12px;
+  padding: 25px;
+  text-align: center;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.file-preview-empty > svg {
+  width: 27px;
+  height: 27px;
+  color: #bbb;
+}
+.file-preview-empty p {
+  font-size: 12px;
+}
+.file-preview-empty button {
+  border: 1px solid #ddd;
+  font-size: 11px;
+  padding: 5px 10px;
+}
+.file-preview footer {
+  padding: 5px 12px;
+  margin: 0;
+  gap: 13px;
+  border-top: 1px solid #eee;
+  font-size: 10px;
+  color: #aaa;
+  flex: none;
+  justify-content: flex-start;
+  min-height: 26px;
+}
+.project-create-dialog {
+  width: 380px;
+}
+.project-create-dialog header {
+  gap: 9px;
+}
+.project-create-dialog header > svg {
+  color: #999;
+}
+.project-create-dialog header strong {
+  flex: 1;
+  font-size: 14px;
+}
+.project-create-dialog header button {
+  color: #999;
+}
+.project-create-dialog .project-create-location {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.project-create-dialog .form-error {
+  color: #b15b5b;
+  font-size: 11px;
+  margin: 0;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,13 @@
+/target/
+.DS_Store
+.env
+.env.local
+.deploy/
+device.key
+node-ipc.json
+.device-key-*
+.orca
+*.log
+/Microsoft/
+windows-*
+__pycache__/
