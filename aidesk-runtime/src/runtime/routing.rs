@@ -1,8 +1,8 @@
 use crate::ai_service;
 use crate::{
-    device_api::protocol::validate_code,
-    project_service::Operation,
-    runtime_api::{ApiError, RuntimeApi},
+    runtime::api::device::validate_code,
+    runtime::api::project::Operation,
+    runtime::api::{ApiError, RuntimeApi},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ fn protocol() -> ApiError {
 }
 
 impl RuntimeApi {
-    pub(crate) async fn project_request(
+    pub(crate) async fn route_request(
         &self,
         method: String,
         mut params: Value,
@@ -51,7 +51,7 @@ impl RuntimeApi {
         } else {
             let op: Operation = serde_json::from_value(body).map_err(|_| invalid())?;
             if code.is_none() {
-                return self.projects.execute(op).await;
+                return op.execute(&self.projects).await;
             }
             serde_json::to_vec(&op)
         }
@@ -73,7 +73,7 @@ impl RuntimeApi {
         if request.len() > 64 * 1024 {
             return Err(invalid());
         }
-        let node = self.devices.node.upgrade().ok_or_else(network)?;
+        let node = self.node.upgrade().ok_or_else(network)?;
         let response = node
             .request_project(&target, &request)
             .await
@@ -149,7 +149,7 @@ pub(crate) async fn receive(
                 .await;
         }
         let op: Operation = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        service.projects.execute(op).await
+        op.execute(&service.projects).await
     }
     .await;
     let reply = match result {
@@ -157,7 +157,7 @@ pub(crate) async fn receive(
         Err(error) => json!({"error":error.code,"ai_version":1}),
     };
     let bytes = reply.to_string().into_bytes();
-    if bytes.len() > crate::ipc::LIMIT {
+    if bytes.len() > crate::runtime::transport::ipc::LIMIT {
         br#"{"error":"response_too_large"}"#.to_vec()
     } else {
         bytes

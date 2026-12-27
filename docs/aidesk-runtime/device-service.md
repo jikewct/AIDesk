@@ -90,5 +90,5 @@ flowchart TD
 
 - [DeviceService](../../aidesk-runtime/crates/aidesk-device/src/service.rs) 管理本机身份、会话和业务流程。
 - [AuthClient](../../aidesk-runtime/crates/aidesk-device/src/client.rs) 负责 HTTP、挑战提交、响应校验和分页。[DeviceIdentity](../../aidesk-runtime/crates/aidesk-device/src/identity.rs) 负责密钥和签名。
-- [DeviceApi](../../aidesk-runtime/src/device_api.rs) 处理 IPC 和成员同步。[Host](../../aidesk-runtime/src/host.rs) 管理后台任务，[Heartbeat](../../aidesk-runtime/src/heartbeat.rs) 调度心跳。
+- [Runtime API](../../aidesk-runtime/src/runtime/api/device.rs) 解析设备请求，[Devices](../../aidesk-runtime/src/device_service/mod.rs) 协调账号操作和成员同步。[Host](../../aidesk-runtime/src/runtime/host.rs) 管理后台任务，[Heartbeat](../../aidesk-runtime/src/device_service/heartbeat.rs) 调度心跳。
 - [服务端设备协议](../protocols/aidesk-server/http/devices.md) 定义挑战消息、设备码、绑定和在线状态。

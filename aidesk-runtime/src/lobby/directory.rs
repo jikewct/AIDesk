@@ -219,16 +219,16 @@ mod tests {
             json!({"user":user,"access_token":"a".repeat(64),"expires_at":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()+3600}),
         )?;
         store.save(client.server_origin(), &session)?;
-        let api = Arc::new(crate::device_api::DeviceApi::new(service));
-        let ipc = crate::ipc::Server::start(
+        let api = Arc::new(crate::device_service::Devices::new(service));
+        let ipc = crate::runtime::transport::ipc::Server::start(
             Arc::new(|_| anyhow::bail!("unexpected rc request")),
             &identity.key_path,
             identity.endpoint_id.clone(),
-            Arc::new(crate::runtime_api::RuntimeApi::new(api.clone())),
+            Arc::new(crate::runtime::api::RuntimeApi::new(api.clone())),
         )
         .await?;
         let state = RwLock::new(LobbyDirectory::default());
-        api.set_heartbeat_status(crate::heartbeat::Status {
+        api.set_heartbeat_status(crate::device_service::heartbeat::Status {
             state: "online".into(),
             device_code: Some("0000000001".into()),
             ..Default::default()

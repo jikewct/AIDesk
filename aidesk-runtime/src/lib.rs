@@ -1,39 +1,37 @@
 //! Local Runtime host and clients. Starting a client never starts a node.
-mod ai_client;
-mod ai_subscription;
-mod ai_transport;
-pub use ai_subscription::{AiStreamEvent, AiSubscription};
 mod ai_service;
-mod command;
-pub use ai_client::*;
-mod device_api;
-mod heartbeat;
-mod host;
-mod ipc;
-mod project_api;
-mod project_client;
+mod device_service;
 mod project_service;
-pub use project_client::ProjectClient;
-pub use project_service::{AiSession, Project};
 mod remote_service;
-mod runtime_client;
-
+mod runtime;
 #[cfg(feature = "desktop")]
 pub use aidesk_rc::desktop_bridge::SessionPhase;
 pub use aidesk_rc::{
-    CopyOptions,
-    embedded::{MonitorInfo, UiNodeInfo, WindowInfo},
+    CopyOptions, ShellKind,
+    embedded::{ExecResult, MonitorInfo, UiNodeInfo, WindowInfo},
 };
-pub use aidesk_rc::{ShellKind, embedded::ExecResult};
+pub use device_service::heartbeat::Status as HeartbeatStatus;
+pub use project_service::{AiSession, Project};
 pub use remote_service::*;
-
-pub use heartbeat::Status as HeartbeatStatus;
-pub use host::Host;
-pub use runtime_client::{
-    AccountDirectory, Login, RemoteError, RestoredSession, RuntimeClient, RuntimeInfo,
-    RuntimeStatus,
-};
-
+pub use runtime::{Host, client::*};
 #[cfg(feature = "desktop")]
 pub mod lobby;
-mod runtime_api;
+
+use serde::Serialize;
+#[derive(Debug, Serialize)]
+pub(crate) struct ServiceError {
+    pub(crate) code: &'static str,
+    pub(crate) message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<u16>,
+}
+
+impl ServiceError {
+    pub(crate) fn new(code: &'static str, message: &'static str) -> Self {
+        Self {
+            code,
+            message,
+            status: None,
+        }
+    }
+}

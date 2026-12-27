@@ -1,8 +1,8 @@
 //! A shared duplex connection per target. Only subscriptions are replayed.
 use crate::{
     AiEvent, AiStatus, RemoteError, RuntimeClient,
-    ai_transport::{read, write},
-    ipc,
+    runtime::transport::ai_stream::{read, write},
+    runtime::transport::ipc,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};

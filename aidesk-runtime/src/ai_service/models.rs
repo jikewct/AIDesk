@@ -1,5 +1,5 @@
 use super::*;
-use crate::ModelList;
+use aidesk_types::ModelList;
 use std::{path::PathBuf, time::Instant};
 
 type CacheKey = (Provider, Peer, PathBuf);
@@ -28,15 +28,7 @@ impl Cache {
             return Ok(list);
         }
         let _permit = service.permits.try_acquire().map_err(|_| busy())?;
-        let query = async {
-            match kind {
-                Provider::Codex => {
-                    let instance = service.pool.get(&path, &remote, None).await?;
-                    Ok::<_, ApiError>((codex::models(&instance).await?, "provider"))
-                }
-                Provider::ClaudeCode => Ok(claude_code::models(&path).await),
-            }
-        };
+        let query = service.pool.models(kind, &path, &remote);
         let (models, source) = tokio::select! {
             _=service.shutdown.cancelled()=>return Err(busy()),
             result=tokio::time::timeout(Duration::from_secs(10),query)=>result.map_err(|_|failed())??,

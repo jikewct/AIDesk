@@ -1,5 +1,5 @@
 //! Resolve account device codes once, then let rc own the caller's thread and stdio.
-use crate::{copy, desktop, terminal, view};
+use super::{copy, desktop, terminal, view};
 use aidesk_runtime::RuntimeClient;
 use anyhow::{Result, ensure};
 use std::path::Path;

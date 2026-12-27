@@ -66,10 +66,10 @@ impl ViewArgs {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) fn run_internal(command: &crate::Command) -> Option<Result<i32>> {
+pub(crate) fn run_internal(command: &super::Command) -> Option<Result<i32>> {
     use clap::Parser;
     match command {
-        crate::Command::RcView { arguments } => Some((|| {
+        super::Command::RcView { arguments } => Some((|| {
             let managed = arguments.first().is_some_and(|a| a == "--managed");
             let arguments = &arguments[usize::from(managed)..];
             let command = aidesk_rc::EmbeddedView::try_parse_from(
@@ -86,12 +86,12 @@ pub(crate) fn run_internal(command: &crate::Command) -> Option<Result<i32>> {
             client.view(command)?;
             Ok(0)
         })()),
-        crate::Command::RcShell { key, endpoint_id } => {
+        super::Command::RcShell { key, endpoint_id } => {
             Some(RuntimeClient::from_key(key.clone()).and_then(|client| client.shell(endpoint_id)))
         }
-        crate::Command::AudioAgent => Some(aidesk_rc::audio_agent().map(|()| 0)),
+        super::Command::AudioAgent => Some(aidesk_rc::audio_agent().map(|()| 0)),
         #[cfg(target_os = "macos")]
-        crate::Command::PrivacyCover { name } => Some(aidesk_rc::privacy_cover(name).map(|()| 0)),
+        super::Command::PrivacyCover { name } => Some(aidesk_rc::privacy_cover(name).map(|()| 0)),
         _ => None,
     }
 }

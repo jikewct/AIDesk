@@ -20,12 +20,12 @@ struct Key {
 
 type Entry = Arc<OnceCell<Arc<Instance>>>;
 #[derive(Default)]
-pub(super) struct Pool {
+pub struct Pool {
     entries: Mutex<HashMap<Key, Entry>>,
     tasks: Mutex<tokio::task::JoinSet<()>>,
 }
 impl Pool {
-    pub async fn get(
+    pub(crate) async fn get(
         &self,
         exe: &Path,
         remote: &Peer,

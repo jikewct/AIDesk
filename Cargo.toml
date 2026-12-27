@@ -6,6 +6,9 @@ members = [
     "aidesk-runtime",
     "aidesk-runtime/crates/aidesk-rc",
     "aidesk-runtime/crates/aidesk-device",
+    "aidesk-runtime/crates/aidesk-types",
+    "aidesk-runtime/crates/aidesk-storage",
+    "aidesk-runtime/crates/aidesk-agent",
     "tests/remote-control",
 ]
 default-members = [
@@ -14,6 +17,9 @@ default-members = [
     "aidesk-runtime",
     "aidesk-runtime/crates/aidesk-rc",
     "aidesk-runtime/crates/aidesk-device",
+    "aidesk-runtime/crates/aidesk-types",
+    "aidesk-runtime/crates/aidesk-storage",
+    "aidesk-runtime/crates/aidesk-agent",
 ]
 exclude = ["third_party/remote-control"]
 

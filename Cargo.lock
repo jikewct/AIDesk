@@ -76,6 +76,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aidesk-agent"
+version = "0.1.0"
+dependencies = [
+ "aidesk-types",
+ "futures-util",
+ "libc",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aidesk-device"
 version = "0.1.0"
 dependencies = [
@@ -137,14 +151,15 @@ dependencies = [
 name = "aidesk-runtime"
 version = "0.1.0"
 dependencies = [
+ "aidesk-agent",
  "aidesk-device",
  "aidesk-rc",
+ "aidesk-storage",
+ "aidesk-types",
  "anyhow",
  "axum",
  "clap",
- "futures-util",
  "getrandom 0.4.3",
- "libc",
  "rc-ident",
  "rpassword",
  "rusqlite",
@@ -154,7 +169,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -178,6 +192,30 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "aidesk-storage"
+version = "0.1.0"
+dependencies = [
+ "aidesk-device",
+ "aidesk-types",
+ "getrandom 0.4.3",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aidesk-types"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "uuid",
 ]
 
 [[package]]

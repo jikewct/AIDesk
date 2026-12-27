@@ -6,7 +6,7 @@
 
 **Viewer 由发起操作的用户侧程序管理。** 目标解析、路由和会话证明使用 Host IPC，打开窗口和接收窗口事件留在当前桌面。优先复用已有进程，沿用各平台现有的窗口实现。首版按用户常驻，只有确需未登录开机在线时才引入系统服务与用户会话代理。
 
-**当前实现** 已完成手动启动和本轮步骤 1～7。运行 `adrt host` 后，用相同数据目录执行 `adrt status` 或 `adrt lobby`。主 UI 可通过 [RuntimeClient](../../aidesk-runtime/src/runtime_client.rs) 读取状态，通过 [RemoteService](../../aidesk-runtime/src/remote_service.rs) 按设备码执行命令、打开交互终端、传输文件、操作桌面和管理 Viewer。继续轮询，订阅按后续需求评估。[实施进度与验收](#steps) 列出各接口和验收项。
+**当前实现** 已完成手动启动和本轮步骤 1～7。运行 `adrt host` 后，用相同数据目录执行 `adrt status` 或 `adrt lobby`。主 UI 可通过 [RuntimeClient](../../aidesk-runtime/src/runtime/client/mod.rs) 读取状态，通过 [RemoteService](../../aidesk-runtime/src/remote_service/mod.rs) 按设备码执行命令、打开交互终端、传输文件、操作桌面和管理 Viewer。继续轮询，订阅按后续需求评估。[实施进度与验收](#steps) 列出各接口和验收项。
 
 下文保留基线分析和后续设计。下文「现有」指已经能调用的线协议或功能，表格省略 `anyhow::Result` 外层，平台托管仍为后续设计。完整流程分为 [启动](#host)、[调用](#api)、[账号](#auth)、[设备](#device)、[心跳](#heartbeat)、[成员](#peers)、[远控](#remote)、[终端](#terminal)、[文件](#copy)、[桌面](#desktop)、[Viewer](#viewer)、[状态](#events) 和 [平台托管](#platform)。
 
@@ -14,12 +14,12 @@
 
 | 当前代码 | 具体问题 | 建议改法 |
 | --- | --- | --- |
-| [main.rs](../../aidesk-runtime/src/main.rs)、[lobby.rs](../../aidesk-runtime/src/lobby.rs)、原 `lobby/node.rs` | 两处组装 HTTP 客户端和凭据存储，大厅还要处理启动竞争 | 只允许 host 入口组装服务。大厅只连接，删除启动竞争与所有权分支 |
-| [device_api.rs](../../aidesk-runtime/src/device_api.rs) | 513 行，既解析 JSON，又管理并发、共享会话、心跳状态和节点成员 | 将协议解析、响应和错误映射移到 `api.rs`。保留一个协调对象 `Devices`，直接调用 DeviceService |
-| [runtime_client.rs](../../aidesk-runtime/src/runtime_client.rs)、[lobby/directory.rs](../../aidesk-runtime/src/lobby/directory.rs) | 调用方重复拼方法名、拆 JSON。大厅每 15 秒重新发现并查询，Host 另有 30 秒刷新 | RuntimeClient 提供具名方法，连接时校验身份，断线后重新发现。先保留轮询，事件就绪后再合并刷新 |
-| [terminal.rs](../../aidesk-runtime/src/terminal.rs)、[command.rs](../../aidesk-runtime/src/command.rs)、[copy.rs](../../aidesk-runtime/src/copy.rs) | 终端模块还要识别文件、桌面、Viewer。复制路径解析两次，命令重复构造 IPC 回调 | 提取公共目标解析，复制参数只解析一次。将 CommandClient 合入 RuntimeClient，集中构造 NodeRequest |
-| [desktop_bridge.rs](../../aidesk-runtime/src/desktop_bridge.rs)、[view.rs](../../aidesk-runtime/src/view.rs) | RuntimeDesktop 收到的会话通知目前只写 stderr | 先在 UI 进程内投递事件。仅在有跨进程观察需求时上报摘要 |
-| [host.rs](../../aidesk-runtime/src/host.rs)、[heartbeat.rs](../../aidesk-runtime/src/heartbeat.rs) | Host 已有启动回滚和任务管理，缺少独立托管和节点异常恢复 | 扩展现有 Host。先完善停止与故障检测，再接入用户级托管 |
+| [main.rs](../../aidesk-runtime/src/main.rs)、[lobby.rs](../../aidesk-runtime/src/lobby/mod.rs)、原 `lobby/node.rs` | 两处组装 HTTP 客户端和凭据存储，大厅还要处理启动竞争 | 只允许 host 入口组装服务。大厅只连接，删除启动竞争与所有权分支 |
+| [device_api.rs](../../aidesk-runtime/src/device_service/mod.rs) | 513 行，既解析 JSON，又管理并发、共享会话、心跳状态和节点成员 | 将协议解析、响应和错误映射移到 `api.rs`。保留一个协调对象 `Devices`，直接调用 DeviceService |
+| [runtime_client.rs](../../aidesk-runtime/src/runtime/client/mod.rs)、[lobby/directory.rs](../../aidesk-runtime/src/lobby/directory.rs) | 调用方重复拼方法名、拆 JSON。大厅每 15 秒重新发现并查询，Host 另有 30 秒刷新 | RuntimeClient 提供具名方法，连接时校验身份，断线后重新发现。先保留轮询，事件就绪后再合并刷新 |
+| [terminal.rs](../../aidesk-runtime/src/cli/terminal.rs)、[command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[copy.rs](../../aidesk-runtime/src/cli/copy.rs) | 终端模块还要识别文件、桌面、Viewer。复制路径解析两次，命令重复构造 IPC 回调 | 提取公共目标解析，复制参数只解析一次。将 CommandClient 合入 RuntimeClient，集中构造 NodeRequest |
+| [desktop_bridge.rs](../../aidesk-runtime/src/cli/desktop_bridge.rs)、[view.rs](../../aidesk-runtime/src/cli/view.rs) | RuntimeDesktop 收到的会话通知目前只写 stderr | 先在 UI 进程内投递事件。仅在有跨进程观察需求时上报摘要 |
+| [host.rs](../../aidesk-runtime/src/runtime/host.rs)、[heartbeat.rs](../../aidesk-runtime/src/device_service/heartbeat.rs) | Host 已有启动回滚和任务管理，缺少独立托管和节点异常恢复 | 扩展现有 Host。先完善停止与故障检测，再接入用户级托管 |
 
 ```mermaid
 flowchart LR
@@ -82,7 +82,7 @@ flowchart TD
 | `request_stop()` → `runtime.stop` | 无 | 确认收到请求，Host 随后清理资源 |
 | `Host::stop(self)` | Host 所有者调用 | `()`，释放本实例的发现文件和节点锁 |
 
-**删掉的路径**：移除 `lobby::prepare` 的服务构造、`Lobby::new/attached` 双分支、`owned`、启动失败后二次附着和停止 Host 的逻辑。将 原 `lobby/node.rs` 剩余的 IPC 适配合回 [lobby.rs](../../aidesk-runtime/src/lobby.rs)。大厅仍需要主线程事件循环和目录刷新执行器。保留 rc 自身的大厅单实例锁。配置参数 `--server`、`--no-proxy` 只配置新 Host，大厅仅用 `--data-dir` 定位实例。同步更新 README、IPC.md 与 CLI 帮助。
+**删掉的路径**：移除 `lobby::prepare` 的服务构造、`Lobby::new/attached` 双分支、`owned`、启动失败后二次附着和停止 Host 的逻辑。将 原 `lobby/node.rs` 剩余的 IPC 适配合回 [lobby.rs](../../aidesk-runtime/src/lobby/mod.rs)。大厅仍需要主线程事件循环和目录刷新执行器。保留 rc 自身的大厅单实例锁。配置参数 `--server`、`--no-proxy` 只配置新 Host，大厅仅用 `--data-dir` 定位实例。同步更新 README、IPC.md 与 CLI 帮助。
 
 **与现有 rc 对接**：[LobbyOptions](../../third_party/remote-control/apps/remote-control/src/embedded.rs) 仍要求 `key, connect, shutdown`。首版从已验证客户端取得路径，`connect` 只返回 NodeRequest，`shutdown` 传入幂等空操作。不要为此修改 rc 接口。未启动时 CLI 明确提示先运行 `adrt host` 并退出。主 UI 可显示重试按钮，均不创建密钥或启动节点。
 
@@ -362,7 +362,7 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 这里有三种不同的通信。以点击大厅中某台设备为例：
 
-1. **同进程函数调用。** [main.rs](../../aidesk-runtime/src/main.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
+1. **同进程函数调用。** [main.rs](../../aidesk-runtime/src/main.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
 2. **本机 Host IPC。** rc 调用大厅传入的 `NodeRequest` 闭包。闭包内部通过本地 IPC 把节点请求交给已运行的 Host，例如 `dial-proof`。Host 返回路由和证明，实际是否允许控制仍由对端 rc 判断。这里没有创建窗口的要求。
 3. **子进程管道。** [非 Windows 大厅](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 确实会启动用户侧 Viewer。父进程用 stdin 传临时会话密钥与证明，用 stdout 接收状态，再在父进程内调用回调。管道也是进程间通信，但不经过 Host 的 JSON 接口。
 
@@ -518,7 +518,7 @@ flowchart TD
 ### 13.4 迁移前必须解决的四件事
 
 1. **设备身份与账号凭据。** 当前 DeviceService 同时使用设备私钥和用户凭据。系统模式须分离设备签名与账号会话，系统 Host 保管机器密钥，用户侧保管个人令牌。只为既有业务挑战提供受限签名，不开放通用签名。多用户设备首版限定一个明确的绑定所有者，退出或会话变化时清理相应临时成员。迁移前明确沿用哪一份密钥，不能因服务账号的主目录变化而默默生成新设备码。
-2. **客户端发现。** [RuntimeClient::from_key](../../aidesk-runtime/src/runtime_client.rs) 目前校验本地密钥路径，[Viewer 子命令](../../aidesk-runtime/src/view.rs) 也依赖该路径。系统模式改用受保护的实例标识和会话端点，拆开用户日志、设置目录和机器密钥路径。保留现有同用户 v1，跨用户服务另做版本协商，不能放宽密钥目录权限。
+2. **客户端发现。** [RuntimeClient::from_key](../../aidesk-runtime/src/runtime/client/mod.rs) 目前校验本地密钥路径，[Viewer 子命令](../../aidesk-runtime/src/cli/view.rs) 也依赖该路径。系统模式改用受保护的实例标识和会话端点，拆开用户日志、设置目录和机器密钥路径。保留现有同用户 v1，跨用户服务另做版本协商，不能放宽密钥目录权限。
 3. **本机鉴权。** 当前回环 TCP 加发现文件 token 适用于现有信任边界。跨权限运行时建议使用 Windows 命名管道与 ACL、macOS XPC 或 Unix 域套接字及对端凭据校验。按调用者和登录会话限制方法，禁止直接跨权限透传旧 rc 文本命令。
 4. **执行权限。** 远端 exec、shell、文件读写、截图和输入必须在获授权的目标用户上下文执行。若 rc 仍在服务进程中直接执行这些操作，系统级部署应禁用相关能力。不能将 `admin` 标志解释成默认使用服务权限。
 
@@ -549,21 +549,27 @@ flowchart LR
 
 ```text
 aidesk-runtime/
+  crates/
+    aidesk-device/      账号与设备基础能力
+    aidesk-rc/          节点和远控协议
+    aidesk-storage/     项目索引、会话记录和迁移
+    aidesk-agent/       Agent 进程、协议和模型探测
+    aidesk-types/       跨层共享的数据结构
   src/
-    lib.rs             对外入口
-    host.rs            启停和后台任务所有权
-    device_api.rs      共享服务锁、会话协调与成员同步
-    device_api/protocol.rs  JSON v1 参数、分发和错误映射
-    heartbeat.rs       周期、退避和诊断
-    ipc.rs             发现、认证、帧和 rc 白名单
-    runtime_client.rs  方法调用、响应校验、状态快照
-    remote_service.rs  设备码解析、前台命令和交互终端
-    remote_service/    transfer.rs、gui.rs、viewer.rs
-    remote.rs          CLI 远控命令分派
-    command.rs         RuntimeClient 的 rc 适配方法
-    main.rs            命令解析、启动与退出码
-    terminal.rs / copy.rs / desktop.rs / view.rs
-    lobby.rs / lobby/directory.rs / desktop_bridge.rs
+    lib.rs / main.rs    库和程序入口
+    runtime/
+      host.rs           启停和后台任务所有权
+      api/              请求解析与响应适配
+      client/           RuntimeClient 和客户端业务接口
+      transport/        本地 IPC 和 AI 流
+      routing.rs        本地和远程请求路由
+      sessions.rs       会话上下文与租约适配
+    device_service/     共享账号、心跳和成员同步
+    project_service/    项目和会话管理、占用保护
+    ai_service/         Agent 会话、轮次和模型缓存
+    remote_service/     终端、传输和 Viewer 管理
+    cli/                命令解析、调用与输出
+    lobby/              大厅和设备目录
   tests/
     common/mod.rs      双节点及生命周期测试共用的设备服务夹具
     runtime_api.rs     CLI 子进程、模拟 HTTP、共享会话和目标解析
@@ -574,10 +580,10 @@ aidesk-runtime/
 
 | 现有测试 | 迁移方式 | 需要保留的覆盖 |
 | --- | --- | --- |
-| [设备模块单测](../../aidesk-runtime/src/device_api/tests.rs) 与 [CLI 集成测试](../../aidesk-runtime/tests/runtime_api.rs) | 私有状态测试保留在模块中，CLI 用例运行实际二进制并连接测试 Host | 分页、登录与绑定冲突、清凭据、重启不重绑、错误脱敏、并发写与停止 |
+| [设备模块单测](../../aidesk-runtime/src/device_service/tests.rs) 与 [CLI 集成测试](../../aidesk-runtime/tests/runtime_api.rs) | 私有状态测试保留在模块中，CLI 用例运行实际二进制并连接测试 Host | 分页、登录与绑定冲突、清凭据、重启不重绑、错误脱敏、并发写与停止 |
 | [生命周期](../../aidesk-runtime/tests/host_lifecycle.rs) 与 [双节点](../../aidesk-runtime/tests/remote_flow.rs) | 生命周期与双节点分开。用现有 IPC 的 code、paste、peek 做测试配对，无需访问私有节点句柄 | 节点锁、启动回滚、未授权拒绝、命令退出码、嵌套二进制复制。双节点用例要求非回环 IPv4 |
-| [ipc.rs](../../aidesk-runtime/src/ipc.rs)、[heartbeat.rs](../../aidesk-runtime/src/heartbeat.rs) 相关测试 | 传输层假节点、白名单函数、短周期注入和内部锁时序保留模块单测 | 无需公开原始节点回调、测试时钟或锁 |
-| [大厅](../../aidesk-runtime/src/lobby.rs)、[目录](../../aidesk-runtime/src/lobby/directory.rs)、[桌面桥接](../../aidesk-runtime/src/desktop_bridge.rs) | 删除大厅自建节点成功的旧预期。用进程测试验证缺少 Host 和退出行为，私有目录转换与回调保留单测 | 无 Host 不创建身份，关闭大厅后 IPC 仍可用，窗口启动参数原样传递 |
+| [ipc.rs](../../aidesk-runtime/src/runtime/transport/ipc.rs)、[heartbeat.rs](../../aidesk-runtime/src/device_service/heartbeat.rs) 相关测试 | 传输层假节点、白名单函数、短周期注入和内部锁时序保留模块单测 | 无需公开原始节点回调、测试时钟或锁 |
+| [大厅](../../aidesk-runtime/src/lobby/mod.rs)、[目录](../../aidesk-runtime/src/lobby/directory.rs)、[桌面桥接](../../aidesk-runtime/src/cli/desktop_bridge.rs) | 删除大厅自建节点成功的旧预期。用进程测试验证缺少 Host 和退出行为，私有目录转换与回调保留单测 | 无 Host 不创建身份，关闭大厅后 IPC 仍可用，窗口启动参数原样传递 |
 | [现有 tests](../../aidesk-runtime/tests) | 沿用三个 CLI 文件及默认、desktop 两套构建 | 缺 Host 不创建身份、不提示密码，内部命令隐藏 |
 
 集成测试和命令行均通过 `Host::start(service, allowed)` 启动节点。测试使用内存凭据、临时目录和本机 HTTP，避免触碰真实系统凭据。需要私有访问的单测可放在相应模块的 `tests.rs`。[双 Host 文件会话测试](../../aidesk-runtime/tests/remote_flow/file_sessions.rs) 连接独立的本地账号服务和 MySQL，验证跨目录隔离、重启、退出、撤销及远控。

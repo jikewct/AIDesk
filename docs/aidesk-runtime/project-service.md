@@ -24,7 +24,7 @@ flowchart TD
     L --> M
 ```
 
-沿用 [RuntimeClient](../../aidesk-runtime/src/runtime_client.rs) 和 [RemoteService](../../aidesk-runtime/src/remote_service.rs) 的调用方式。使用 `client.projects(device_code: Option<&str>)`，返回轻量的 `ProjectClient`。构造时只记录目标，每次调用经同一 Host 处理。下面两个调用展示相同的业务流程。
+沿用 [RuntimeClient](../../aidesk-runtime/src/runtime/client/mod.rs) 和 [RemoteService](../../aidesk-runtime/src/remote_service/mod.rs) 的调用方式。使用 `client.projects(device_code: Option<&str>)`，返回轻量的 `ProjectClient`。构造时只记录目标，每次调用经同一 Host 处理。下面两个调用展示相同的业务流程。
 
 ```rust
 async fn open_project(client: &RuntimeClient, device_code: Option<&str>, path: &str)
@@ -84,7 +84,7 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 ### 路径与持久化
 
 - 路径按目标系统的绝对路径传递，控制端原样转发。由目标 Host 检查目录存在、可访问并解析符号链接，按目标文件系统的路径等价规则去重。ID 为首次登记时生成的稳定随机字符串。名称、路径和设备码均不充当 ID。
-- Host 按需打开单个 SQLite 连接，在阻塞线程中串行操作。通过路径唯一约束和 UPSERT 复用项目，排序字段保证同一秒内的多次操作顺序稳定。[表结构](../../aidesk-runtime/src/project_service/schema.sql) 使用 `PRAGMA user_version` 管理版本。版本 2 为会话添加可空的 `model` 和 `reasoning_effort`，首次打开版本 1 的数据库时自动在事务内迁移。数据库损坏或版本过高时仅项目接口报错。
+- Host 按需打开单个 SQLite 连接，在阻塞线程中串行操作。通过路径唯一约束和 UPSERT 复用项目，排序字段保证同一秒内的多次操作顺序稳定。[表结构](../../aidesk-runtime/crates/aidesk-storage/src/schema.sql) 使用 `PRAGMA user_version` 管理版本。版本 2 为会话添加可空的 `model` 和 `reasoning_effort`，首次打开版本 1 的数据库时自动在事务内迁移。数据库损坏或版本过高时仅项目接口报错。
 - 首次建表和导入旧版 `projects.json` 在同一事务内完成。保留原 ID、显示名、会话归属、隐藏状态和顺序，失败时回滚并允许修复后重试。成功后保留原文件，重启不会再次导入。旧索引没有聊天正文，导入无需访问各项目目录。
 - 创建会话时先在事务内插入元数据，再以独占方式创建项目内的空 JSONL 文件，最后提交。文件创建失败会回滚元数据。数据库和文件系统无法共用事务，进程异常退出可能留下未登记的空文件。项目接口不读取正文，也不自动清理已有文件。
 - 列表读取索引，避免逐个访问磁盘。目录失效时仍能查看索引和移除项目。打开、创建会话和实际执行前校验目录，失效返回新增错误码 `path_unavailable`，禁止回退到 Host 工作目录。目录移动后按新路径打开为新项目。
@@ -98,7 +98,7 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 
 ### 远程路由与授权
 
-现有 [IPC](../../aidesk-runtime/src/ipc.rs) 仅监听本机回环地址。[设备服务](device-service.md) 可查询设备，[远控链路](runtime-command-architecture.md) 提供对端连接和授权。跨 Host 的项目请求使用 [rc 项目通道](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)。
+现有 [IPC](../../aidesk-runtime/src/runtime/transport/ipc.rs) 仅监听本机回环地址。[设备服务](device-service.md) 可查询设备，[远控链路](runtime-command-architecture.md) 提供对端连接和授权。跨 Host 的项目请求使用 [rc 项目通道](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)。
 
 1. 本机 Host 每次通过 DeviceService 查询设备码，确认账号有权访问并取得 `endpoint_id`。恢复已保存的选择时用 `expect_endpoint` 传入 `expected_endpoint_id`，若目标变化，停止调用并提示重新选择。
 2. rc 通过 `aidesk/project/1` 协议协商项目请求与响应。目标 Host 校验对端身份和项目访问授权后才允许读取或修改，同账号已绑定设备自动获得全部项目、会话及 AI 权限。仅在线不授予权限。其他设备可由目标机在启动时通过 `host --allow-projects <控制端 endpoint_id>` 单独授予全部项目和会话摘要管理权限，Host 退出时失效。AI 执行另行授权。
@@ -107,7 +107,7 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 
 ## 代码入口与验收
 
-- [RuntimeApi](../../aidesk-runtime/src/runtime_api.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/project_client.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/project_api.rs) 校验设备后交给本机服务或远端 Host。
-- [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) 负责索引读写、项目和会话的生命周期。[本机集成测试](../../aidesk-runtime/tests/projects.rs) 覆盖并发打开、重启恢复、跨项目隔离和损坏文件保护。
+- [RuntimeApi](../../aidesk-runtime/src/runtime/api/mod.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/runtime/client/project.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/runtime/routing.rs) 校验设备后交给本机服务或远端 Host。
+- [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) 负责项目与会话的生命周期和占用保护。[ProjectStore](../../aidesk-runtime/crates/aidesk-storage/src/lib.rs) 管理 SQLite 连接与索引读写。[本机集成测试](../../aidesk-runtime/tests/projects.rs) 覆盖并发打开、重启恢复、跨项目隔离和损坏文件保护。
 - [双 Host 测试](../../aidesk-runtime/tests/remote_flow.rs) 使用模拟账号目录和真实 rc 连接，验证目标身份、独立授权和两台设备的数据隔离。
 - [AI 集成测试](../../aidesk-runtime/tests/ai_flow.rs) 验证原生会话恢复、运行中移除保护和取消。

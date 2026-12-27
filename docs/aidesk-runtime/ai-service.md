@@ -143,7 +143,7 @@ sequenceDiagram
 
 ## 5. 存储、回放与数据边界
 
-复用现有 [SQLite 表](../../aidesk-runtime/src/project_service/schema.sql)，`AiSession` 公开可空的模型和推理强度默认值。状态与历史从项目文件恢复，内存保留进程池、订阅、活跃轮次、末尾序号和稀疏文件偏移。大量历史按偏移分段读取，避免每次轮询扫描整个文件。
+复用现有 [SQLite 表](../../aidesk-runtime/crates/aidesk-storage/src/schema.sql)，`AiSession` 公开可空的模型和推理强度默认值。状态与历史从项目文件恢复，内存保留进程池、订阅、活跃轮次、末尾序号和稀疏文件偏移。大量历史按偏移分段读取，避免每次轮询扫描整个文件。
 
 | 保存位置 | 内容 |
 | --- | --- |
@@ -196,21 +196,19 @@ sequenceDiagram
 
 ## 7. 代码布局与实施顺序
 
-实现在 `aidesk-runtime/src/` 下。
+代码分布在 `aidesk-runtime/` 下，跨服务协作见[项目结构优化方案](../项目结构优化方案.md)。
 
 ```text
-ai_client.rs              RuntimeClient::ai、会话句柄和事件读取
-ai_subscription.rs        客户端复用、心跳和断线补读
-ai_transport.rs           持续连接、订阅和远程转发
-project_api.rs            项目与 AI 共用的设备寻址和授权
-ai.rs                     CLI 命令
-ai_service/
-  mod.rs                  轮次调度、活动任务、取消与关停
-  transcript.rs           项目内 JSONL 追加、游标和恢复
-  provider.rs             提供方约定、事件类型和错误映射
-  codex.rs                Codex App Server 适配
-  codex_pool.rs           常驻进程池与消息分发
-  claude_code.rs          Claude Code CLI 适配
+src/cli/ai.rs                       命令行入口
+src/runtime/client/ai.rs            RuntimeClient::ai 和会话句柄
+src/runtime/client/subscription.rs  客户端复用、心跳和断线补读
+src/runtime/transport/ai_stream.rs  持续连接、订阅和远程转发
+src/runtime/routing.rs              项目和 AI 设备寻址、转发和权限检查
+src/runtime/sessions.rs             会话上下文、占用租约和恢复标识适配
+src/ai_service/                     轮次调度、并发、模型缓存、取消与关停
+crates/aidesk-agent/src/            Provider 协议、进程池、模型探测和进程回收
+crates/aidesk-storage/src/          会话索引、JSONL 追加、游标和恢复
+crates/aidesk-types/src/            跨层共享的会话、模型和事件类型
 ```
 
 | 阶段 | 验收标准 |

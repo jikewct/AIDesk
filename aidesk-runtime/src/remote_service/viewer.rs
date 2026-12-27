@@ -127,11 +127,7 @@ impl RemoteService<'_> {
         let mut command = Command::new(exe);
         command
             .args(["__rc-view", "--managed"])
-            .args(options.arguments(
-                &device.endpoint_id,
-                &device.name,
-                &self.client.identity().key_path,
-            ));
+            .args(options.arguments(&device.endpoint_id, &device.name, self.key));
         launch(target, command)
     }
 }

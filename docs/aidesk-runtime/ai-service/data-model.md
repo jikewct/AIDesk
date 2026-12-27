@@ -24,7 +24,7 @@
 
 ## 2. 定位与授权
 
-`ai_sessions.id` 已是 [SQLite 独立主键](../../../aidesk-runtime/src/project_service/schema.sql)。会话级请求使用 `session_id` 查询所属项目，内部仍检查项目、会话的可见性和调用权限。通常的读取可以使用以下关联条件。
+`ai_sessions.id` 已是 [SQLite 独立主键](../../../aidesk-runtime/crates/aidesk-storage/src/schema.sql)。会话级请求使用 `session_id` 查询所属项目，内部仍检查项目、会话的可见性和调用权限。通常的读取可以使用以下关联条件。
 
 ```sql
 SELECT s.id, s.project_id, s.provider, s.resume_id, p.path

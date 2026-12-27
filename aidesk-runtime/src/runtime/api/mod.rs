@@ -1,23 +1,54 @@
 //! JSON IPC shared by device and project operations.
-use crate::{device_api::DeviceApi, project_service::ProjectService};
-use serde::{Deserialize, Serialize};
+use crate::{device_service::Devices, project_service::ProjectService};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+pub(crate) mod device;
+pub(super) mod project;
+pub(crate) use super::ApiError;
 pub(crate) struct RuntimeApi {
+    pub node: std::sync::Weak<aidesk_rc::RcService>,
+    pub stop_requested: Arc<tokio::sync::Notify>,
     pub ai: Arc<crate::ai_service::AIService>,
-    pub devices: Arc<DeviceApi>,
+    pub devices: Arc<Devices>,
     pub projects: Arc<ProjectService>,
 }
 impl RuntimeApi {
-    pub(crate) fn new(devices: Arc<DeviceApi>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(devices: Arc<Devices>) -> Self {
+        Self::with_node(devices, Default::default())
+    }
+    pub(crate) fn with_node(
+        devices: Arc<Devices>,
+        node: std::sync::Weak<aidesk_rc::RcService>,
+    ) -> Self {
         let path = devices.identity().key_path.with_file_name("projects.db");
-        let projects = Arc::new(ProjectService::new(path));
+        let projects = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(path)));
+        let account_codex = std::env::var("AIDESK_ALLOW_ACCOUNT_CODEX").as_deref() == Ok("1");
+        let access_node = node.clone();
         Self {
             ai: Arc::new(crate::ai_service::AIService::new(
-                projects.clone(),
-                devices.node.clone(),
+                Arc::new(super::sessions::ProjectSessions(projects.clone())),
+                move |remote| {
+                    use aidesk_agent::provider::Access;
+                    // Recheck live membership even on an already authorized stream.
+                    match remote {
+                        None => Access::Local,
+                        Some(peer)
+                            if account_codex
+                                && access_node
+                                    .upgrade()
+                                    .is_some_and(|n| n.is_account_peer(peer)) =>
+                        {
+                            Access::Account
+                        }
+                        Some(_) => Access::Isolated,
+                    }
+                },
             )),
+            node,
+            stop_requested: Default::default(),
             devices,
             projects,
         }
@@ -25,7 +56,7 @@ impl RuntimeApi {
 }
 
 pub(crate) const VERSION: u32 = 1;
-pub(super) const METHODS: &[&str] = &[
+pub(crate) const METHODS: &[&str] = &[
     "ai.connect",
     "ai.subscribe",
     "ai.unsubscribe",
@@ -81,24 +112,6 @@ fn empty_params() -> Value {
     json!({})
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct ApiError {
-    pub(crate) code: &'static str,
-    pub(crate) message: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<u16>,
-}
-
-impl ApiError {
-    pub(crate) fn new(code: &'static str, message: &'static str) -> Self {
-        Self {
-            code,
-            message,
-            status: None,
-        }
-    }
-}
-
 impl RuntimeApi {
     pub(crate) async fn request(&self, text: &str) -> String {
         let value: Value = match serde_json::from_str(text) {
@@ -133,9 +146,9 @@ impl RuntimeApi {
             if (request.method.starts_with("project.") || request.method.starts_with("ai."))
                 && METHODS.contains(&request.method.as_str())
             {
-                return self.project_request(request.method, request.params).await;
+                return self.route_request(request.method, request.params).await;
             }
-            self.devices.dispatch(&request.method, request.params).await
+            self.dispatch(&request.method, request.params).await
         }
         .await;
         Self::reply(id, result)
@@ -147,10 +160,48 @@ impl RuntimeApi {
             Err(error) => json!({"version": VERSION, "id": id, "error": error}),
         };
         let reply = response.to_string();
-        if reply.len() > crate::ipc::LIMIT {
+        if reply.len() > crate::runtime::transport::ipc::LIMIT {
             json!({"version":VERSION,"id":response["id"],"error":ApiError::new("response_too_large", "Runtime API response exceeds the IPC size limit")}).to_string()
         } else {
             reply
+        }
+    }
+}
+
+impl RuntimeApi {
+    async fn dispatch(&self, method: &str, value: Value) -> Result<Value, ApiError> {
+        match method {
+            "runtime.status" => {
+                device::validate_empty(value)?;
+                let (user, heartbeat) = self.devices.snapshot();
+                Ok(json!(crate::RuntimeStatus {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    endpoint_id: self.devices.identity().endpoint_id.clone(),
+                    device_code: heartbeat.device_code.clone(),
+                    user,
+                    heartbeat,
+                    node_running: self.node.upgrade().is_some_and(|rc| !rc.is_closed()),
+                }))
+            }
+            "runtime.info" => {
+                device::validate_empty(value)?;
+                Ok(json!({
+                    "api_version": VERSION, "runtime_version": env!("CARGO_PKG_VERSION"),
+                    "server_origin": self.devices.origin, "endpoint_id": self.devices.identity().endpoint_id,
+                    "methods": METHODS, "heartbeat": self.devices.heartbeat_status(),
+                }))
+            }
+            "runtime.stop" => {
+                device::validate_empty(value)?;
+                // IPC drains this response and all accepted writes before closing.
+                self.stop_requested.notify_one();
+                Ok(Value::Null)
+            }
+            _ => {
+                self.devices
+                    .execute(crate::device_service::Operation::parse(method, value)?)
+                    .await
+            }
         }
     }
 }

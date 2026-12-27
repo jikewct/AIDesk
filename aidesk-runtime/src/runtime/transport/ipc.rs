@@ -1,6 +1,6 @@
 #[cfg(test)]
-use crate::device_api::DeviceApi;
-use crate::runtime_api::RuntimeApi;
+use crate::device_service::Devices;
+use crate::runtime::api::RuntimeApi;
 use aidesk_rc::embedded::NodeRequest;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -113,7 +113,7 @@ impl Server {
                         {
                             tokio::select! {
                                 _=closed.changed()=>{},
-                                _=crate::ai_transport::accept(stream,api,frame)=>{},
+                                _=crate::runtime::transport::ai_stream::accept(stream,api,frame)=>{},
                             }
                             return;
                         }
@@ -299,7 +299,7 @@ mod tests {
             }),
             &key,
             identity.endpoint_id.clone(),
-            Arc::new(RuntimeApi::new(Arc::new(DeviceApi::new(service)))),
+            Arc::new(RuntimeApi::new(Arc::new(Devices::new(service)))),
         )
         .await?;
         assert!(Client::load(&key, "other-identity").is_err());
@@ -391,7 +391,7 @@ mod tests {
             }),
             &identity.key_path,
             identity.endpoint_id.clone(),
-            Arc::new(RuntimeApi::new(Arc::new(DeviceApi::new(service)))),
+            Arc::new(RuntimeApi::new(Arc::new(Devices::new(service)))),
         )
         .await?;
         let request = tokio::task::spawn_blocking(move || {

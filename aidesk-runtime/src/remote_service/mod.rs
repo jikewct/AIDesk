@@ -1,9 +1,16 @@
 //! Account device codes are resolved afresh for each operation.
-use crate::{ExecResult, RuntimeClient, ShellKind};
+use crate::{ExecResult, ShellKind};
 use anyhow::{Result, ensure};
 
+pub(crate) type DeviceLookup<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<aidesk_device::Device>> + Send + 'a>>;
+pub(crate) trait DeviceResolver: Send + Sync {
+    fn lookup<'a>(&'a self, code: &'a str) -> DeviceLookup<'a>;
+}
 pub struct RemoteService<'a> {
-    client: &'a RuntimeClient,
+    pub(crate) resolver: &'a dyn DeviceResolver,
+    pub(crate) key: &'a std::path::Path,
+    pub(crate) request: aidesk_rc::embedded::NodeRequest,
 }
 
 pub struct RemoteTarget {
@@ -34,15 +41,9 @@ impl Default for ExecOptions {
     }
 }
 
-impl RuntimeClient {
-    pub fn remote(&self) -> RemoteService<'_> {
-        RemoteService { client: self }
-    }
-}
-
 impl RemoteService<'_> {
     async fn device(&self, device_code: &str) -> Result<aidesk_device::Device> {
-        let device = self.client.device(device_code).await?;
+        let device = self.resolver.lookup(device_code).await?;
         ensure!(device.device_code == device_code, "unexpected device code");
         Ok(device)
     }
@@ -93,8 +94,8 @@ impl RemoteService<'_> {
     ) -> Result<T> {
         let device = self.device(code).await?;
         let endpoint = device.endpoint_id.parse()?;
-        let request = self.client.node_request();
-        let key = self.client.identity().key_path.clone();
+        let request = self.request.clone();
+        let key = self.key.to_owned();
         tokio::task::spawn_blocking(move || action(key, request, endpoint, device.platform)).await?
     }
 

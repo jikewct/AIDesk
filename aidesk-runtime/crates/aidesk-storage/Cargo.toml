@@ -1,0 +1,20 @@
+[package]
+name = "aidesk-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aidesk-types = { path = "../aidesk-types" }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+aidesk-device.workspace = true
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+getrandom = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

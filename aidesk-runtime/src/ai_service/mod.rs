@@ -1,32 +1,25 @@
-mod claude_code;
-mod codex;
-mod codex_pool;
+mod turn;
+use turn::Task;
 mod models;
-mod process;
-mod provider;
-mod transcript;
-
-use crate::{
-    AiConfig, AiEvent, EventPage, Provider,
-    project_service::{ProjectService, SessionContext, SessionLease},
-    runtime_api::ApiError,
-};
+use crate::ServiceError;
+use aidesk_agent::{Pool, SessionBinding, provider};
+use aidesk_storage::transcript;
+use aidesk_types::{AiConfig, AiEvent, EventPage, Provider, SessionContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs::File,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use transcript::Journal;
 use uuid::Uuid;
 pub(crate) type Peer = Option<Arc<str>>;
-type Result<T> = std::result::Result<T, ApiError>;
+type Result<T> = std::result::Result<T, ServiceError>;
 
-pub(crate) fn error(code: &str) -> ApiError {
+pub(crate) fn error(code: &str) -> ServiceError {
     let (code, msg) = match code {
         "busy" => ("busy", "Another turn is running or the Host is busy"),
         "conflict" => ("conflict", "Turn ID already used with different input"),
@@ -48,15 +41,15 @@ pub(crate) fn error(code: &str) -> ApiError {
         "unsupported_version" => ("unsupported_version", "Unsupported AI protocol"),
         _ => ("provider_error", "AI provider failed"),
     };
-    ApiError::new(code, msg)
+    ServiceError::new(code, msg)
 }
-fn invalid() -> ApiError {
+fn invalid() -> ServiceError {
     error("invalid_params")
 }
-fn failed() -> ApiError {
+fn failed() -> ServiceError {
     error("provider_error")
 }
-fn busy() -> ApiError {
+fn busy() -> ServiceError {
     error("busy")
 }
 
@@ -190,12 +183,18 @@ struct Slot {
     state: Mutex<State>,
     changed: watch::Sender<()>,
 }
+/// Runtime supplies only the session operations needed by a turn.
+pub(crate) trait Sessions: Send + Sync {
+    fn context(&self, p: &str, s: &str) -> Result<SessionContext>;
+    fn configure_session(&self, p: &str, s: &str, config: &AiConfig) -> Result<()>;
+    fn touch_session(&self, s: &str) -> Result<()>;
+    fn acquire_session(&self, p: &str, s: &str, provider: &str) -> Result<Arc<dyn SessionBinding>>;
+}
 pub(crate) struct AIService {
-    node: std::sync::Weak<aidesk_rc::RcService>,
-    account_codex: bool,
-    projects: Arc<ProjectService>,
+    access_for: Box<dyn Fn(&Peer) -> provider::Access + Send + Sync>,
+    sessions: Arc<dyn Sessions>,
     models: models::Cache,
-    pool: Arc<codex_pool::Pool>,
+    pool: Arc<Pool>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     permits: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -203,23 +202,15 @@ pub(crate) struct AIService {
 const CONCURRENCY: u32 = 4;
 impl AIService {
     fn access(&self, remote: &Peer) -> provider::Access {
-        // Recheck the live account directory even on an already authorized stream.
-        match remote {
-            None => provider::Access::Local,
-            Some(peer)
-                if self.account_codex
-                    && self.node.upgrade().is_some_and(|n| n.is_account_peer(peer)) =>
-            {
-                provider::Access::Account
-            }
-            Some(_) => provider::Access::Isolated,
-        }
+        (self.access_for)(remote)
     }
-    pub fn new(projects: Arc<ProjectService>, node: std::sync::Weak<aidesk_rc::RcService>) -> Self {
+    pub fn new(
+        sessions: Arc<dyn Sessions>,
+        access_for: impl Fn(&Peer) -> provider::Access + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            node,
-            account_codex: std::env::var("AIDESK_ALLOW_ACCOUNT_CODEX").as_deref() == Ok("1"),
-            projects,
+            access_for: Box::new(access_for),
+            sessions,
             models: Default::default(),
             pool: Default::default(),
             slots: Default::default(),
@@ -311,7 +302,7 @@ impl AIService {
     ) -> Result<(Value, Option<watch::Receiver<()>>)> {
         let (p, s) = op.ids();
         // Reject hidden or unrelated IDs before allocating session state.
-        self.projects.context(p, s)?;
+        self.sessions.context(p, s)?;
         let slot = self
             .slots
             .lock()
@@ -325,7 +316,7 @@ impl AIService {
             })
             .clone();
         let mut state = slot.state.lock().map_err(|_| failed())?;
-        let ctx = self.projects.context(p, s)?;
+        let ctx = self.sessions.context(p, s)?;
         let bound = ctx
             .provider
             .as_deref()
@@ -348,27 +339,21 @@ impl AIService {
                 model.clone(),
                 reasoning_effort.clone(),
             )?;
-            self.projects.configure_session(p, s, &config)?;
+            self.sessions.configure_session(p, s, &config)?;
             slot.changed.send_replace(());
             return Ok((json!(config), None));
         }
-        let mut file = transcript::open(
-            &ctx,
-            s,
-            &self.projects,
-            matches!(op, Operation::Send { .. }),
-        )?;
+        let mut file = transcript::open(&ctx, s, matches!(op, Operation::Send { .. }))?;
         if let Some(f) = &mut file {
             let active = state.active.is_some();
             state.journal.load(f, &ctx.root, s, active)?;
             if !active && state.journal.unfinished() {
                 let id = state.journal.last.unwrap();
                 let e = event(&state.journal, id, "turn.interrupted");
-                state.journal.append(
-                    &mut transcript::open(&ctx, s, &self.projects, true)?.ok_or_else(failed)?,
-                    e,
-                )?;
-                self.projects.touch_session(s)?;
+                state
+                    .journal
+                    .append(&mut transcript::open(&ctx, s, true)?.ok_or_else(failed)?, e)?;
+                self.sessions.touch_session(s)?;
             }
         } else if state.journal.seq() != 0 {
             return Err(error("transcript_error"));
@@ -476,7 +461,7 @@ impl AIService {
                     .clone()
                     .try_acquire_owned()
                     .map_err(|_| busy())?;
-                let lease = self.projects.acquire_session(p, s, kind.name())?;
+                let lease = self.sessions.acquire_session(p, s, kind.name())?;
                 let mut accepted = event(j, *turn_id, "turn.accepted");
                 accepted.text = Some(text.clone());
                 accepted.provider = Some(kind);
@@ -495,10 +480,10 @@ impl AIService {
                 let task = Task {
                     slot: slot.clone(),
                     file,
-                    lease: Arc::new(lease),
+                    lease,
                     id: *turn_id,
                     session: s.into(),
-                    projects: self.projects.clone(),
+                    sessions: self.sessions.clone(),
                     _permit: permit,
                 };
                 let input = provider::Input {
@@ -537,105 +522,5 @@ fn event(j: &Journal, id: Uuid, kind: &str) -> AiEvent {
         error_code: None,
         tool: None,
         usage: None,
-    }
-}
-
-struct Task {
-    slot: Arc<Slot>,
-    file: File,
-    lease: Arc<SessionLease>,
-    id: Uuid,
-    session: String,
-    projects: Arc<ProjectService>,
-    _permit: OwnedSemaphorePermit,
-}
-impl Task {
-    async fn run(self, input: provider::Input) {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-        let lease = self.lease.clone();
-        let cancel = input.cancel.clone();
-        let worker = tokio::spawn(async move { provider::run(input, lease, tx).await });
-        let mut task = self;
-        let mut failure = None;
-        let mut queued = None;
-        loop {
-            let mut update = match queued.take() {
-                Some(next) => next,
-                None => match rx.recv().await {
-                    Some(next) => next,
-                    None => break,
-                },
-            };
-            // Coalesce adjacent text fragments for at most 24ms. Never merge
-            // across tool boundaries or delay the first lifecycle event.
-            if let Some(text) = &mut update.text {
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(24);
-                while text.len() < 16384 {
-                    let Ok(Some(next)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
-                        break;
-                    };
-                    if let Some(fragment) = &next.text {
-                        text.push_str(fragment);
-                    } else {
-                        queued = Some(next);
-                        break;
-                    }
-                }
-            }
-            let Ok((t, r)) = tokio::task::spawn_blocking(move || {
-                let r = task.record(update);
-                (task, r)
-            })
-            .await
-            else {
-                return;
-            };
-            task = t;
-            if let Err(e) = r {
-                failure = Some(e);
-                cancel.cancel();
-                break;
-            }
-        }
-        drop(rx);
-        let outcome = worker.await.unwrap_or_else(|_| Err(failed()));
-        let _ = tokio::task::spawn_blocking(move || task.finish(outcome, failure)).await;
-    }
-    fn record(&mut self, update: provider::Update) -> Result<()> {
-        let mut state = self.slot.state.lock().map_err(|_| failed())?;
-        let mut e = event(&state.journal, self.id, update.kind);
-        e.text = update.text;
-        e.tool = update.tool;
-        e.model = update.model;
-        e.reasoning_effort = update.reasoning_effort;
-        state.journal.append(&mut self.file, e)?;
-        self.slot.changed.send_replace(());
-        Ok(())
-    }
-    fn finish(mut self, outcome: Result<Option<crate::TokenUsage>>, failure: Option<ApiError>) {
-        let Ok(mut state) = self.slot.state.lock() else {
-            return;
-        };
-        let cancelled = state.active.take().is_some_and(|a| a.1.is_cancelled());
-        let (usage, err) = match outcome {
-            Ok(u) => (u, None),
-            Err(e) => (None, Some(e)),
-        };
-        let err = failure.or(if cancelled { None } else { err });
-        let kind = if err.is_some() {
-            "turn.failed"
-        } else if cancelled {
-            "turn.cancelled"
-        } else {
-            "turn.completed"
-        };
-        let mut e = event(&state.journal, self.id, kind);
-        e.usage = usage;
-        e.error_code = err.map(|e| e.code.to_owned());
-        if state.journal.append(&mut self.file, e).is_ok() {
-            let _ = self.projects.touch_session(&self.session);
-        }
-        drop(self.lease);
-        self.slot.changed.send_replace(());
     }
 }

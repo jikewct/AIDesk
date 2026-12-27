@@ -1,5 +1,5 @@
 //! One presence worker per owning Host; attached lobbies only read its state.
-use crate::device_api::DeviceApi;
+use super::Devices;
 use serde::Serialize;
 use std::{
     sync::{Arc, Mutex},
@@ -34,12 +34,12 @@ impl Default for Status {
 pub(crate) struct Heartbeat(Mutex<Option<(watch::Sender<bool>, JoinHandle<()>)>>);
 
 impl Heartbeat {
-    pub(crate) fn start(devices: Arc<DeviceApi>) -> Self {
+    pub(crate) fn start(devices: Arc<Devices>) -> Self {
         Self::start_with_timing(devices, PERIOD, RETRY)
     }
 
     pub(super) fn start_with_timing(
-        devices: Arc<DeviceApi>,
+        devices: Arc<Devices>,
         period: Duration,
         retry: Duration,
     ) -> Self {

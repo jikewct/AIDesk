@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
-pub(super) struct Input {
+pub struct Input {
     pub pool: Arc<codex_pool::Pool>,
     pub remote: Peer,
     pub kind: Provider,
@@ -25,7 +25,7 @@ pub(super) struct Input {
     pub reasoning_effort: Option<String>,
     pub cancel: CancellationToken,
 }
-pub(super) struct Update {
+pub struct Update {
     pub kind: &'static str,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -57,7 +57,7 @@ fn executable(path: &Path) -> bool {
     true
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Access {
+pub enum Access {
     Local,
     Isolated,
     Account,
@@ -79,7 +79,7 @@ fn account_access_only_relaxes_codex() {
     }
 }
 
-pub(super) fn resolve(kind: Provider, access: Access) -> Result<PathBuf> {
+pub fn resolve(kind: Provider, access: Access) -> Result<PathBuf> {
     let name = match kind {
         Provider::Codex => "codex",
         Provider::ClaudeCode => "claude",
@@ -194,7 +194,7 @@ async fn probe(provider: Provider, access: Access) -> ProviderInfo {
     }
     info
 }
-pub(super) async fn providers(access: Access) -> Vec<ProviderInfo> {
+pub async fn providers(access: Access) -> Vec<ProviderInfo> {
     let (a, b) = tokio::join!(
         probe(Provider::Codex, access),
         probe(Provider::ClaudeCode, access)
@@ -204,7 +204,7 @@ pub(super) async fn providers(access: Access) -> Vec<ProviderInfo> {
 
 pub(super) struct Stream {
     pub usage: Option<crate::TokenUsage>,
-    pub lease: Arc<SessionLease>,
+    pub lease: Arc<dyn SessionBinding>,
     tx: Sender<Update>,
 }
 pub(super) struct Wire {
@@ -296,7 +296,7 @@ impl Stream {
     }
 }
 
-pub(super) fn map_error(value: &Value, resume: bool) -> ApiError {
+pub(super) fn map_error(value: &Value, resume: bool) -> AgentError {
     let msg = value.to_string().to_lowercase();
     if [
         "unauthorized",
@@ -319,7 +319,7 @@ pub(super) fn map_error(value: &Value, resume: bool) -> ApiError {
 
 pub async fn run(
     input: Input,
-    lease: Arc<SessionLease>,
+    lease: Arc<dyn SessionBinding>,
     tx: Sender<Update>,
 ) -> Result<Option<crate::TokenUsage>> {
     if input.cancel.is_cancelled() {

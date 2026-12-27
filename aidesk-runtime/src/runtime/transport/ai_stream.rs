@@ -1,8 +1,8 @@
 //! Authenticated AI stream. After upgrade only typed AI operations can cross it.
 use crate::{
     ai_service::{self, AIService, Operation},
-    ipc,
-    runtime_api::{ApiError, RuntimeApi},
+    runtime::api::{ApiError, RuntimeApi},
+    runtime::transport::ipc,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -67,7 +67,7 @@ pub(crate) async fn accept(
             return Ok(None);
         };
         let code = code.as_str().ok_or_else(invalid)?;
-        crate::device_api::protocol::validate_code(code)?;
+        crate::runtime::api::device::validate_code(code)?;
         let target = api.devices.resolve_endpoint(code.to_owned()).await?;
         if expected.is_some_and(|v| v != &target) {
             return Err(ApiError::new("conflict", "Device identity changed"));
@@ -76,7 +76,7 @@ pub(crate) async fn accept(
             return Err(invalid());
         }
         let network = || ApiError::new("network_error", "Cannot open remote AI stream");
-        let node = api.devices.node.upgrade().ok_or_else(network)?;
+        let node = api.node.upgrade().ok_or_else(network)?;
         let mut stream = node.open_ai_stream(&target).await.map_err(|_| network())?;
         write(
             &mut stream,

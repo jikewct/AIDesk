@@ -1,5 +1,5 @@
 use super::{AiSession, Project, Result, storage_error, unavailable};
-use crate::runtime_api::ApiError;
+use crate::StorageError;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use std::{
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-impl From<rusqlite::Error> for ApiError {
+impl From<rusqlite::Error> for StorageError {
     fn from(_: rusqlite::Error) -> Self {
         storage_error()
     }

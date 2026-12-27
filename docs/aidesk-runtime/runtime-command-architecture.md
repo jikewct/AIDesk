@@ -10,19 +10,19 @@
 
 | 角色 | 职责 | 主要文件 / 接口 |
 | --- | --- | --- |
-| CLI | 解析命令、发现正在运行的 Runtime、提交请求、输出结果 | [main.rs](../../aidesk-runtime/src/main.rs)、[runtime_client.rs](../../aidesk-runtime/src/runtime_client.rs)：`RuntimeClient::connect/request` |
-| Runtime / Host | 统一持有配置，装配 DeviceService、RcService，启动 IPC 和后台心跳，协调生命周期 | [host.rs](../../aidesk-runtime/src/host.rs)：`Host::start_with_allowed/stop` |
-| IPC Server | 本地 token 鉴权、长度帧读写、JSON 与 rc 文本请求分流 | [ipc.rs](../../aidesk-runtime/src/ipc.rs)：`Server::start`、`Client::request`、`request_allowed` |
-| DeviceApi | JSON 方法解析、参数校验、账号设备操作协调、诊断状态读取 | [device_api.rs](../../aidesk-runtime/src/device_api.rs)：`DeviceApi::request/execute` |
+| CLI | 解析命令、发现正在运行的 Runtime、提交请求、输出结果 | [CLI](../../aidesk-runtime/src/cli/mod.rs)、[RuntimeClient](../../aidesk-runtime/src/runtime/client/mod.rs)：`RuntimeClient::connect/request` |
+| Runtime / Host | 统一持有配置，装配 DeviceService、RcService，启动 IPC 和后台心跳，协调生命周期 | [host.rs](../../aidesk-runtime/src/runtime/host.rs)：`Host::start_with_ai/stop` |
+| IPC Server | 本地 token 鉴权、长度帧读写、JSON 与 rc 文本请求分流 | [ipc.rs](../../aidesk-runtime/src/runtime/transport/ipc.rs)：`Server::start`、`Client::request`、`request_allowed` |
+| RuntimeApi | JSON 方法解析、参数校验、账号设备操作协调、诊断状态读取 | [请求分发](../../aidesk-runtime/src/runtime/api/mod.rs)、[设备管理](../../aidesk-runtime/src/device_service/mod.rs) |
 | DeviceService | 账号会话、本机身份、设备目录、注册、解绑与签名心跳 | [service.rs](../../aidesk-runtime/crates/aidesk-device/src/service.rs)：`DeviceService` |
 | AuthClient | 调用账号设备 HTTP API | [client.rs](../../aidesk-runtime/crates/aidesk-device/src/client.rs)：`AuthClient` |
 | RcService | 根据 Runtime 转交的身份启动和管理 rc Node，提供请求与账号节点同步回调 | [lib.rs](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs)：`RcService::start_with_allowed/request_handler/account_peer_sync` |
 | rc Node | 设备路由、身份凭证、授权、连接池、远控会话和状态 | [node/request.rs](../../third_party/remote-control/apps/remote-control/src/node/request.rs)：`Node::request`；[node/hosting.rs](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) |
-| CommandClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/command.rs)、[embedded.rs](../../third_party/remote-control/apps/remote-control/src/embedded.rs) |
-| DesktopHost | 用户桌面侧窗口、终端和会话回调桥接 | [desktop_bridge.rs](../../aidesk-runtime/src/desktop_bridge.rs)：`viewer_command/open_terminal/session_event` |
+| CommandClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[embedded.rs](../../third_party/remote-control/apps/remote-control/src/embedded.rs) |
+| DesktopHost | 用户桌面侧窗口、终端和会话回调桥接 | [desktop_bridge.rs](../../aidesk-runtime/src/cli/desktop_bridge.rs)：`viewer_command/open_terminal/session_event` |
 | aidesk-server | 提供账号、设备目录及在线记录 API，不转发终端或桌面数据 | [lib.rs](../../aidesk-server/src/lib.rs)、[devices.rs](../../aidesk-server/src/devices.rs) |
 
-Runtime 是宿主程序，Host 是其装配与生命周期对象。DeviceService、DeviceApi、RcService、
+Runtime 是宿主程序，Host 是其装配与生命周期对象。DeviceService、RuntimeApi、RcService、
 rc Node 属于同一 Host 进程内的逻辑模块，并非分别部署的 RPC 服务。
 CLI、Lobby、Viewer 按启动方式可位于其它进程；Lobby 也能创建自己的 Host。
 
@@ -36,7 +36,7 @@ flowchart TD
     Client -->|本地 TCP：token + 长度帧| IPC
     subgraph Runtime[Host / Runtime 进程]
         IPC[同一个 IPC Server]
-        IPC -->|JSON v1| API[DeviceApi]
+        IPC -->|JSON v1| API[RuntimeApi]
         API -->|Rust 调用| DS[DeviceService]
         DS --> HTTP[AuthClient]
         IPC -->|Tab 分隔文本| RC[RcService 请求回调]
@@ -68,7 +68,7 @@ flowchart TD
 发送：token[32 字节] + request_len[u32 大端] + request[UTF-8]
     ↓
 去除前导空白后，以 { 开头？
-    ├─ 是 → DeviceApi：JSON 方法
+    ├─ 是 → RuntimeApi：JSON 方法
     └─ 否 → rc 命令白名单 → RcService → Node.request
     ↓
 接收：reply_len[u32 大端] + reply[UTF-8]
@@ -94,7 +94,7 @@ rc 文本请求如 `snapshot`、`dial\t<endpoint_id>`、`proof\t…`、`term-pro
 以下 HTTP 路径统一省略 `/api/v1` 前缀。账号设备命令的公共链路为：
 
 ```text
-main::run → RuntimeClient → JSON IPC → DeviceApi → DeviceService → AuthClient → HTTP API
+cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceService → AuthClient → HTTP API
 ```
 
 首次恢复、共享凭据变更及显式验证时访问 `GET /auth/me`。设备码和心跳不读取账号会话。
@@ -125,10 +125,10 @@ main::run → RuntimeClient → JSON IPC → DeviceApi → DeviceService → Aut
 
 `desktop` 是一个顶层命令，其下包含 windows、shot、ui；上述共 18 个公开顶层命令。
 
-远控命令预处理见 [terminal.rs](../../aidesk-runtime/src/terminal.rs)：
+远控命令预处理见 [terminal.rs](../../aidesk-runtime/src/cli/terminal.rs)：
 `prepare` 通过 JSON IPC 将设备码解析为 endpoint_id，`run` 再分发到 rc 适配接口。
-桌面子命令见 [desktop.rs](../../aidesk-runtime/src/desktop.rs)，
-文件路径转换见 [copy.rs](../../aidesk-runtime/src/copy.rs)。
+桌面子命令见 [desktop.rs](../../aidesk-runtime/src/cli/desktop.rs)，
+文件路径转换见 [copy.rs](../../aidesk-runtime/src/cli/copy.rs)。
 
 ### JSON 方法完整清单（15 个）
 
@@ -153,7 +153,7 @@ main::run → RuntimeClient → JSON IPC → DeviceApi → DeviceService → Aut
 
 `runtime.info`、`device.identity`、`device.heartbeat.status` 直接本地读取，不访问账号 HTTP API。
 Lobby 目录每 15 秒刷新。Host 自动心跳由唯一后台 worker 执行，正常周期 30 秒，失败退避 5–60 秒；
-它直接调用 `DeviceApi::heartbeat_tick`，不绕回本地 IPC。见 [heartbeat.rs](../../aidesk-runtime/src/heartbeat.rs)。
+它直接调用 `Devices::heartbeat_tick`，不绕回本地 IPC。见 [heartbeat.rs](../../aidesk-runtime/src/device_service/heartbeat.rs)。
 
 ## 5. 连接与会话管理，与远控数据的区别
 
@@ -177,7 +177,7 @@ Runtime 无需始终和账号下每台设备保持远控会话。平时节点保
 sequenceDiagram
     participant CLI as CLI / rc 客户端
     participant IPC as Runtime IPC
-    participant DS as DeviceApi / DeviceService
+    participant DS as RuntimeApi / DeviceService
     participant Node as 本地 rc Node
     participant Peer as 远端 rc Node
     CLI->>IPC: JSON device.get(device_code)

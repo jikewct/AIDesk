@@ -1,13 +1,22 @@
-//! Business clients attach to the owning Host; they never create an account service.
-use crate::ipc;
+//! Business clients attach to the owning Host.
+mod ai;
+mod command;
+mod device;
+mod project;
+mod remote;
+pub(crate) mod subscription;
+use crate::runtime::transport::ipc;
+pub use ai::*;
 use aidesk_device::{Device, LocalDeviceInfo, User};
 use anyhow::{Context, Result, ensure};
+pub use project::ProjectClient;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+pub use subscription::{AiStreamEvent, AiSubscription};
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -68,7 +77,7 @@ impl std::error::Error for RemoteError {}
 
 #[derive(Clone)]
 pub struct RuntimeClient {
-    pub(crate) connections: crate::ai_subscription::Connections,
+    pub(crate) connections: crate::runtime::client::subscription::Connections,
     ipc: ipc::Client,
     identity: LocalDeviceInfo,
     origin: String,
@@ -134,80 +143,6 @@ impl RuntimeClient {
 
     pub async fn info(&self) -> Result<RuntimeInfo> {
         self.request("runtime.info", json!({})).await
-    }
-
-    pub async fn register(&self, username: &str, password: &str) -> Result<User> {
-        self.request(
-            "auth.register",
-            json!({ "username": username, "password": password }),
-        )
-        .await
-    }
-
-    pub async fn login(&self, username: &str, password: &str) -> Result<Login> {
-        self.request(
-            "auth.login",
-            json!({ "username": username, "password": password }),
-        )
-        .await
-    }
-
-    pub async fn restore(&self) -> Result<RestoredSession> {
-        self.request("auth.restore", json!({})).await
-    }
-
-    pub async fn me(&self) -> Result<User> {
-        self.request("auth.me", json!({})).await
-    }
-
-    pub async fn logout(&self) -> Result<()> {
-        self.request("auth.logout", json!({})).await
-    }
-
-    pub async fn get_device_code(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        struct Code {
-            device_code: String,
-        }
-        Ok(self
-            .request::<Code>("device.code", json!({}))
-            .await?
-            .device_code)
-    }
-
-    pub async fn bind_device(&self) -> Result<Device> {
-        self.request("device.bind", json!({})).await
-    }
-
-    pub async fn list_devices(&self) -> Result<Vec<Device>> {
-        self.request("device.list", json!({})).await
-    }
-
-    pub async fn directory(&self) -> Result<AccountDirectory> {
-        self.request("device.directory", json!({})).await
-    }
-
-    pub async fn device(&self, code: &str) -> Result<Device> {
-        self.request("device.get", json!({"device_code": code}))
-            .await
-    }
-
-    pub async fn rename_device(&self, code: &str, name: &str) -> Result<Device> {
-        self.request("device.rename", json!({"device_code": code, "name": name}))
-            .await
-    }
-
-    pub async fn unbind_device(&self, code: &str) -> Result<()> {
-        self.request("device.unbind", json!({"device_code": code}))
-            .await
-    }
-
-    pub async fn heartbeat(&self) -> Result<Device> {
-        self.request("device.heartbeat", json!({})).await
-    }
-
-    pub async fn heartbeat_status(&self) -> Result<crate::HeartbeatStatus> {
-        self.request("device.heartbeat.status", json!({})).await
     }
 
     pub(crate) async fn request<T: DeserializeOwned>(

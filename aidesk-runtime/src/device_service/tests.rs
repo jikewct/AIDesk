@@ -1,5 +1,6 @@
 use super::*;
-use crate::ipc;
+use crate::runtime::api::METHODS;
+use crate::runtime::transport::ipc;
 use aidesk_device::{AuthClient, ClientConfig, MemorySessionStore, SessionStore};
 use anyhow::{Result, ensure};
 use axum::{
@@ -160,7 +161,7 @@ async fn rename(
 
 struct Fixture {
     dir: tempfile::TempDir,
-    api: Arc<DeviceApi>,
+    api: Arc<Devices>,
     mock: Mock,
     store: Arc<MemorySessionStore>,
     ipc: ipc::Server,
@@ -228,12 +229,12 @@ impl Fixture {
             }))
             .with_state(mock.clone());
         let http = tokio::spawn(async move { axum::serve(listener, app).await });
-        let api = Arc::new(DeviceApi::new(service));
+        let api = Arc::new(Devices::new(service));
         let ipc = ipc::Server::start(
             Arc::new(|line| Ok(format!("ok\t{line}"))),
             &identity.key_path,
             identity.endpoint_id,
-            Arc::new(crate::runtime_api::RuntimeApi::new(api.clone())),
+            Arc::new(crate::runtime::api::RuntimeApi::new(api.clone())),
         )
         .await?;
         Ok(Self {
@@ -572,7 +573,7 @@ async fn registration_and_manual_heartbeat_work_without_an_account() -> Result<(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_heartbeat_retries_renews_and_stops_without_duplicate_writes() -> Result<()> {
-    use crate::heartbeat::Heartbeat;
+    use crate::device_service::heartbeat::Heartbeat;
     use std::time::Duration;
     let f = Fixture::new().await?;
     f.login().await?;
@@ -658,7 +659,7 @@ async fn first_start_enrolls_without_login_and_preserves_unbinding_across_restar
     let service =
         DeviceService::with_data_dir(AuthClient::new(config)?, f.store.clone(), f.dir.path())
             .await?;
-    let restarted = DeviceApi::new(service);
+    let restarted = Devices::new(service);
     ensure!(restarted.heartbeat_tick().await.unwrap().device_code == CODE);
     restarted.refresh_account_peers().await;
     ensure!(!f.dir.path().join("registrations").exists());
@@ -734,7 +735,7 @@ async fn missing_device_reenrolls_with_the_original_key() -> Result<()> {
 
 #[tokio::test]
 async fn shared_sdk_contract() -> Result<()> {
-    use crate::ai_transport::{read, write};
+    use crate::runtime::transport::ai_stream::{read, write};
 
     let cases: Value = serde_json::from_str(include_str!(
         "../../../docs/protocols/aidesk-runtime/ipc/v1.json"

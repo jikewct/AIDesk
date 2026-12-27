@@ -6,7 +6,7 @@
 | --- | --- |
 | 模块职责与依赖 | [仓库组织](repository-plan.md)、[Rust 工作区](rust-workspace.md) |
 | 应用指南 | [桌面端](aidesk-desktop/README.md)、[Runtime](aidesk-runtime/README.md)、[Server](aidesk-server/README.md)、[Relay](aidesk-relay/README.md) |
-| Runtime 开发 | [设计说明](aidesk-runtime/runtime-design.md)、[Windows CLI](aidesk-runtime/windows.md)、[TypeScript SDK](aidesk-runtime/typescript-sdk.md)、[设备客户端](aidesk-runtime/device-client.md) |
+| Runtime 开发 | [项目结构优化方案](项目结构优化方案.md)、 [设计说明](aidesk-runtime/runtime-design.md)、[Windows CLI](aidesk-runtime/windows.md)、[TypeScript SDK](aidesk-runtime/typescript-sdk.md)、[设备客户端](aidesk-runtime/device-client.md) |
 | 设备和远控 | [设备服务](aidesk-runtime/device-service.md)、[命令调用链](aidesk-runtime/runtime-command-architecture.md)、[桌面会话桥接](aidesk-runtime/session-bridge.md) |
 | 项目与 AI | [项目服务](aidesk-runtime/project-service.md)、[AI 服务现状](aidesk-runtime/ai-service.md)、[AI 服务 V2 草案](aidesk-runtime/ai-service/README.md) |
 | 账号服务 | [网页后台](aidesk-server/admin.md)、[账号 API](protocols/aidesk-server/http/accounts.md)、[设备 API](protocols/aidesk-server/http/devices.md)、[管理 API](protocols/aidesk-server/http/admin.md) |
@@ -24,4 +24,4 @@ docs/protocols/
 └── aidesk-server/http/   账号、设备与管理后台的 HTTP 接口
 ```
 
-修改 [Runtime IPC 协议](protocols/aidesk-runtime/ipc/README.md) 时，同步检查 [共享样例](protocols/aidesk-runtime/ipc/v1.json)、[Rust 测试](../aidesk-runtime/src/device_api/tests.rs) 和 [TypeScript 测试](../sdk/aidesk-runtime/typescript/test/ipc.test.mjs)。从仓库根目录运行 `npm test`，再用 `npm run test:host` 和 `npm run smoke` 验证真实 Host 与桌面端。
+修改 [Runtime IPC 协议](protocols/aidesk-runtime/ipc/README.md) 时，同步检查 [共享样例](protocols/aidesk-runtime/ipc/v1.json)、[Rust 测试](../aidesk-runtime/src/device_service/tests.rs) 和 [TypeScript 测试](../sdk/aidesk-runtime/typescript/test/ipc.test.mjs)。从仓库根目录运行 `npm test`，再用 `npm run test:host` 和 `npm run smoke` 验证真实 Host 与桌面端。

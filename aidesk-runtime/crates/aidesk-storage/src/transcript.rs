@@ -1,21 +1,21 @@
 use super::*;
+use aidesk_types::{AiEvent, EventPage};
+use std::collections::HashMap;
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
+use uuid::Uuid;
 
 const MAX_LINE: usize = 256 * 1024;
 const STRIDE: u64 = 32;
-fn bad() -> ApiError {
-    error("transcript_error")
+fn bad() -> StorageError {
+    StorageError::new("transcript_error", "Cannot read or write this transcript")
 }
-pub(super) fn open(
-    ctx: &SessionContext,
-    s: &str,
-    projects: &ProjectService,
-    write: bool,
-) -> Result<Option<File>> {
+pub struct Transcript(File);
+
+pub fn open(ctx: &SessionContext, s: &str, write: bool) -> Result<Option<Transcript>> {
     if s.is_empty()
         || s.len() > 128
         || !s
@@ -34,11 +34,11 @@ pub(super) fn open(
             if !write {
                 return Ok(None);
             }
-            projects.ensure_transcript(&ctx.root, s)?;
+            storage::create_transcript(&ctx.root, s)?;
         }
         _ => return Err(bad()),
     }
-    Ok(Some(checked_file(&path, write, false)?))
+    Ok(Some(Transcript(checked_file(&path, write, false)?)))
 }
 
 fn checked_file(path: &Path, append: bool, repair: bool) -> Result<File> {
@@ -82,7 +82,7 @@ fn checked_file(path: &Path, append: bool, repair: bool) -> Result<File> {
 }
 
 #[derive(Default)]
-pub(super) struct Journal {
+pub struct Journal {
     offsets: Vec<u64>,
     count: u64,
     size: u64,
@@ -144,7 +144,14 @@ impl Journal {
     }
 
     // Cache offsets, never the message bodies. Rescan only on first use or an external change.
-    pub fn load(&mut self, file: &mut File, root: &str, s: &str, active: bool) -> Result<()> {
+    pub fn load(
+        &mut self,
+        transcript: &mut Transcript,
+        root: &str,
+        s: &str,
+        active: bool,
+    ) -> Result<()> {
+        let file = &mut transcript.0;
         let meta = file.metadata().map_err(|_| bad())?;
         let modified = meta.modified().ok();
         if meta.len() == self.size && self.modified == modified {
@@ -201,7 +208,8 @@ impl Journal {
         *self = idx;
         Ok(())
     }
-    pub fn append(&mut self, file: &mut File, e: AiEvent) -> Result<()> {
+    pub fn append(&mut self, transcript: &mut Transcript, e: AiEvent) -> Result<()> {
+        let file = &mut transcript.0;
         let mut bytes = serde_json::to_vec(&e).map_err(|_| bad())?;
         bytes.push(b'\n');
         if bytes.len() > MAX_LINE || file.metadata().map_err(|_| bad())?.len() != self.size {
@@ -215,14 +223,16 @@ impl Journal {
         self.modified = file.metadata().ok().and_then(|m| m.modified().ok());
         Ok(())
     }
-    pub fn accepted(&self, file: &mut File, id: Uuid) -> Result<Option<AiEvent>> {
+    pub fn accepted(&self, transcript: &mut Transcript, id: Uuid) -> Result<Option<AiEvent>> {
+        let file = &mut transcript.0;
         let Some((offset, _)) = self.turns.get(&id) else {
             return Ok(None);
         };
         file.seek(SeekFrom::Start(*offset)).map_err(|_| bad())?;
         Ok(Some(read_event(&mut BufReader::new(file))?.0))
     }
-    pub fn page(&self, file: &mut File, after: u64, limit: usize) -> Result<EventPage> {
+    pub fn page(&self, transcript: &mut Transcript, after: u64, limit: usize) -> Result<EventPage> {
+        let file = &mut transcript.0;
         let mut events = Vec::new();
         let mut bytes = 0;
         if after < self.seq() {

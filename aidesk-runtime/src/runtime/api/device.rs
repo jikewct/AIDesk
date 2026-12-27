@@ -1,15 +1,10 @@
 //! Versioned account/device requests on the Runtime's authenticated IPC.
-use super::DeviceApi;
+use super::ApiError;
+use crate::device_service::Operation;
 use aidesk_device::Error;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::runtime_api::ApiError;
-impl DeviceApi {
-    pub(crate) async fn dispatch(&self, method: &str, params: Value) -> Result<Value, ApiError> {
-        self.execute(Operation::parse(method, params)?).await
-    }
-}
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         // Do not echo server bodies, error codes, credentials or submitted input.
@@ -67,46 +62,8 @@ impl From<Error> for ApiError {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-// Deliberately no Debug implementation for credentials or requests.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Credentials {
-    pub(super) username: String,
-    pub(super) password: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Code {
-    pub(super) device_code: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Rename {
-    pub(super) device_code: String,
-    pub(super) name: String,
-}
-
-pub(super) enum Operation {
-    Info,
-    Status,
-    Stop,
-    Identity,
-    Register(Credentials),
-    Login(Credentials),
-    Logout,
-    Restore,
-    Me,
-    BindDevice,
-    DeviceCode,
-    List,
-    Directory,
-    Get(Code),
-    Rename(Rename),
-    Unbind(Code),
-    Heartbeat,
-    HeartbeatStatus,
+pub(super) fn validate_empty(value: Value) -> Result<(), ApiError> {
+    params::<Empty>(value).map(|_| ())
 }
 
 fn params<T: DeserializeOwned>(value: Value) -> std::result::Result<T, ApiError> {
@@ -125,20 +82,8 @@ pub(crate) fn validate_code(code: &str) -> std::result::Result<(), ApiError> {
 }
 
 impl Operation {
-    fn parse(method: &str, value: Value) -> std::result::Result<Self, ApiError> {
+    pub(super) fn parse(method: &str, value: Value) -> std::result::Result<Self, ApiError> {
         let op = match method {
-            "runtime.status" => {
-                let _: Empty = params(value)?;
-                Self::Status
-            }
-            "runtime.info" => {
-                let _: Empty = params(value)?;
-                Self::Info
-            }
-            "runtime.stop" => {
-                let _: Empty = params(value)?;
-                Self::Stop
-            }
             "device.identity" => {
                 let _: Empty = params(value)?;
                 Self::Identity

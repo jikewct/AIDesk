@@ -1,16 +1,17 @@
 //! Runtime owns the local IPC transport and the node it serves.
-use crate::device_api::DeviceApi;
+use crate::device_service::Devices;
 use aidesk_rc::{NodeIdentity, RcService};
 use anyhow::Result;
 use std::sync::Arc;
 
 pub struct Host {
-    remote_projects: Arc<tokio::sync::RwLock<Option<Arc<crate::runtime_api::RuntimeApi>>>>,
+    remote_projects: Arc<tokio::sync::RwLock<Option<Arc<crate::runtime::api::RuntimeApi>>>>,
     ai: Arc<crate::ai_service::AIService>,
     rc: Arc<RcService>,
-    devices: Arc<DeviceApi>,
-    ipc: crate::ipc::Server,
-    heartbeat: crate::heartbeat::Heartbeat,
+    devices: Arc<Devices>,
+    stop_requested: Arc<tokio::sync::Notify>,
+    ipc: crate::runtime::transport::ipc::Server,
+    heartbeat: crate::device_service::heartbeat::Heartbeat,
     peer_refresh: tokio::task::JoinHandle<()>,
 }
 
@@ -52,7 +53,7 @@ impl Host {
             ai_peers.is_subset(&peers),
             "--allow-ai also requires --allow-projects for the same endpoint"
         );
-        let mut devices = DeviceApi::new(service);
+        let devices = Devices::new(service);
         // Acquire the node identity lock before publishing the descriptor, so a
         // duplicate launch cannot overwrite another host's live IPC endpoint.
         let identity = devices.identity();
@@ -61,10 +62,14 @@ impl Host {
             endpoint_id: identity.endpoint_id.clone(),
         };
         let rc = Arc::new(RcService::start_with_allowed(&node_identity, allowed).await?);
-        devices.node = Arc::downgrade(&rc);
+
         let devices = Arc::new(devices);
-        let api = Arc::new(crate::runtime_api::RuntimeApi::new(devices.clone()));
+        let api = Arc::new(crate::runtime::api::RuntimeApi::with_node(
+            devices.clone(),
+            Arc::downgrade(&rc),
+        ));
         let ai = api.ai.clone();
+        let stop_requested = api.stop_requested.clone();
         let remote_projects = Arc::new(tokio::sync::RwLock::new(Some(api.clone())));
         let incoming = remote_projects.clone();
         let node = Arc::downgrade(&rc);
@@ -79,7 +84,8 @@ impl Host {
                 let allow_ai = member || ai_peers.contains(&peer);
                 async move {
                     let gate = incoming.read().await;
-                    crate::project_api::receive(gate.as_ref(), allowed, allow_ai, peer, bytes).await
+                    crate::runtime::routing::receive(gate.as_ref(), allowed, allow_ai, peer, bytes)
+                        .await
                 }
             },
             move |peer, stream| {
@@ -93,14 +99,19 @@ impl Host {
                             node.upgrade()
                                 .is_some_and(|n| allowed || n.is_account_peer(&peer))
                         };
-                        let _ = crate::ai_transport::serve(stream, api.ai.clone(), identity, auth)
-                            .await;
+                        let _ = crate::runtime::transport::ai_stream::serve(
+                            stream,
+                            api.ai.clone(),
+                            identity,
+                            auth,
+                        )
+                        .await;
                     }
                 }
             },
         )?;
         devices.set_peer_sync(Some(rc.account_peer_sync()));
-        let ipc = match crate::ipc::Server::start(
+        let ipc = match crate::runtime::transport::ipc::Server::start(
             rc.request_handler(),
             &node_identity.key_path,
             rc.endpoint_id(),
@@ -114,7 +125,7 @@ impl Host {
                 return Err(error.context("start AIDesk local IPC"));
             }
         };
-        let heartbeat = crate::heartbeat::Heartbeat::start(devices.clone());
+        let heartbeat = crate::device_service::heartbeat::Heartbeat::start(devices.clone());
         let peers = devices.clone();
         let peer_refresh = tokio::spawn(async move {
             loop {
@@ -127,6 +138,7 @@ impl Host {
         });
         Ok(Self {
             ai,
+            stop_requested,
             remote_projects,
             peer_refresh,
             rc,
@@ -142,7 +154,7 @@ impl Host {
 
     /// Wait for an authenticated local shutdown request.
     pub async fn stop_requested(&self) {
-        self.devices.stop_requested.notified().await;
+        self.stop_requested.notified().await;
     }
 
     pub async fn stop(self) {
