@@ -169,45 +169,41 @@ fn fake_claude(args: &[String]) -> Result<()> {
 fn code(e: anyhow::Error) -> String {
     e.downcast::<RemoteError>().unwrap().code
 }
-async fn consume(
-    chat: &Chat<'_>,
-    id: uuid::Uuid,
-    mut cursor: u64,
-    expected: &str,
-) -> Result<String> {
-    let mut body = String::new();
-    loop {
-        let page = chat.events_page(cursor, 500, 2).await?;
-        for e in &page.events {
-            assert_eq!(e.seq, cursor + 1);
-            cursor = e.seq;
-            if e.kind == "assistant.delta" {
-                body.push_str(e.text.as_deref().unwrap());
-            }
-            if e.turn_id == id && e.terminal() {
-                assert_eq!(e.kind, expected, "{e:?}");
-                return Ok(body);
-            }
-        }
-    }
+async fn consume(chat: &Chat<'_>, id: uuid::Uuid, after: u64, expected: &str) -> Result<String> {
+    let mut feed = chat.subscribe(None).await?;
+    let result = stream_body(&mut feed, id, expected).await?;
+    assert!(chat.status().await?.last_seq > after);
+    Ok(result)
 }
 async fn stream_body(
     stream: &mut aidesk_runtime::AiSubscription,
     id: uuid::Uuid,
     end: &str,
 ) -> Result<String> {
-    let mut body = String::new();
+    let mut body = std::collections::BTreeMap::new();
     loop {
-        let e = tokio::time::timeout(Duration::from_secs(8), stream.recv())
-            .await??
-            .unwrap();
-        assert_eq!(e.turn_id, id);
-        if e.kind == "assistant.delta" {
-            body.push_str(e.text.as_deref().unwrap())
+        let msg = tokio::time::timeout(Duration::from_secs(8), stream.next()).await??;
+        if msg.reset {
+            body.clear()
         }
-        if e.terminal() {
-            assert_eq!(e.kind, end, "{e:?}");
-            return Ok(body);
+        for x in msg.items {
+            if x["turn_id"] == id.to_string() && x["type"] == "assistant_message" {
+                body.insert(
+                    x["order"].as_u64().unwrap(),
+                    x["content"]["text"].as_str().unwrap().to_owned(),
+                );
+            }
+        }
+        for t in msg.turns {
+            if t["turn_id"] == id.to_string()
+                && !matches!(
+                    t["state"].as_str(),
+                    Some("starting" | "running" | "cancelling")
+                )
+            {
+                assert_eq!(t["state"], &end[5..]);
+                return Ok(body.into_values().collect());
+            }
         }
     }
 }
@@ -234,10 +230,14 @@ async fn exercise() -> Result<()> {
     let sb = projects.create_session(&p2.id, None).await?;
     let a = ai.session(&p.id, &sa.id);
     let b = ai.session(&p2.id, &sb.id);
-    let mut first = a.subscribe(0).await?;
-    let mut second = b.subscribe(0).await?;
+    let mut first = a.subscribe(None).await?;
+    let mut second = b.subscribe(None).await?;
     let viewer = RuntimeClient::connect(Some(&target)).await?;
-    let mut mirror = viewer.ai(None).session(&p.id, &sa.id).subscribe(0).await?;
+    let mut mirror = viewer
+        .ai(None)
+        .session(&p.id, &sa.id)
+        .subscribe(None)
+        .await?;
     let (ra, rb) = tokio::join!(
         a.send("pid", SendOptions::new(Provider::Codex)),
         b.send("pid", SendOptions::new(Provider::Codex))
@@ -255,8 +255,8 @@ async fn exercise() -> Result<()> {
     );
     mirror.unsubscribe().await?;
     assert_eq!(
-        code(a.subscribe(u64::MAX).await.err().unwrap()),
-        "invalid_params"
+        code(a.subscribe(Some("bad".into())).await.err().unwrap()),
+        "invalid_cursor"
     );
     b.configure(ConfigPatch {
         model: Some(Some("fixture".into())),
@@ -265,15 +265,13 @@ async fn exercise() -> Result<()> {
     .await?;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let aidesk_runtime::AiStreamEvent::Status(s) = second.next().await?
-                && s.model.as_deref() == Some("fixture")
-            {
+            if second.next().await?.status.model.as_deref() == Some("fixture") {
                 return Ok::<(), anyhow::Error>(());
             }
         }
     })
     .await??;
-    // Deliberately leave a subscriber idle past its 256-frame buffer.
+    // A slow subscriber receives coalesced items even for a long journal.
     let slow_session = projects.create_session(&p.id, None).await?;
     let slow_chat = ai.session(&p.id, &slow_session.id);
     let slow_turn = uuid::Uuid::new_v4();
@@ -291,9 +289,9 @@ async fn exercise() -> Result<()> {
         root.join(format!(".ai/sessions/{}.jsonl", slow_session.id)),
         history,
     )?;
-    let mut slow = slow_chat.subscribe(0).await?;
+    let mut slow = slow_chat.subscribe(None).await?;
     let hold = a.send("wait", SendOptions::default()).await?;
-    while first.recv().await?.unwrap().kind != "turn.started" {}
+    while first.next().await?.status.state != "running" {}
     for _ in 0..10 {
         let t = b.send("pid", SendOptions::default()).await?;
         assert_eq!(
@@ -307,13 +305,15 @@ async fn exercise() -> Result<()> {
     );
     drop(slow);
     let other_hold = b.send("wait", SendOptions::default()).await?;
-    while second.recv().await?.unwrap().kind != "turn.started" {}
+    while second.next().await?.status.state != "running" {}
     a.cancel(&hold.turn_id).await?;
     stream_body(&mut first, hold.turn_id, "turn.cancelled").await?;
     assert_eq!(b.status().await?.active_turn_id, Some(other_hold.turn_id));
     b.cancel(&other_hold.turn_id).await?;
     stream_body(&mut second, other_hold.turn_id, "turn.cancelled").await?;
-    let cursor = b.status().await?.last_seq;
+    let cursor = b.history(json!({})).await?["sync_cursor"]
+        .as_str()
+        .map(String::from);
     drop(second);
     let crash = b.send("crash", SendOptions::default()).await?;
     let mut replay = b.subscribe(cursor).await?;
@@ -375,7 +375,7 @@ async fn exercise() -> Result<()> {
         );
         assert_eq!(chat.status().await?.provider, Some(kind));
         assert_eq!(
-            code(chat.events(0, 5001).await.unwrap_err()),
+            code(chat.history(json!({"limit":51})).await.unwrap_err()),
             "invalid_params"
         );
         let invalid = ConfigPatch {
@@ -393,8 +393,8 @@ async fn exercise() -> Result<()> {
         };
         let turn = chat.send("override", temporary).await?;
         consume(&chat, turn.turn_id, cursor, "turn.completed").await?;
-        let page = chat.events(cursor, 0).await?;
-        assert_eq!(page.events[0].reasoning_effort.as_deref(), Some("high"));
+        let page = chat.history(json!({"turn_id":turn.turn_id})).await?;
+        assert_eq!(page["turns"][0]["reasoning_effort"], "high");
         assert_eq!(
             chat.status().await?.reasoning_effort.as_deref(),
             Some("low")
@@ -536,7 +536,10 @@ async fn exercise() -> Result<()> {
     let status = repair_chat.status().await?;
     assert_eq!(status.state, "interrupted");
     assert_eq!(status.last_seq, 2);
-    assert!(repair_chat.events(0, 0).await?.finished(&lost));
+    assert_eq!(
+        repair_chat.history(json!({"turn_id":lost})).await?["turns"][0]["state"],
+        "interrupted"
+    );
     assert!(
         fs::read_dir(path.parent().unwrap())?
             .flatten()
@@ -583,7 +586,7 @@ async fn exercise() -> Result<()> {
         .await?;
     assert_eq!(config.model.as_deref(), Some("fixture"));
     assert_eq!(config.reasoning_effort, None);
-    let mut remote_feed = chat.subscribe(cursor).await?;
+    let mut remote_feed = chat.subscribe(None).await?;
     let wrong = remote
         .ai(Some(pairing::CODE))
         .expect_endpoint(&cid.endpoint_id);
@@ -591,7 +594,7 @@ async fn exercise() -> Result<()> {
         code(
             wrong
                 .session(&p.id, &sessions[0].0)
-                .subscribe(cursor)
+                .subscribe(None)
                 .await
                 .err()
                 .unwrap()

@@ -1,5 +1,5 @@
 use super::*;
-use aidesk_types::{AiConfig, SessionContext};
+use aidesk_types::SessionContext;
 pub(crate) struct SessionLease {
     owner: Arc<ProjectService>,
     session: String,
@@ -15,9 +15,6 @@ impl Drop for SessionLease {
 impl ProjectService {
     pub(crate) fn context(&self, p: &str, s: &str) -> Result<SessionContext> {
         Ok(self.store.context(p, s)?)
-    }
-    pub(crate) fn configure_session(&self, p: &str, s: &str, config: &AiConfig) -> Result<()> {
-        Ok(self.store.configure_session(p, s, config)?)
     }
     pub(crate) fn touch_session(&self, s: &str) -> Result<()> {
         Ok(self.store.touch_session(s)?)

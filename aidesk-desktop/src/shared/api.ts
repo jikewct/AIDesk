@@ -14,6 +14,7 @@ export type Machine = {
   endpointId?: string
   platform?: string
   runtimeVersion?: string
+  legacyAiHost?: boolean
   bound?: boolean
   lastSeenAt?: string | null
   pending?: boolean

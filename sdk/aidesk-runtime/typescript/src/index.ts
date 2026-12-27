@@ -1,6 +1,7 @@
 export { startViewer, type ViewerState } from './viewer.js'
-import {aiClient} from './ai.js'
-export type {AIProvider,AIProviderInfo,AISend,AIEvent,AIChat} from './ai.js'
+import { aiClient } from './ai.js'
+export type * from './ai.js'
+import { AIConnection } from './stream.js'
 import { RuntimeDevice, type PtyFactory } from './remote.js'
 export {
   type RuntimeDevice,
@@ -139,8 +140,10 @@ export class AIDeskClient {
   async connect() {
     await this.#ensure()
   }
-  // IPC v1 uses short-lived sockets. Disconnect leaves the shared Host running.
+  readonly #channels = new Map<string, AIConnection>()
   disconnect() {
+    for (const channel of this.#channels.values()) channel.close()
+    this.#channels.clear()
     this.#host = undefined
   }
 
@@ -151,7 +154,7 @@ export class AIDeskClient {
     retryRead = false
   ): Promise<T> {
     const host = this.#host ?? (await this.#ensure())
-    if ((method.startsWith('project.') || method.startsWith('ai.')) && !host.methods.includes(method))
+    if (method.startsWith('project.') && !host.methods.includes(method))
       throw new RuntimeError('method_not_found', 'Runtime does not support ' + method)
     try {
       return await request(host, this.#timeout, method, params, decode)
@@ -160,27 +163,35 @@ export class AIDeskClient {
         error instanceof RuntimeError &&
         ['host_unavailable', 'disconnected', 'timeout'].includes(error.code)
       ) {
-        if (this.#host === host) this.disconnect()
+        if (this.#host === host) this.#host = undefined
         if (retryRead && error.code !== 'timeout') return this.#call(method, decode, params)
       }
       throw error
     }
   }
-  #route(remote?:ProjectTarget){
+  #route(remote?: ProjectTarget) {
     const expected = remote?.expectedEndpointId
     if (
       expected !== undefined &&
       (typeof expected !== 'string' || !/^[a-f0-9]{64}$/i.test(expected))
     )
       throw new RuntimeError('invalid_params', 'Invalid endpoint ID')
-    return remote === undefined ? {} : { ...target(remote.deviceCode), expected_endpoint_id: expected }
+    return remote === undefined
+      ? {}
+      : { ...target(remote.deviceCode), expected_endpoint_id: expected }
   }
-  ai(remote?:ProjectTarget){
-    const route=this.#route(remote)
-    return aiClient((method,decode,params,read)=>this.#call(method,decode,{...route,...params},read))
+  ai(remote?: ProjectTarget) {
+    const route = this.#route(remote)
+    const key = JSON.stringify(route)
+    let channel = this.#channels.get(key)
+    if (!channel) {
+      channel = new AIConnection(() => this.#ensure(), route)
+      this.#channels.set(key, channel)
+    }
+    return aiClient(channel)
   }
-  projects(remote?:ProjectTarget){
-    const route=this.#route(remote)
+  projects(remote?: ProjectTarget) {
+    const route = this.#route(remote)
     const call = <T>(method: string, decode: (value: unknown) => T, params: object, read = false) =>
       this.#call('project.' + method, decode, { ...route, ...params }, read)
     const { project, session, arrayOf, empty } = protocol

@@ -14,6 +14,8 @@ npm run setup
 npm run dev
 ```
 
+若提示本机 Runtime 版本过旧，请先保存工作，再从根目录运行 `npm run upgrade:host`。命令会编译当前分支、重启旧版 Host 并验证 AI V2，保留设备身份、数据目录和账号服务器。重启会中断活动连接。远端版本过旧时，在对应设备上更新。
+
 开发模式会监听主进程和 preload 的改动。主进程重启或页面重载会结束当前终端会话。需要长时间运行命令时，可用 `npm run build && npm start` 打开不监听源码变化的版本。
 
 也可指定 Runtime 可执行文件。
@@ -33,7 +35,7 @@ AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev
 3. 每个任务拥有独立的 Tab 和 Dockview 布局。拖动 Tab 可以排序、上下左右分屏或合并到其他分组；拖动分隔线调整比例。切换任务或设备不会关闭后台终端，返回后保留输出、激活标签和分屏。macOS 使用 Cmd+T 新建终端、Cmd+W 关闭当前终端；其他平台使用 Ctrl+Shift+T/W。
 4. 关闭 Tab 会结束对应终端，任务仍保留。删除任务前会提示是否结束其运行中终端，不删除设备上的项目文件。终端退出后可通过标签栏新建连接。设备离线或目录刷新失败时，暂停建立新连接。
 5. 会话由项目所在设备的 Runtime 管理。可用的 AI 服务取决于目标设备安装的程序、登录状态和授权。
-6. AI 会话的创建、重命名和移除通过 SDK 的项目接口执行。关闭视图停止事件轮询，运行中的任务由 Host 管理。
+6. AI 会话通过 SDK 的 AI V2 接口管理。默认加载最近 10 轮，支持上翻、展开长消息和重新同步。模型菜单支持按名称、模型 ID 或智能体搜索，点击模型立即应用。底部滑杆和闪电按钮控制同一项推理强度，Fast 对应 low。档位由模型提供，已绑定智能体的会话只能选择该智能体的模型。关闭视图释放订阅，运行中的任务由 Host 管理。
 7. 项目由目录所在设备的 Runtime 管理。AIDesk 在启动、设备上线、展开设备或手动刷新时读取项目。首次同步按路径导入旧任务，目录不可用时保留原记录。localStorage 保留按账号隔离的远程缓存、当前选择和界面偏好。关闭应用不恢复 Tab。移除项目仅隐藏记录，重新打开目录可恢复项目。
 8. 需要支持 `project.list` 的 Runtime Host。远程管理还需目标 Host 启动时指定 `--allow-projects <控制端 endpoint_id>`，授权涵盖该 Host 全部项目及会话摘要，重启后失效。
 
@@ -62,3 +64,9 @@ Orca 版本 159c329dac0，保留 [MIT 声明](Orca-LICENSE)。沿用原目录中
 窗口使用与 Orca 一致的 Electron 45.6.1，复用 window-title-bar-overlay.ts、title-bar-overlay-colors.ts 和标题栏 CSS，提取 macOS 的 fullWindowChromeOptions 配置。macOS 下由 preload 捕获标题栏拖动，主进程按屏幕坐标移动窗口。npm run smoke 会验证真实 BrowserWindow 坐标发生变化。
 
 项目树支持右键目录、文件和空白区域新建文件/文件夹；右键文件时在其所属目录中创建。创建后自动刷新目录，新文件在中间打开只读预览。同名条目不会被覆盖。本机与远程共用 `createProjectEntry` 契约，远程通过 aidesk-runtime exec 执行。
+
+## 真实 AI 界面测试
+
+在仓库根目录运行 `npm run smoke:ai`。需要已登录的本机 Codex CLI 和可用的图形桌面。测试从模型目录选择首项，可用 `AIDESK_TEST_MODEL` 指定支持推理强度的模型。此命令会发送真实请求、使用账号额度，并可能在提供方留下测试会话。日常测试及 CI 不调用它。
+
+测试使用临时空项目、独立 Runtime 数据目录和两个 Electron 用户目录。通过界面选择模型、验证多次流式更新、跨窗口修改推理强度和停止生成，再重置视图、重启测试 Host，核对草稿和续聊上下文。退出后清理临时目录。

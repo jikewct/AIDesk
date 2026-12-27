@@ -15,17 +15,23 @@ async function main() {
   fs.mkdirSync(project)
   const server = 'http://127.0.0.1:1'
   const client = new AIDeskClient({ executable, dataDir, server, autoStart: false })
-  let app
-  try {
-    app = await _electron.launch({
-      args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + path.join(dir, 'profile')],
+  const launch = (profile) =>
+    _electron.launch({
+      args: [
+        path.resolve(__dirname, '../../aidesk-desktop'),
+        '--disable-gpu',
+        '--user-data-dir=' + path.join(dir, profile)
+      ],
       env: {
         ...process.env,
-        AIDESK_ELECTRON_PROFILE: path.join(dir, 'profile'),
+        AIDESK_ELECTRON_PROFILE: path.join(dir, profile),
         AIDESK_DATA_DIR: dataDir,
         AIDESK_SERVER_URL: server
       }
     })
+  let app
+  try {
+    app = await launch('profile')
     const page = await app.firstWindow()
     page.setDefaultTimeout(8000)
     // The UI starts this isolated Host. Wait for its first device snapshot before creating a project.
@@ -52,6 +58,17 @@ async function main() {
     const [first] = await api.list()
     assert.equal(first.name, '我的项目')
     assert.equal(first.path, fs.realpathSync(project))
+    if (process.argv.includes('--live-ai')) {
+      await require('./live-ai.cjs')({
+        page,
+        client,
+        projectId: first.id,
+        dataDir,
+        executable,
+        launch
+      })
+      return
+    }
     const { endpointId } = await client.runtime.info()
     const context = { machineId: 'local', endpointId, projectId: first.id }
     const session = await page.evaluate((c) => window.desk.ai.create(c, '初始会话'), context)
@@ -62,6 +79,52 @@ async function main() {
       page.evaluate((c) => window.desk.ai.list(c), { ...context, endpointId: 'invalid' }),
       /设备不可用/
     )
+    // Cached expanded projects mount before the first device snapshot.
+    await page.locator('.project-session').filter({ hasText: '会话重命名' }).waitFor()
+    await page.reload()
+    await row('我的项目').waitFor()
+    await client.ai().session(session.id, first.id).update({ title: '恢复后同步' })
+    await page.locator('.project-session').filter({ hasText: '恢复后同步' }).waitFor()
+    assert.equal(await page.getByText(/ai:subscribe|设备不可用或账号已切换/).count(), 0)
+    await client.ai().session(session.id, first.id).update({ title: '会话重命名' })
+    const records = []
+    for (let n = 1; n <= 12; n++) {
+      const turn_id = require('node:crypto').randomUUID()
+      for (const type of ['turn.accepted', 'assistant.delta', 'turn.completed']) {
+        const text =
+          type === 'turn.accepted'
+            ? '问题 ' + n
+            : type === 'assistant.delta'
+              ? '回复 ' + n
+              : undefined
+        records.push(
+          JSON.stringify({ v: 1, seq: records.length + 1, turn_id, ts: 500, type, text })
+        )
+      }
+    }
+    fs.writeFileSync(
+      path.join(project, '.ai', 'sessions', session.id + '.jsonl'),
+      records.join('\n') + '\n'
+    )
+    await page.locator('.project-session').filter({ hasText: '会话重命名' }).click()
+    const visible = page.locator('.ai-chat:visible')
+    await visible.getByText('回复 12', { exact: true }).waitFor()
+    assert.equal(await visible.locator('.chat-user').count(), 10)
+    await visible.getByText('加载更早的对话').click()
+    await visible.getByText('问题 1', { exact: true }).waitFor()
+    await visible.locator('textarea').fill('未发送草稿')
+    await visible.getByTitle('重新同步最近对话').click()
+    await visible.getByText('加载更早的对话').waitFor()
+    assert.equal(await visible.locator('.chat-user').count(), 10)
+    assert.equal(await visible.locator('textarea').inputValue(), '未发送草稿')
+    await visible.getByTitle('选择 AI 和模型').click()
+    const picker = page.locator('.ai-picker')
+    const search = picker.getByRole('searchbox')
+    await search.fill('no-such-model-000')
+    assert.equal(await picker.getByRole('option').count(), 0)
+    await search.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
+    assert.equal(await visible.locator('textarea').inputValue(), '未发送草稿')
     await page.evaluate((c) => window.desk.ai.remove(c), chat)
     await open('测试项目')
     assert.equal(await row('我的项目').count(), 1)

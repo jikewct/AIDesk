@@ -2,7 +2,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -10,7 +11,8 @@ import { AIDeskClient } from '@aidesk/runtime-sdk'
 
 const executable = process.env.AIDESK_RUNTIME_BIN
 test(
-  'isolated Rust Host: start, attach, restore, query devices, stop and reconnect',
+  'isolated Rust Host: account, project, AI V2 history and recovery, restart',
+  { timeout: 45000 },
   async () => {
     assert.ok(executable, 'Run npm run test:host from the repository root')
     const dataDir = await mkdtemp(join(tmpdir(), 'aidesk sdk-'))
@@ -95,6 +97,7 @@ test(
       assert.equal((await sessions.list(project.id))[0].title, '继续对话')
       await sessions.remove(project.id, session.id)
       assert.deepEqual(await sessions.list(project.id), [])
+      await verifyAI(client, project.id, dataDir)
       await client.devices.heartbeatStatus()
       const credentials = { username: user.username, password: 'test-only-password' }
       assert.equal((await client.auth.register(credentials)).username, user.username)
@@ -112,9 +115,135 @@ test(
       await client.auth.logout()
       await client.runtime.stop()
     } finally {
+      client.disconnect()
+      peer.disconnect()
       server.close()
       stop()
       await rm(dataDir, { recursive: true, force: true })
     }
   }
 )
+
+async function verifyAI(client, project, root) {
+  const ai = client.ai()
+  const s = await ai.create(project, { title: '长会话', config: { model: 'test' } })
+  assert.equal(s.provider, 'codex')
+  assert.ok(Math.abs(s.created_at - Date.now()) < 60000)
+  const chat = ai.session(s.session_id)
+  const other = await ai.create(project, { title: '另一会话' })
+  const list = await ai.list({ project_id: project, limit: 1 })
+  const next = await ai.list({ project_id: project, before: list.page.before_cursor, limit: 1 })
+  assert.notEqual(next.sessions[0].session_id, list.sessions[0].session_id)
+  await assert.rejects(ai.list({ keyword: '另一', before: list.page.before_cursor }), {
+    code: 'invalid_cursor'
+  })
+  await assert.rejects(chat.update({ patch: {} }), { code: 'invalid_params' })
+  await assert.rejects(chat.update({ title: '不应生效', config: { model: '--bad' } }), {
+    code: 'invalid_params'
+  })
+  assert.equal((await chat.get()).title, s.title)
+  const records = []
+  const long = '你好世界'.repeat(900)
+  for (let n = 1; n <= 1000; n++) {
+    const turn_id = randomUUID()
+    const emit = (type, text) =>
+      records.push(JSON.stringify({ v: 1, turn_id, type, text, ts: 500, seq: records.length + 1 }))
+    emit('turn.accepted', 'Question ' + n)
+    emit('assistant.delta', n === 1000 ? long : 'reply')
+    emit('turn.completed')
+  }
+  await writeFile(join(root, '.ai', 'sessions', s.session_id + '.jsonl'), records.join('\n') + '\n')
+  const tail = await chat.history()
+  assert.equal(tail.turns.length, 10)
+  assert.equal(tail.turns[0].turn_no, 991)
+  assert.equal(tail.turns.at(-1).turn_no, 1000)
+  await assert.rejects(ai.session(other.session_id).history({ before: tail.page.before_cursor }), {
+    code: 'invalid_cursor'
+  })
+  await ai.session(other.session_id).remove()
+  const older = await chat.history({ before: tail.page.before_cursor })
+  assert.equal(older.turns[0].turn_no, 981)
+  assert.equal(older.sync_cursor, null)
+  assert.deepEqual(
+    await chat.history({ after: older.page.after_cursor }).then((p) => p.turns),
+    tail.turns
+  )
+  await assert.rejects(chat.history({ after: tail.page.before_cursor }), { code: 'invalid_cursor' })
+  await assert.rejects(chat.history({ before: tail.sync_cursor }), { code: 'invalid_cursor' })
+  await assert.rejects(chat.history({ limit: 51 }), { code: 'invalid_params' })
+  const last = tail.turns.at(-1),
+    item = last.items.at(-1)
+  assert.equal(item.has_detail, true)
+  const one = await chat.history({ turn_id: last.turn_id, item_limit: 1 })
+  assert.equal(one.turns[0].items.length, 1)
+  const earlier = await chat.history({ items_before: one.turns[0].items_page.before_cursor })
+  assert.equal(earlier.turns[0].items[0].content.text, 'Question 1000')
+  assert.equal((await chat.history({ around_item: item.item_id, limit: 1 })).turns[0].turn_no, 1000)
+  const { detail } = await chat.item(item.item_id, { include_detail: true, limit: 7 })
+  assert.equal(detail.text, '你好')
+  assert.equal(detail.next_offset, 6)
+  await assert.rejects(
+    chat.item(item.item_id, { include_detail: true, offset: 1, revision: item.revision }),
+    { code: 'invalid_params' }
+  )
+  await assert.rejects(chat.item(item.item_id, { revision: 99 }), { code: 'conflict' })
+  const watch = (options) => {
+    const messages = [],
+      readers = []
+    const feed = chat.subscribe(
+      (msg) => {
+        if (readers.length) readers.shift()(msg)
+        else messages.push(msg)
+      },
+      (e) => {
+        if (readers.length) readers.shift()(Promise.reject(e))
+        else messages.push(Promise.reject(e))
+      },
+      options
+    )
+    return {
+      ...feed,
+      next: () =>
+        messages.length ? messages.shift() : new Promise((resolve) => readers.push(resolve))
+    }
+  }
+  const sub = watch({ initial_turns: 3 })
+  try {
+    const first = await sub.next()
+    assert.equal(first.snapshot.turns.length, 3)
+    assert.equal(first.cursor, tail.sync_cursor)
+    const changed = await chat.update({ title: '更新', config: { model: null } })
+    assert.equal(changed.config.model, null)
+    const batch = await sub.next()
+    assert.equal(batch.from_cursor, first.cursor)
+    assert.equal(batch.data.changes.at(-1).fields.title, '更新')
+    const resumed = watch({ resume_cursor: first.cursor })
+    try {
+      assert.equal((await resumed.next()).mode, 'resume')
+      assert.equal((await resumed.next()).cursor, batch.cursor)
+    } finally {
+      resumed.stop()
+    }
+    sub.reset()
+    const reset = await sub.next()
+    assert.equal(reset.mode, 'reset')
+    assert.equal(reset.reason, 'client_requested')
+    assert.equal(reset.snapshot.session.title, '更新')
+    await writeFile(
+      join(root, '.ai', 'sessions', s.session_id + '.jsonl'),
+      records.slice(0, 3).join('\n') + '\n'
+    )
+    const replacement = await sub.next()
+    assert.equal(replacement.kind, 'reset')
+    assert.equal(replacement.data.reason, 'generation_changed')
+    assert.equal(replacement.data.snapshot.turns.length, 1)
+    await assert.rejects(chat.history({ before: tail.page.before_cursor }), {
+      code: 'invalid_cursor'
+    })
+    assert.equal((await ai.list({ project_id: project, keyword: '更新' })).sessions.length, 1)
+  } finally {
+    sub.stop()
+  }
+  await chat.remove()
+  await assert.rejects(chat.history(), { code: 'not_found' })
+}

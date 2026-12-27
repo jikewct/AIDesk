@@ -81,11 +81,10 @@ impl Host {
                 let member = node.upgrade().is_some_and(|rc| rc.is_account_peer(&peer));
                 let incoming = incoming.clone();
                 let allowed = member || peers.contains(&peer);
-                let allow_ai = member || ai_peers.contains(&peer);
+
                 async move {
                     let gate = incoming.read().await;
-                    crate::runtime::routing::receive(gate.as_ref(), allowed, allow_ai, peer, bytes)
-                        .await
+                    crate::runtime::routing::receive(gate.as_ref(), allowed, bytes).await
                 }
             },
             move |peer, stream| {
@@ -101,7 +100,7 @@ impl Host {
                         };
                         let _ = crate::runtime::transport::ai_stream::serve(
                             stream,
-                            api.ai.clone(),
+                            api.clone(),
                             identity,
                             auth,
                         )

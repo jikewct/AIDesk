@@ -90,6 +90,7 @@ export function bindAccount(
         ...local,
         endpointId: info.endpointId,
         runtimeVersion: info.runtimeVersion,
+        legacyAiHost: !info.methods.includes('ai.connect') || info.methods.includes('ai.subscribe'),
         deviceCode: status.deviceCode ?? undefined
       }
       const scope = (id: string) => JSON.stringify([info.serverOrigin, id])
@@ -106,7 +107,7 @@ export function bindAccount(
       }
       const { user, devices } = await client.devices.directory()
       const self = devices.find((d) => d.endpointId === info.endpointId)
-      if (self) local = machine(self, true)
+      if (self) local = { ...local, ...machine(self, true) }
       else local.bound = false
       const remote = devices.filter((d) => !d.isCurrent && d.endpointId !== info.endpointId)
       return update({

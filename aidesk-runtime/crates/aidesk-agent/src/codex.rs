@@ -212,7 +212,7 @@ async fn consume(
     completed: &mut bool,
 ) -> Result<()> {
     io.started(model, effort).await?;
-    let mut seen = std::collections::HashSet::new();
+
     loop {
         let msg = route.rx.recv().await.ok_or_else(failed)?;
         if msg.get("id").is_some() {
@@ -237,24 +237,27 @@ async fn consume(
                 }
             }
             "item/agentMessage/delta" => {
-                seen.insert(p["itemId"].as_str().unwrap_or_default().to_owned());
-                io.delta(p["delta"].as_str().ok_or_else(failed)?).await?;
+                let key = p["itemId"].as_str().map(|id| io.key(id));
+                io.delta(p["delta"].as_str().ok_or_else(failed)?, key, false)
+                    .await?;
             }
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let end = msg["method"] == "item/completed";
                 match item["type"].as_str().unwrap_or_default() {
-                    "agentMessage"
-                        if end && !seen.contains(item["id"].as_str().unwrap_or_default()) =>
-                    {
-                        io.delta(item["text"].as_str().unwrap_or_default()).await?;
+                    "agentMessage" if end => {
+                        let key = item["id"].as_str().map(|id| io.key(id));
+                        io.delta(item["text"].as_str().unwrap_or_default(), key, true)
+                            .await?;
                     }
                     tool @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch"
                     | "dynamicToolCall") => {
+                        let key = item["id"].as_str().map(|id| io.key(id));
                         io.emit(
                             if end { "tool.finished" } else { "tool.started" },
                             None,
                             Some(tool),
+                            key,
                         )
                         .await?;
                     }

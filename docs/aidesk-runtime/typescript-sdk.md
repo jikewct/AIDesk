@@ -53,3 +53,18 @@ const sessions = await projects.sessions.list(project.id)
 ```
 
 项目支持 list、open、get、rename、remove。会话支持 list、create、get、rename、remove，首个参数为项目 ID。会话只返回摘要。移除项目会隐藏记录，文件及会话保留。写请求超时先刷新列表确认结果。
+
+## AI 会话
+
+```ts
+const ai = client.ai() // 远端传入 { deviceCode, expectedEndpointId }
+const catalog = await ai.models('codex')
+const session = await ai.create(project.id, { provider: 'codex', title: '项目分析' })
+const chat = ai.session(session.session_id)
+const feed = chat.subscribe(handleSnapshotOrBatch, console.error)
+await chat.update({ config: { model: catalog.default_model } })
+await chat.send({ turnId: crypto.randomUUID(), text: '解释项目结构' })
+// 需要重新同步时调用 feed.reset()，视图销毁时调用 feed.stop()
+```
+
+每个目标复用一条 V2 长连接。首个回调为 snapshot、resume 或 reset，之后按顺序交付 batch 或 reset。SDK 自动恢复订阅，不重发写请求。桌面端合并逻辑见 [runtime-events.ts](../../aidesk-desktop/src/renderer/src/components/chat/runtime-events.ts)。更多参数见 [V2 接口](ai-service/api.md)。

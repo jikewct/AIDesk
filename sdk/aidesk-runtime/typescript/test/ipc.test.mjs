@@ -39,9 +39,6 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
           Object.assign(response, sample.response, { id })
           break
         }
-        case 'ai.events':
-          response.result = { events: [cases.event.event], next_seq: 1, has_more: false }
-          break
         case 'device.identity':
           response.result = { endpoint_id, key_path: key }
           break
@@ -97,11 +94,7 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
   assert.deepEqual(project, { id: 'p1', name: 'demo', path: '/example/demo', lastOpenedAt: 123 })
   await assert.rejects(projects.get('missing'), cases.missing.response.error)
   await assert.rejects(projects.list(), { code: 'method_not_found' })
-  await assert.rejects(client.ai().providers(), { code: 'method_not_found' })
-  assert.ok(!calls.includes('project.list') && !calls.includes('ai.providers'))
-  const page = await client.ai().session('p1', 's1').events()
-  assert.equal(page.events[0].turnId, cases.event.event.turn_id)
-  assert.equal(page.events[0].type, 'turn.completed')
+  assert.ok(!calls.includes('project.list'))
   await assert.rejects(client.devices.rename('0123456789', '中文'), { code: 'disconnected' })
   assert.equal(calls.filter((m) => m === 'device.rename').length, 1)
   assert.equal((await client.devices.heartbeatStatus()).deviceCode, '0123456789')

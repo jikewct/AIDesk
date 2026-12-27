@@ -401,8 +401,5 @@
   height: 12px;
 }
 .chat-model-trigger.ai-provider{font-size:12px;color:#535353}
-.ai-picker header,.ai-picker p{font-size:11px;color:#888;padding:8px 9px}
-.ai-picker button small{margin-left:auto;color:#888;font-size:11px}
-.ai-picker form{display:flex;gap:6px;border-top:1px solid #eee;padding:9px 6px 4px}
-.ai-picker input{flex:1;min-width:0;font-size:12px;border:1px solid #ddd;border-radius:6px;padding:6px}
-.ai-picker form button{width:auto;background:#242424;color:#fff;font-size:12px;padding:5px 9px}
+.chat-more {align-self:center;background:transparent;color:inherit;opacity:.8;font-size:12px;padding:6px 12px;cursor:pointer}
+.chat-more:hover {opacity:1;text-decoration:underline}

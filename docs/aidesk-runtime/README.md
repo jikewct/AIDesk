@@ -222,13 +222,13 @@ $turn = adrt ai send $p.id $s.id --provider codex "从哪里启动？" | Convert
 # 单轮覆盖可在 send 后加 --reasoning-effort low（需模型支持）
 # 清除默认值可用 adrt ai configure $p.id $s.id --clear-model --clear-reasoning-effort
 adrt ai status $p.id $s.id
-adrt ai events $p.id $s.id --after-seq 0 --wait-ms 1000
+adrt ai history $p.id $s.id --limit 10
 adrt ai cancel $p.id $s.id $turn.turn_id
 ```
 
 Claude Code 首次发送使用 `--provider claude_code`。续聊省略 `--provider`。切换提供方请新建会话。发送支持 `--model` 和 `--turn-id <UUID>`，也可省略末尾文本并通过标准输入传入。要避免消息进入命令历史，优先使用标准输入。
 
-`send` 返回受理结果。用 `events` 返回的 `next_seq` 作为下一次 `--after-seq`，连续读取至本轮出现 `turn.completed`、`turn.failed`、`turn.cancelled` 或 `turn.interrupted`。连接失败时先查询状态，重试相同请求须复用原轮次 ID。每台 Host 同时最多执行四轮，每个会话最多一轮。关闭窗口不会中止任务。
+`send` 返回受理结果。用 `status` 查看进度，用 `history` 回看，向前翻页时将 `page.before_cursor` 传给 `--before`。连接失败时先查询状态，重试相同请求须复用原轮次 ID。每台 Host 同时最多执行四轮，每个会话最多一轮。关闭窗口不会中止任务。
 
 Host 从绝对 PATH 目录查找本机 CLI，也可在启动前设置 `AIDESK_CODEX_BIN` 或 `AIDESK_CLAUDE_BIN` 指向可信可执行文件的绝对路径。Windows 使用原生 exe，支持常见 npm 原生二进制目录。版本探测不触发登录，`auth_state=unknown` 表示未核验登录。只在可信项目内使用，提供方本身可能在用户目录保留上下文。
 

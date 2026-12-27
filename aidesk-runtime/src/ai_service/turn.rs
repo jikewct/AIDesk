@@ -39,7 +39,10 @@ impl Task {
                     let Ok(Some(next)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
                         break;
                     };
-                    if let Some(fragment) = &next.text {
+                    if next.kind == "assistant.delta"
+                        && update.item_key == next.item_key
+                        && let Some(fragment) = &next.text
+                    {
                         text.push_str(fragment);
                     } else {
                         queued = Some(next);
@@ -71,6 +74,7 @@ impl Task {
         let mut e = event(&state.journal, self.id, update.kind);
         e.text = update.text;
         e.tool = update.tool;
+        e.item_key = update.item_key;
         e.model = update.model;
         e.reasoning_effort = update.reasoning_effort;
         state.journal.append(&mut self.file, e)?;

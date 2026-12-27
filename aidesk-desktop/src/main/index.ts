@@ -37,7 +37,7 @@ function createWindow() {
   )
   const restrict = bindTerminal(win, account.remoteFor)
   bindProjects(register, client, account.projectRoute)
-  bindAi(register, client, account.projectRoute)
+  bindAi(register, client, account.projectRoute, win)
   const url = process.env.ELECTRON_RENDERER_URL
   if (!app.isPackaged && url) void win.loadURL(url)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))

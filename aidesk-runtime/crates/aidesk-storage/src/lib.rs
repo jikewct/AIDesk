@@ -1,3 +1,4 @@
+pub mod history;
 mod storage;
 pub mod transcript;
 use aidesk_types::{AiConfig, SessionContext};
@@ -32,6 +33,13 @@ pub struct AiSession {
     pub reasoning_effort: Option<String>,
 }
 
+pub struct SessionSummary {
+    pub session: AiSession,
+    pub provider: Option<String>,
+    pub created: Option<u64>,
+    pub seq: u64,
+    pub last: serde_json::Value,
+}
 #[derive(Debug)]
 pub struct StorageError {
     pub code: &'static str,
@@ -57,11 +65,8 @@ fn unavailable() -> StorageError {
 fn invalid() -> StorageError {
     StorageError::new("invalid_params", "Invalid project parameters")
 }
-fn id() -> Result<String> {
-    let mut buf = [0; 16];
-    getrandom::fill(&mut buf).map_err(|_| storage_error())?;
-    let bytes = u128::from_be_bytes(buf);
-    Ok(format!("{bytes:032x}"))
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -142,7 +147,7 @@ impl ProjectStore {
                  ON CONFLICT(path) DO UPDATE SET hidden=0,
                      last_opened_at=excluded.last_opened_at,open_order=excluded.open_order
                  RETURNING id,name,path,last_opened_at",
-                params![id()?, name, path, now()],
+                params![id(), name, path, now()],
                 project,
             )?;
             Ok(item)
@@ -189,26 +194,37 @@ impl ProjectStore {
         })
     }
     pub fn create_session(&self, project_id: String, title: String) -> Result<AiSession> {
+        self.create_configured(project_id, title, None, None, None)
+    }
+    pub fn create_configured(
+        &self,
+        project_id: String,
+        title: String,
+        provider: Option<&str>,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+    ) -> Result<AiSession> {
         self.with_db(|db| {
             let p = get_project(db, &project_id)?;
             if directory(&p.path)? != p.path {
                 return Err(unavailable());
             }
             let item = AiSession {
-                id: id()?,
+                id: id(),
                 project_id,
                 title,
                 updated_at: now(),
-                model: None,
-                reasoning_effort: None,
+                model,
+                reasoning_effort,
             };
             let tx = db.transaction()?;
             tx.execute(
-                "INSERT INTO ai_sessions(id,project_id,title,updated_at,activity_order)
-                 VALUES(?1,?2,?3,?4,(SELECT coalesce(max(activity_order),0)+1
+                "INSERT INTO ai_sessions(id,project_id,title,updated_at,provider,model,reasoning_effort,activity_order)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,(SELECT coalesce(max(activity_order),0)+1
                                      FROM ai_sessions WHERE project_id=?2))",
-                params![item.id, item.project_id, item.title, item.updated_at],
+                params![item.id, item.project_id, item.title, item.updated_at,provider,item.model,item.reasoning_effort],
             )?;
+            tx.execute("INSERT INTO ai_created VALUES(?,?)",params![item.id,now()*1000])?;
             let transcript = storage::create_transcript(&p.path, &item.id)?;
             if let Err(e) = tx.commit() {
                 // This file was just created exclusively and has never been handed to a writer.
@@ -216,6 +232,71 @@ impl ProjectStore {
                 return Err(e.into());
             }
             Ok(item)
+        })
+    }
+    /// Keyset pagination reads only summaries, never message bodies.
+    pub fn summaries(
+        &self,
+        project: Option<&str>,
+        keyword: Option<&str>,
+        state: Option<&str>,
+        before: Option<(u64, &str)>,
+        limit: u64,
+    ) -> Result<Vec<SessionSummary>> {
+        self.with_db(|db|{
+            if let Some(p)=project {get_project(db,p)?;}
+            let mut stmt=db.prepare("SELECT s.id,s.project_id,s.title,s.updated_at,s.model,s.reasoning_effort,
+                s.provider,c.created,coalesce(j.seq,0),t.body
+                FROM ai_sessions s JOIN projects p ON p.id=s.project_id
+                LEFT JOIN ai_created c ON c.sid=s.id
+                LEFT JOIN ai_checkpoint j ON j.sid=s.id
+                LEFT JOIN ai_turn t ON t.sid=s.id AND t.no=(SELECT max(no) FROM ai_turn WHERE sid=s.id)
+                WHERE p.hidden=0 AND s.hidden=0 AND (?1 IS NULL OR p.id=?1)
+                AND (?2 IS NULL OR instr(s.title,?2)>0)
+                AND (?3 IS NULL OR coalesce(json_extract(t.body,'$.state'),'idle')=?3)
+                AND (?4 IS NULL OR s.updated_at<?4 OR (s.updated_at=?4 AND s.id>?5))
+                ORDER BY s.updated_at DESC,s.id LIMIT ?6")?;
+            let rows = stmt.query_map(
+                params![project, keyword, state, before.map(|x| x.0), before.map(|x| x.1), limit],
+                |row| Ok((session(row)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get::<_,Option<String>>(9)?)),
+            )?;
+            rows.map(|row| {
+                let (session, provider, created, seq, last) = row?;
+                let last = last.map(|body| serde_json::from_str(&body))
+                    .transpose().map_err(|_| storage_error())?.unwrap_or_default();
+                Ok(SessionSummary { session, provider, created, seq, last })
+            }).collect()
+        })
+    }
+    pub fn lookup(&self, id: &str) -> Result<(AiSession, Option<String>, Option<u64>)> {
+        self.with_db(|db| {
+            db.query_row(
+                "SELECT s.id,s.project_id,s.title,s.updated_at,s.model,s.reasoning_effort,
+                        s.provider,c.created
+                 FROM ai_sessions s JOIN projects p ON p.id=s.project_id
+                 LEFT JOIN ai_created c ON c.sid=s.id
+                 WHERE p.hidden=0 AND s.hidden=0 AND s.id=?",
+                [id],
+                |row| Ok((session(row)?, row.get(6)?, row.get(7)?)),
+            )
+            .optional()?
+            .ok_or_else(missing)
+        })
+    }
+    pub fn update_configured(
+        &self,
+        id: &str,
+        title: Option<String>,
+        config: &AiConfig,
+    ) -> Result<()> {
+        self.with_db(|db|{
+            let updated = db.execute(
+                "UPDATE ai_sessions SET title=coalesce(?1,title),model=?2,reasoning_effort=?3,updated_at=?4
+                 WHERE id=?5 AND hidden=0 AND project_id IN (SELECT id FROM projects WHERE hidden=0)",
+                params![title, config.model, config.reasoning_effort, now(), id],
+            )?;
+            if updated != 1 {return Err(missing())}
+            Ok(())
         })
     }
     pub fn list_sessions(&self, project_id: String) -> Result<Vec<AiSession>> {
@@ -300,19 +381,6 @@ impl ProjectStore {
             return Err(unavailable());
         }
         Ok(ctx)
-    }
-
-    pub fn configure_session(&self, p: &str, s: &str, config: &AiConfig) -> Result<()> {
-        self.with_db(|db| {
-            get_project(db, p)?;
-            if db.execute(
-                "UPDATE ai_sessions SET model=?,reasoning_effort=? WHERE project_id=? AND id=? AND hidden=0",
-                params![config.model, config.reasoning_effort, p, s],
-            )? != 1 {
-                return Err(missing());
-            }
-            Ok(())
-        })
     }
 
     pub fn claim_provider(&self, p: &str, s: &str, provider: &str) -> Result<()> {

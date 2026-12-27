@@ -120,7 +120,7 @@ async fn two_hosts_isolate_file_sessions() -> Result<()> {
     let session = remote.create_session(&project.id, None).await?;
     let client = ca.ai(Some(&code));
     let ai = client.session(&project.id, &session.id);
-    ensure!(ai.events(0, 0).await?.events.is_empty());
+    ensure!(ai.history(serde_json::json!({})).await?["turns"] == serde_json::json!([]));
     let result = timeout(
         Duration::from_secs(20),
         ca.remote()

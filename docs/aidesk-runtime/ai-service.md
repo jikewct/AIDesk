@@ -1,6 +1,6 @@
 # AIService 设计与使用
 
-本文记录当前 V1 实现。后续设计见 [AIService V2 对外接口](ai-service/api.md) 与 [实施范围](ai-service/README.md)。V2 的单会话 ID 定位和结构化订阅仍处于设计阶段。
+AI 通信统一使用 [AIService V2](ai-service/README.md)。[接口参考](ai-service/api.md) 列出请求参数、返回值、权限和示例。
 
 Runtime 支持 Codex 和 Claude Code 的文本对话、增量输出、历史回看、取消与重启续聊。调用方选定设备和项目会话后，所有操作都在项目所在设备的 Runtime Host 执行。普通文件夹即可使用，无需 Git。
 
@@ -31,11 +31,13 @@ let project = projects.open(path).await?;
 let session = projects.create_session(&project.id, Some("检查启动流程")).await?;
 let chat = ai.session(&project.id, &session.id);
 
-let mut updates = chat.subscribe(0).await?;
+let mut updates = chat.subscribe(None).await?;
 let turn = chat.send("项目从哪里启动？", SendOptions::new(Provider::Codex)).await?;
-while let Some(event) = updates.recv().await? {
-    render(&event);
-    if event.turn_id == turn.turn_id && event.terminal() { break; }
+loop {
+    let change = updates.next().await?;
+    render(&change); // reset 时替换窗口，其他情况按 item_id 和 revision 合并
+    if change.status.last_turn_id == Some(turn.turn_id)
+        && change.status.active_turn_id.is_none() { break; }
 }
 
 // 续聊自动使用原提供方和原生会话
@@ -47,39 +49,7 @@ chat.cancel(&next.turn_id).await?;
 
 ### AI 接口
 
-表中“会话”代表 `project_id` 和 `session_id` 两个字符串字段。全部方法支持可选的 `device_code` 和远程身份校验字段 `expected_endpoint_id`。请求 ID 仅用于 IPC 应答匹配。
-
-| Rust 接口 | JSON 方法 | 业务参数 | 成功返回 |
-| --- | --- | --- | --- |
-| `chat.subscribe(after_seq)` | `ai.connect`、`ai.subscribe` | 会话、`after_seq?` | `AiSubscription`，按序补读和推送 |
-| `updates.unsubscribe()` | `ai.unsubscribe` | `subscription_id` | 仅结束订阅 |
-| `ai.providers()` | `ai.providers` | 无 | 提供方列表，每项含 `provider, installed, version?, auth_state, capabilities` |
-| `ai.models(provider, refresh)` | `ai.models` | `provider, refresh?` | `{provider, models, source, cached}` |
-| `chat.configure(patch)` | `ai.configure` | 会话、`model?, reasoning_effort?` | 更新后的 `{model, reasoning_effort}` |
-| `chat.send(text, options)` | `ai.send` | 会话、`text, turn_id, provider?, model?, reasoning_effort?` | `{turn_id, provider, state}`，受理后立即返回 |
-| `chat.events(after_seq, wait_ms)` | `ai.events` | 会话、`after_seq?, wait_ms?, limit?` | `{events, next_seq, has_more}` |
-| `chat.status()` | `ai.status` | 会话 | `{provider?, model?, reasoning_effort?, active_turn_id?, last_turn_id?, state, last_seq, error_code?}` |
-| `chat.cancel(turn_id)` | `ai.cancel` | 会话、`turn_id` | `{turn_id, provider, state}`，重复取消同一轮安全 |
-
-- `provider` 取 `codex` 或 `claude_code`。未绑定时必填，已绑定时允许省略，传入不同值返回 `provider_mismatch`。配置会话不会绑定提供方。
-- `ai.providers` 的 `models` 和 `reasoning_effort` 能力分别表示可查询模型和支持设置强度。`ai.models` 不要求项目或会话。每项包含 `id, name, description?, is_default, reasoning_efforts, default_reasoning_effort?`。选择器应按当前模型显示档位。未列出的自定义模型 ID 仍可传入。
-- Codex 通过 App Server 的 `model/list` 分页查询，发送时设置 `turn/start.effort`。Claude Code 使用 stream-json 初始化响应和 `--help` 探测，发送时使用 `--effort`。无法获取 Claude 原生列表时返回 `sonnet, opus, haiku` 别名，标记 `source=builtin`，仅供选择参考。原生列表标记 `source=provider`。
-- 目标 Host 按提供方、启动程序路径和本机或远程环境缓存 5 分钟。切换 CLI 登录账号后用 `refresh=true` 刷新。远程模型查询与发送使用相同的启动器选择规则。
-- `ai.configure` 省略字段保留原值，传 `null` 清除。Rust 的 `ConfigPatch` 分别用 `None`、`Some(None)` 和 `Some(Some(value))` 表示保留、清除和设置。修改在下一轮生效。`ai.send` 单轮参数优先于会话默认值，未设置时沿用提供方默认行为。`ai.status` 展示会话默认值。
-- 切换模型时仅在缓存确认新模型支持旧档位时继承强度。已知原生模型不支持指定档位时返回 `invalid_params`。缺少模型信息时由提供方执行时校验。重试按原始单轮参数判断冲突，不重新应用后续配置。
-- `turn_id` 是客户端为每次发送生成的 UUID，Rust 和 CLI 在发出请求前生成并保留该值，也允许调用方显式传入。相同会话和轮次重复提交同一内容返回原状态，内容或显式选项冲突返回 `conflict`。网络超时先查状态和事件，不能换新 ID 自动重发。
-- `after_seq` 默认 0，返回严格大于该序号的事件。`limit` 默认 100、上限 500，`wait_ms` 默认 0、上限 5000。无新事件时可短暂等待，空页保持游标。按序号和响应字节数双重分页，沿用 64 KiB 请求和 4 MiB 响应上限。
-- `finished(turn_id)` 是客户端辅助判断，在读到该轮的终态事件时为真。断线重连继续使用已消费的游标，客户端按会话和 `seq` 去重。查看历史只需 `wait_ms=0`，实时输出由客户端封装循环读取。
-- `providers` 在目标 Host 上探测可执行文件和版本，不触发登录或付费请求。无法可靠判断登录时返回 `unknown`。CLI 缺失只影响对应提供方。
-
-示例为同一台远程设备上的一次 Claude Code 请求和增量读取，响应省略了部分事件。
-
-```jsonl
-{"version":1,"id":"a1","method":"ai.send","params":{"device_code":"0123456789","project_id":"p1","session_id":"s1","turn_id":"1c218e55-666e-4775-bd54-f67e08284517","provider":"claude_code","text":"项目从哪里启动？"}}
-{"version":1,"id":"a1","result":{"turn_id":"1c218e55-666e-4775-bd54-f67e08284517","provider":"claude_code","state":"starting"}}
-{"version":1,"id":"a2","method":"ai.events","params":{"device_code":"0123456789","project_id":"p1","session_id":"s1","after_seq":2,"wait_ms":1000}}
-{"version":1,"id":"a2","result":{"events":[{"v":1,"seq":3,"turn_id":"1c218e55-666e-4775-bd54-f67e08284517","type":"assistant.delta","text":"入口位于 src/main.rs","ts":1798000000}],"next_seq":3,"has_more":false}}
-```
+通过 `chat.history(serde_json::json!({}))` 读取最近 10 轮。上翻使用 `before` 和返回的 `page.before_cursor`。订阅只使用 `sync_cursor` 或已经应用的批次游标。详见[历史规则](ai-service/data-model.md)和[重置流程](ai-service/streaming.md)。
 
 ## 3. 一次发送的完整流程
 
@@ -90,10 +60,10 @@ sequenceDiagram
     participant A as 项目所在 Host 的 AIService
     participant P as ProjectService
     participant C as Codex / Claude Code
-    UI->>H: ai.connect / ai.subscribe
+    UI->>H: ai.connect / ai.session.subscribe
     H->>A: 注册会话订阅和游标
     A-->>UI: 会话状态和历史增量
-    UI->>H: ai.send
+    UI->>H: ai.session.send
     H->>A: 本机直接调用，远程核验设备和授权后转发
     A->>P: 校验项目、会话、目录并取得执行占用
     A->>A: 去重并持久化 turn.accepted
@@ -112,7 +82,7 @@ sequenceDiagram
 ```
 
 1. 先校验设备身份、授权、项目可见性和会话归属。对历史轮次先做幂等检查，再申请执行占用。未受理的参数、权限、安装和目录错误直接返回，不写用户消息。
-2. 在 ProjectService 内增加私有的 `acquire_session`、`bind_provider`、`touch_session`。获取占用与隐藏操作使用同一同步机制，运行时移除项目或会话返回 `busy`。占用句柄随任务退出释放，等待 CLI、网络和长轮询期间不持有 SQLite 锁。
+2. 在 ProjectService 内增加私有的 `acquire_session`、`bind_provider`、`touch_session`。获取占用与隐藏操作使用同一同步机制，运行时移除项目或会话返回 `busy`。占用句柄随任务退出释放，等待 CLI、网络和推送期间不持有 SQLite 锁。
 3. 由 Host 持有后台任务。首次发送先固定提供方，收到原生会话 ID 后立即保存。若启动失败且尚无原生上下文，允许同一提供方明确重试。之前已产生上下文但恢复信息缺失时返回 `resume_unavailable`，禁止静默开启新会话。
 4. 不同会话可并发，同一会话新轮次遇到执行中返回 `busy`。每个 Host 最多同时运行四个 AI 轮次，达到上限直接返回 `busy`。未来开放写文件能力时，同一项目的写操作需要额外互斥。
 5. 控制端断线或关闭窗口后任务继续。Host 停止时停止受理、取消活跃轮次、等待子进程退出并写入终态。崩溃重启后，首次访问会话时将缺少终态的轮次标记为 `interrupted`，不重放提示词。取消必须匹配具体轮次，迟到的请求不得中断下一轮。
@@ -143,7 +113,7 @@ sequenceDiagram
 
 ## 5. 存储、回放与数据边界
 
-复用现有 [SQLite 表](../../aidesk-runtime/crates/aidesk-storage/src/schema.sql)，`AiSession` 公开可空的模型和推理强度默认值。状态与历史从项目文件恢复，内存保留进程池、订阅、活跃轮次、末尾序号和稀疏文件偏移。大量历史按偏移分段读取，避免每次轮询扫描整个文件。
+复用现有 [SQLite 表](../../aidesk-runtime/crates/aidesk-storage/src/schema.sql)，`AiSession` 公开可空的模型和推理强度默认值。状态与历史从项目文件恢复，内存保留进程池、订阅、活跃轮次、末尾序号和稀疏文件偏移。大量历史按偏移分段读取，正常重启后可直接读取 SQLite 轮次索引。
 
 | 保存位置 | 内容 |
 | --- | --- |
@@ -152,13 +122,16 @@ sequenceDiagram
 | 提供方原生存储 | 官方 CLI 维护的上下文、工具状态及登录信息，沿用执行用户环境 |
 | Host 内存 | 活跃进程、等待者、取消句柄、原生轮次 ID，退出后清理 |
 
-事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会话递增。事件如下。
+SQLite 还保存可重建的摘要、正文分片和短期增量。备份和访问控制应覆盖数据库及其日志文件。
+
+JSONL 事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会话递增。事件如下。
 
 | 事件 | 附加内容 |
 | --- | --- |
 | `turn.accepted` | 用户文本、提供方、合并后的模型和推理强度，必要时用 `overrides` 保存原始单轮参数供幂等判断 |
 | `turn.started` | 实际模型和推理强度（若可取得） |
-| `assistant.delta` | 合并后的短文本片段，最多等待 24 毫秒合并相邻片段 |
+| `assistant.delta` | 合并后的短文本片段，最多等待 24 毫秒合并同一条消息的相邻片段 |
+| `assistant.replace` | 用提供方最终文本校正同一条消息。日志中的 `item_key` 只在本轮生效，对外使用稳定的 `item_id` |
 | `tool.started` / `tool.finished` | 工具名称和开始或结束标记，避免记录原始参数和敏感输出 |
 | `turn.completed` | 可用时记录用量。`usage.scope` 为 `thread` 时表示 Codex 线程累计，为 `turn` 时表示 Claude Code 本轮，正文不重复写入 |
 | `turn.failed` / `turn.cancelled` / `turn.interrupted` | 稳定错误码或结束原因，保留已生成内容 |
@@ -170,10 +143,10 @@ sequenceDiagram
 
 ## 6. 本地、远程和授权
 
-大厅通过 `chat.subscribe` 订阅会话，`next()` 返回 `AiStreamEvent::Status` 或 `AiStreamEvent::Event`，`recv()` 只返回对话事件。最后一个订阅释放后，连接随在途请求结束而关闭。仅使用传统接口时仍可通过 `ai.events` 读取历史及长轮询。
+大厅通过 `chat.subscribe(None)` 获取最近窗口。重新打开订阅时传入已应用的游标可续传，历史连续性不足时服务端返回新快照。释放订阅不取消运行中的任务。
 
 - 同一 `RuntimeClient` 及其克隆按目标复用连接。`ai.connect` 升级已认证的 [本机 IPC](../protocols/aidesk-runtime/ipc/README.md)，远程使用 [QUIC 双向流](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)，首字节 0 区分持续流和旧 JSON 请求。目标端在请求与发送时复核授权。
-- 在同一会话锁下获取状态和变更通知接收器。订阅者根据独立游标按页读取已落盘事件，追平后等待通知。SDK 队列上限 256 帧，慢订阅者积压后独立补读。中断后以 1 至 30 秒退避重连，核对目标设备，按最后交付序号续订。不会自动重发业务请求。
+- 在同一会话锁下获取状态和变更通知接收器。订阅者根据独立游标按页读取已落盘事件，追平后等待通知。SDK 队列上限 256 帧，慢订阅者积压后独立补读。中断后以 1 至 30 秒退避重连，核对目标设备，按最后交付游标续订。不会自动重发业务请求。
 
 - 本机通过已认证的 Runtime IPC 调用。远程由本机 Host 核验设备码、目标 endpoint 和账号访问权限，目标 Host 再核验调用方身份。远程代码、原生 CLI、凭据和正文文件均留在目标设备，界面只接收授权返回的事件。
 - 开发期同账号已绑定设备自动获得全部 AI 权限，包括对话正文、发送和取消。对其他设备，现有 `--allow-projects` 只允许管理元数据。另提供本次 Host 有效的 `--allow-ai <控制端endpoint_id>`，要求同时拥有项目授权，额外允许查看对话、发送和取消。首版范围覆盖目标 Host 下全部项目，启动帮助必须明确告知。未授权时连历史正文也不可读取。
@@ -192,7 +165,7 @@ sequenceDiagram
 | `network_error` | 重连后查询状态并从游标继续，避免重复执行 |
 | `provider_error` / `transcript_error` / `project_store_error` | 区分 CLI、正文和 SQLite 故障，只返回脱敏诊断 |
 
-受理前失败使用 IPC `error`。受理后失败产生终态事件，同时可通过 `ai.status` 查询。取消不会撤销已完成的外部操作。
+受理前失败使用 IPC `error`。受理后失败产生终态事件，同时可通过 `ai.session.get` 查询。取消不会撤销已完成的外部操作。
 
 ## 7. 代码布局与实施顺序
 
@@ -217,7 +190,7 @@ crates/aidesk-types/src/            跨层共享的会话、模型和事件类�
 | 2. 两个真实 CLI | 在非 Git 目录分别完成首问、续聊、重启后再问、取消、未登录和原生记录缺失测试。同一路径两个会话不串线 |
 | 3. 远程和大厅 | 两台真实 Host 验证独立授权、身份变化、断线补读、旧版本、超限分页和目标设备落盘。大厅切换项目不停止正在执行的轮次 |
 
-CLI 使用 `adrt ai [--device <设备码>] providers|models|configure|send|events|status|cancel`。继续使用 `adrt project session` 管理会话。大厅新建后首次发送显示提供方选择器，绑定后展示原提供方。本机历史可离线查看，远程历史需目标设备在线，执行中显示停止按钮。
+CLI 使用 `adrt ai [--device <设备码>] providers|models|configure|send|history|status|cancel`。继续使用 `adrt project session` 管理会话。大厅新建后首次发送显示提供方选择器，绑定后展示原提供方。本机历史可离线查看，远程历史需目标设备在线，执行中显示停止按钮。
 
 ## 8. 依据与验证范围
 

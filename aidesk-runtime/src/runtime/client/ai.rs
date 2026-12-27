@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use aidesk_types::{
-    AiConfig, AiEvent, AiStatus, ConfigPatch, EventPage, ModelInfo, ModelList, Provider,
-    ProviderInfo, SendOptions, TokenUsage, Turn,
+    AiConfig, AiStatus, ConfigPatch, ModelInfo, ModelList, Provider, ProviderInfo, SendOptions,
+    TokenUsage, Turn,
 };
 pub struct AiClient<'a> {
     client: &'a RuntimeClient,
@@ -40,37 +40,37 @@ impl<'a> AiClient<'a> {
             session,
         }
     }
-    async fn call<T: DeserializeOwned>(&self, method: &str, mut params: Value) -> Result<T> {
+    async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
         let target = crate::runtime::client::subscription::Target::new(self.code, self.expected);
-        if let Some(connection) = self.client.connections.current(&target).await {
-            return Ok(serde_json::from_value(
-                connection.call(method, params).await?,
-            )?);
-        }
-        if let Some(code) = self.code {
-            params["device_code"] = json!(code);
-        }
-        if let Some(id) = self.expected {
-            params["expected_endpoint_id"] = json!(id);
-        }
-        self.client.request(method, params).await
+        let connection = self
+            .client
+            .connections
+            .connect(self.client, &target)
+            .await?;
+        Ok(serde_json::from_value(
+            connection.call(method, params).await?,
+        )?)
     }
     pub async fn models(&self, provider: Provider, refresh: bool) -> Result<ModelList> {
-        self.call("ai.models", json!({"provider":provider,"refresh":refresh}))
-            .await
+        self.call(
+            "ai.model.list",
+            json!({"provider":provider,"refresh":refresh}),
+        )
+        .await
     }
     pub async fn providers(&self) -> Result<Vec<ProviderInfo>> {
-        self.call("ai.providers", json!({})).await
+        let page: Value = self.call("ai.provider.list", json!({})).await?;
+        Ok(serde_json::from_value(page["providers"].clone())?)
     }
 }
 impl Chat<'_> {
-    pub async fn subscribe(&self, after_seq: u64) -> Result<crate::AiSubscription> {
+    pub async fn subscribe(&self, cursor: Option<String>) -> Result<crate::AiSubscription> {
         crate::AiSubscription::new(
             self.ai.client.clone(),
             crate::runtime::client::subscription::Target::new(self.ai.code, self.ai.expected),
             self.project,
             self.session,
-            after_seq,
+            cursor,
         )
         .await
     }
@@ -80,32 +80,36 @@ impl Chat<'_> {
         self.ai.call(method, params).await
     }
     pub async fn configure(&self, patch: ConfigPatch) -> Result<AiConfig> {
-        self.call("ai.configure", json!(patch)).await
+        let session: Value = self
+            .call("ai.session.update", json!({"patch":{"config":patch}}))
+            .await?;
+        Ok(serde_json::from_value(session["config"].clone())?)
     }
     pub async fn send(&self, text: &str, options: SendOptions) -> Result<Turn> {
-        let mut params = json!(options);
-        params["text"] = json!(text);
-        self.call("ai.send", params).await
+        let mut params = json!({"turn_id":options.turn_id,"input":{"text":text},"options":{}});
+        if let Some(kind) = options.provider {
+            params["provider"] = json!(kind)
+        }
+        if let Some(value) = options.model {
+            params["options"]["model"] = json!(value)
+        }
+        if let Some(value) = options.reasoning_effort {
+            params["options"]["reasoning_effort"] = json!(value)
+        }
+        self.call("ai.session.send", params).await
     }
-    pub async fn events(&self, after_seq: u64, wait_ms: u64) -> Result<EventPage> {
-        self.events_page(after_seq, wait_ms, 100).await
-    }
-    pub async fn events_page(
-        &self,
-        after_seq: u64,
-        wait_ms: u64,
-        limit: usize,
-    ) -> Result<EventPage> {
-        self.call(
-            "ai.events",
-            json!({"after_seq":after_seq,"wait_ms":wait_ms,"limit":limit}),
-        )
-        .await
+    pub async fn history(&self, query: Value) -> Result<Value> {
+        anyhow::ensure!(query.is_object(), "expected history parameters");
+        self.call("ai.session.history", query).await
     }
     pub async fn status(&self) -> Result<AiStatus> {
-        self.call("ai.status", json!({})).await
+        let mut session: Value = self.call("ai.session.get", json!({})).await?;
+        for k in ["model", "reasoning_effort"] {
+            session[k] = session["config"][k].clone();
+        }
+        Ok(serde_json::from_value(session)?)
     }
     pub async fn cancel(&self, id: &Uuid) -> Result<Turn> {
-        self.call("ai.cancel", json!({"turn_id":id})).await
+        self.call("ai.session.cancel", json!({"turn_id":id})).await
     }
 }

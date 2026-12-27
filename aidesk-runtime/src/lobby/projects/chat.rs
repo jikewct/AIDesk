@@ -13,7 +13,7 @@ enum Action {
 pub(super) struct View {
     pub id: String,
     project: String,
-    cursor: u64,
+    items: std::collections::BTreeMap<u64, String>,
     provider: Provider,
     prompt: String,
     history: String,
@@ -26,7 +26,7 @@ pub(super) struct View {
 impl View {
     pub fn new(project: &str, id: &str) -> Self {
         Self {
-            cursor: 0,
+            items: Default::default(),
             id: id.to_owned(),
             project: project.to_owned(),
             provider: Provider::Codex,
@@ -41,33 +41,29 @@ impl View {
     }
 
     fn apply(&mut self, update: AiStreamEvent) {
-        match update {
-            AiStreamEvent::Status(status) => {
-                if let Some(provider) = status.provider {
-                    self.provider = provider
-                }
-                self.status = Some(status);
-            }
-            AiStreamEvent::Event(e) => {
-                self.cursor = e.seq;
-                match e.kind.as_str() {
-                    "turn.accepted" => self
-                        .history
-                        .push_str(&format!("\n你 · {}\n\n", e.text.unwrap_or_default())),
-                    "assistant.delta" => {
-                        self.history.push_str(e.text.as_deref().unwrap_or_default())
-                    }
-                    "tool.started" => self
-                        .history
-                        .push_str(&format!("\n[{}]\n", e.tool.unwrap_or_default())),
-                    "turn.failed" | "turn.cancelled" | "turn.interrupted" => self
-                        .history
-                        .push_str(&format!("\n[{}]\n", e.error_code.unwrap_or(e.kind))),
-                    "turn.completed" => self.history.push('\n'),
-                    _ => {}
-                }
+        if update.reset {
+            self.items.clear()
+        }
+        if let Some(provider) = update.status.provider {
+            self.provider = provider
+        }
+        for item in update.items {
+            let content = &item["content"];
+            let text = content["text"].as_str().unwrap_or_default();
+            let line = match item["type"].as_str() {
+                Some("user_message") => format!("\n你 · {text}\n\n"),
+                Some("assistant_message") => text.to_owned(),
+                _ => format!("\n[{}]\n", content["summary"].as_str().unwrap_or("工具")),
+            };
+            if let Some(order) = item["order"].as_u64() {
+                self.items.insert(order, line);
             }
         }
+        self.history = self.items.values().cloned().collect();
+        if let Some(code) = &update.status.error_code {
+            self.history.push_str(&format!("\n[{code}]"))
+        }
+        self.status = Some(update.status);
     }
     pub fn show(
         &mut self,
@@ -163,7 +159,7 @@ impl View {
             let client = client.clone();
             let project = self.project.clone();
             let id = self.id.clone();
-            let cursor = self.cursor;
+
             let target = target.clone();
             let ctx = ui.ctx().clone();
             runtime.spawn(async move {
@@ -172,7 +168,7 @@ impl View {
                         Some((code, endpoint)) => client.ai(Some(code)).expect_endpoint(endpoint),
                         None => client.ai(None),
                     };
-                    let mut feed = ai.session(&project, &id).subscribe(cursor).await?;
+                    let mut feed = ai.session(&project, &id).subscribe(None).await?;
                     loop {
                         let update = feed.next().await?;
                         if tx.send(Ok(update)).await.is_err() {

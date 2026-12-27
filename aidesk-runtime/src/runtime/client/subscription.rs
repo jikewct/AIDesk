@@ -1,6 +1,6 @@
 //! A shared duplex connection per target. Only subscriptions are replayed.
 use crate::{
-    AiEvent, AiStatus, RemoteError, RuntimeClient,
+    AiStatus, RemoteError, RuntimeClient,
     runtime::transport::ai_stream::{read, write},
     runtime::transport::ipc,
 };
@@ -35,14 +35,11 @@ impl Connections {
         });
         slots.entry(target.clone()).or_default().clone()
     }
-    pub async fn current(&self, target: &Target) -> Option<Arc<Connection>> {
-        self.slot(target)
-            .lock()
-            .await
-            .upgrade()
-            .filter(|c| !c.out.is_closed())
-    }
-    async fn connect(&self, client: &RuntimeClient, target: &Target) -> Result<Arc<Connection>> {
+    pub(super) async fn connect(
+        &self,
+        client: &RuntimeClient,
+        target: &Target,
+    ) -> Result<Arc<Connection>> {
         let slot = self.slot(target);
         let mut guard = slot.lock().await;
         if let Some(connection) = guard.upgrade().filter(|c| !c.out.is_closed()) {
@@ -70,7 +67,7 @@ fn decode(frame: &Value) -> Result<Value> {
     frame.get("result").cloned().context("missing AI response")
 }
 fn unsubscribe(id: &str) -> Value {
-    json!({"type":"request","id":Uuid::new_v4(),"method":"ai.unsubscribe","params":{"subscription_id":id}})
+    json!({"type":"request","id":Uuid::new_v4(),"method":"ai.session.unsubscribe","params":{"subscription_id":id}})
 }
 impl Connection {
     async fn open(client: &RuntimeClient, target: &Target) -> Result<Arc<Self>> {
@@ -80,7 +77,7 @@ impl Connection {
             "Runtime identity changed"
         );
         let mut tcp = ipc.stream().await?;
-        let mut params = json!({"protocol":1});
+        let mut params = json!({"protocol":2});
         if let Some(code) = &target.0 {
             params["device_code"] = json!(code)
         }
@@ -95,7 +92,7 @@ impl Connection {
         .await?;
         let hello = read(&mut tcp, ipc::LIMIT).await?;
         ensure!(
-            hello["id"] == "open" && decode(&hello)?["protocol"] == 1,
+            hello["id"] == "open" && decode(&hello)?["protocol"] == 2,
             "unsupported AI transport"
         );
         let endpoint = hello["result"]["endpoint_id"].as_str().map(String::from);
@@ -191,18 +188,21 @@ impl Drop for Feed {
         let _ = self.connection.out.try_send(unsubscribe(&self.id));
     }
 }
-pub enum AiStreamEvent {
-    Status(AiStatus),
-    Event(AiEvent),
+pub struct AiStreamEvent {
+    pub status: AiStatus,
+    pub reset: bool,
+    pub items: Vec<Value>,
+    pub turns: Vec<Value>,
+    pub cursor: String,
 }
 pub struct AiSubscription {
     client: RuntimeClient,
     target: Target,
     project: String,
     session: String,
-    cursor: u64,
+    cursor: Option<String>,
     feed: Option<Feed>,
-    snapshot: Option<AiStatus>,
+    snapshot: Option<Value>,
     pinned: Option<String>,
 }
 impl AiSubscription {
@@ -211,7 +211,7 @@ impl AiSubscription {
         target: Target,
         project: &str,
         session: &str,
-        cursor: u64,
+        cursor: Option<String>,
     ) -> Result<Self> {
         let mut sub = Self {
             client,
@@ -250,48 +250,86 @@ impl AiSubscription {
             .feeds
             .insert(id.clone(), tx);
         let feed = Feed { connection, id, rx };
-        let status=feed.connection.request(&feed.id,"ai.subscribe",json!({"project_id":self.project,"session_id":self.session,"after_seq":self.cursor})).await?;
-        self.snapshot = Some(serde_json::from_value(status)?);
+        let mut params = json!({"project_id":self.project,"session_id":self.session});
+        if let Some(cursor) = &self.cursor {
+            params["resume_cursor"] = json!(cursor)
+        }
+        self.snapshot = Some(
+            feed.connection
+                .request(&feed.id, "ai.session.subscribe", params)
+                .await?,
+        );
         self.feed = Some(feed);
         Ok(())
     }
     pub async fn next(&mut self) -> Result<AiStreamEvent> {
         let mut delay = 1;
         loop {
-            if let Some(status) = self.snapshot.take() {
-                return Ok(AiStreamEvent::Status(status));
-            }
-            if let Some(feed) = &mut self.feed {
-                if let Some(msg) = feed.rx.recv().await {
-                    match msg["type"].as_str() {
-                        Some("event") => {
-                            let event: AiEvent = serde_json::from_value(msg["event"].clone())?;
-                            if event.seq <= self.cursor {
-                                continue;
+            let frame = if let Some(msg) = self.snapshot.take() {
+                Some(msg)
+            } else if let Some(feed) = &mut self.feed {
+                feed.rx.recv().await
+            } else {
+                None
+            };
+            if let Some(msg) = frame {
+                if msg["kind"] == "error" {
+                    return Err(serde_json::from_value::<RemoteError>(msg["data"].clone())?.into());
+                }
+                let mut items = vec![];
+                let mut turns = vec![];
+                let mut session = msg["session"].clone();
+                let reset =
+                    msg["mode"] == "reset" || msg["kind"] == "reset" || msg["mode"] == "snapshot";
+                if reset {
+                    let snap = if msg["kind"] == "reset" {
+                        &msg["data"]["snapshot"]
+                    } else {
+                        &msg["snapshot"]
+                    };
+                    session = snap["session"].clone();
+                    for mut turn in snap["turns"]
+                        .as_array()
+                        .context("invalid snapshot")?
+                        .clone()
+                    {
+                        items.append(turn["items"].as_array_mut().context("missing items")?);
+                        turns.push(turn)
+                    }
+                } else if msg["kind"] == "batch" {
+                    if msg["from_cursor"].as_str() != self.cursor.as_deref() {
+                        self.cursor = None;
+                        self.feed = None;
+                        continue;
+                    }
+                    for change in msg["data"]["changes"].as_array().context("invalid batch")? {
+                        match change["op"].as_str() {
+                            Some("session.updated") => session = change["fields"].clone(),
+                            Some("item.created" | "item.replaced") => {
+                                items.push(change["item"].clone())
                             }
-                            ensure!(
-                                self.cursor.checked_add(1) == Some(event.seq),
-                                "AI event gap"
-                            );
-                            self.cursor = event.seq;
-                            return Ok(AiStreamEvent::Event(event));
+                            Some("turn.started" | "turn.updated" | "turn.completed") => {
+                                turns.push(change["turn"].clone())
+                            }
+                            _ => {}
                         }
-                        Some("status") => {
-                            return Ok(AiStreamEvent::Status(serde_json::from_value(
-                                msg["status"].clone(),
-                            )?));
-                        }
-                        Some("error") => {
-                            return Err(serde_json::from_value::<RemoteError>(
-                                msg["error"].clone(),
-                            )?
-                            .into());
-                        }
-                        _ => anyhow::bail!("unexpected AI frame"),
                     }
                 }
-                self.feed = None;
+                let cursor = msg["cursor"].as_str().context("missing cursor")?.to_owned();
+                for k in ["model", "reasoning_effort"] {
+                    session[k] = session["config"][k].clone()
+                }
+                let status = serde_json::from_value(session)?;
+                self.cursor = Some(cursor.clone());
+                return Ok(AiStreamEvent {
+                    status,
+                    reset,
+                    items,
+                    turns,
+                    cursor,
+                });
             }
+            self.feed = None;
             tokio::time::sleep(Duration::from_secs(delay)).await;
             if let Err(err) = self.attach().await {
                 if err
@@ -304,14 +342,6 @@ impl AiSubscription {
             }
         }
     }
-    /// Receive journal events only. Use next() to also observe state changes.
-    pub async fn recv(&mut self) -> Result<Option<AiEvent>> {
-        loop {
-            if let AiStreamEvent::Event(event) = self.next().await? {
-                return Ok(Some(event));
-            }
-        }
-    }
     pub async fn unsubscribe(mut self) -> Result<()> {
         if let Some(feed) = self.feed.take() {
             feed.connection
@@ -321,7 +351,7 @@ impl AiSubscription {
                 .feeds
                 .remove(&feed.id);
             feed.connection
-                .call("ai.unsubscribe", json!({"subscription_id":feed.id}))
+                .call("ai.session.unsubscribe", json!({"subscription_id":feed.id}))
                 .await?;
         }
         Ok(())

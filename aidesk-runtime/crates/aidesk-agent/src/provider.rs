@@ -31,6 +31,7 @@ pub struct Update {
     pub reasoning_effort: Option<String>,
     pub text: Option<String>,
     pub tool: Option<String>,
+    pub item_key: Option<u64>,
 }
 
 fn executable(path: &Path) -> bool {
@@ -203,6 +204,7 @@ pub async fn providers(access: Access) -> Vec<ProviderInfo> {
 }
 
 pub(super) struct Stream {
+    keys: std::collections::HashMap<String, u64>,
     pub usage: Option<crate::TokenUsage>,
     pub lease: Arc<dyn SessionBinding>,
     tx: Sender<Update>,
@@ -248,6 +250,7 @@ impl Stream {
                 kind: "turn.started",
                 text: None,
                 tool: None,
+                item_key: None,
                 model: model.as_str().map(str::to_owned),
                 reasoning_effort: effort.as_str().map(str::to_owned),
             })
@@ -269,27 +272,46 @@ impl Stream {
             .await
             .map_err(|_| failed())?
     }
+    // Translate provider-local identifiers to short turn-local keys. Raw
+    // identifiers never leave the adapter.
+    pub fn key(&mut self, id: &str) -> u64 {
+        let next = self.keys.len() as u64 + 1;
+        *self.keys.entry(id.to_owned()).or_insert(next)
+    }
     pub async fn emit(
         &self,
         kind: &'static str,
         text: Option<&str>,
         tool: Option<&str>,
+        item_key: Option<u64>,
     ) -> Result<()> {
         self.tx
             .send(Update {
                 kind,
                 text: text.map(str::to_owned),
-                tool: tool.map(str::to_owned),
+                tool: tool.map(|s| s.chars().take(128).collect()),
+                item_key,
                 reasoning_effort: None,
                 model: None,
             })
             .await
             .map_err(|_| failed())
     }
-    pub async fn delta(&self, mut text: &str) -> Result<()> {
+    pub async fn delta(&self, mut text: &str, key: Option<u64>, mut replace: bool) -> Result<()> {
         while !text.is_empty() {
             let n = text.floor_char_boundary(16384.min(text.len()));
-            self.emit("assistant.delta", Some(&text[..n]), None).await?;
+            self.emit(
+                if replace {
+                    "assistant.replace"
+                } else {
+                    "assistant.delta"
+                },
+                Some(&text[..n]),
+                None,
+                key,
+            )
+            .await?;
+            replace = false;
             text = &text[n..];
         }
         Ok(())
@@ -326,6 +348,7 @@ pub async fn run(
         return Ok(None);
     }
     let mut stream = Stream {
+        keys: Default::default(),
         usage: None,
         lease,
         tx,

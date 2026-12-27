@@ -4,15 +4,15 @@
 
 ## 1. ID 和作用域
 
-**本次只调整新建项目与会话的 ID 生成规则。** 由目标 Host 生成标准 UUID，建议选用 UUID v7。其他现有 ID 继续按原含义使用。UI 不依赖 ID 格式推断时间、顺序或所属设备。
+**本次只调整新建项目与会话的 ID 生成规则。** 由目标 Host 生成标准 UUID，采用 UUID v4。其他现有 ID 继续按原含义使用。UI 不依赖 ID 格式推断时间、顺序或所属设备。
 
 | 字段 | 范围 | 规则 |
 | --- | --- | --- |
 | `project_id` | 项目 | 新建使用 UUID，创建会话和按项目筛选时使用 |
 | `session_id` | 会话 | 新建使用 UUID，在目标设备内可独立定位 |
 | `turn_id` | 会话内一次发送 | 保留现有 UUID 和重试幂等语义。检索时带 `session_id` |
-| `turn_no` | 单会话 | 建议新增，首次受理时从 1 递增。取消或失败保留编号，幂等重试不增加 |
-| `item_id` | 单会话 | 传输为不透明字符串，具体生成规则待定，可采用递增编号。无需 UUID 或全局定位 |
+| `turn_no` | 单会话 | 首次受理时从 1 递增。取消或失败保留编号，幂等重试不增加 |
+| `item_id` | 单会话 | 传输为不透明字符串，当前使用消息首次出现的事件序号。无需 UUID 或全局定位 |
 | `order` | 单会话 | 消息首次出现时确定的稳定顺序，可使用创建事件序号。后续更新不移动消息 |
 | `seq` | 单会话日志 | 延续现有递增事件序号，一条消息可对应多条事件 |
 | `revision` | 单个 Item | 每次内容或状态变更递增，供局部更新校验 |
@@ -36,55 +36,179 @@ WHERE s.id = ? AND s.hidden = 0 AND p.hidden = 0
 
 UUID 本身不携带设备地址。客户端跨设备收藏建议保存 `endpoint_id + session_id`，设备码用于建立路由，`expected_endpoint_id` 用于核对身份。跨设备全局资源目录不在 V2 首批范围。
 
-## 3. 公开对象
+## 3. 数据字典
 
-线上的对象主键统一使用 `project_id / session_id / turn_id / item_id`。保留 V1 响应原有的 `id` 字段命名。V2 时间采用 Unix 毫秒，转换旧记录时按原始单位处理。JSON 数值计数器须在跨语言安全整数范围内，分页和同步游标均为字符串。
+以下类型用于 [RPC 返回值](api.md) 和[增量推送](streaming.md)。使用 TypeScript 记法说明 JSON 类型，字段名与线上报文一致。`?` 表示字段可缺省，`null` 表示未设置、未知或尚未发生。时间为 Unix 毫秒，计数器为非负安全整数。V1 的时间和主键需按原格式转换。
 
-| 对象 | 字段 |
-| --- | --- |
-| `Session` | `session_id, project_id, title, provider, config, state, active_turn_id, last_seq, created_at, updated_at`。可选 `archived, pinned`。旧数据无创建时间时返回 `null` |
-| `SessionStatus` | `session_id, project_id, provider, state, active_turn_id, last_turn_id, last_seq, config, error_code`。可选 `activity` |
-| `Turn` | `session_id, turn_id, turn_no, state, model, reasoning_effort, started_at, finished_at, usage, error_code`。未知或尚未发生的值为 `null` |
-| `Item` | `session_id, turn_id, item_id, type, state, revision, order, created_at, updated_at, content` |
-| `Request` | `session_id, turn_id, request_id, type, state, content, choices, expires_at` |
-| `Snapshot` | `session, items, has_before, before_cursor, current_requests, sync_cursor`。正文和状态对应同一同步位置 |
+### 提供方、模型与配置
 
-会话状态使用 `idle / starting / running / cancelling / completed / cancelled / failed / interrupted`。后续按能力增加 `waiting_approval / waiting_input`。`completed` 等终态描述最近一轮。归档、隐藏和置顶独立于执行状态。`config` 表示会话默认值，单轮实际配置读 `Turn`。
+```typescript
+type Provider = {
+  id: string                    // 例如 codex、claude_code
+  name: string
+  installed: boolean
+  available: boolean
+  auth_state: 'authenticated' | 'unauthenticated' | 'unknown'
+  version: string | null
+  capabilities: string[]        // models、streaming、resume、cancel、respond 等
+}
 
-```json
-{
-  "session_id": "01941f29-7c72-7b31-8d43-9ee5837f28c1",
-  "turn_id": "1c218e55-666e-4775-bd54-f67e08284517",
-  "item_id": "17",
-  "type": "assistant_message",
-  "state": "streaming",
-  "revision": 2,
-  "order": 105,
-  "created_at": 1798329600000,
-  "updated_at": 1798329601000,
-  "content": {"format": "markdown", "text": "我先来"}
+type Setting =
+  | { type: 'enum', values: string[], default: string | null }
+  | { type: 'integer' | 'number', min: number, max: number, step?: number, default: number | null }
+  | { type: 'boolean', default: boolean | null }
+
+type Model = {
+  id: string                    // 仅在同一个 provider 内唯一
+  name: string
+  description: string | null
+  is_default: boolean
+  capabilities: {
+    image_input?: boolean
+    file_input?: boolean
+    tool_call?: boolean
+    reasoning?: boolean
+    context_window?: number     // token 数
+    max_output_tokens?: number  // 硬上限
+  }
+  settings: Record<string, Setting>
+}
+
+type Config = {
+  model?: string
+  reasoning_effort?: string
+  verbosity?: string
+  temperature?: number
+  max_output_tokens?: number
+  service_tier?: string
+}
+type ConfigPatch = { [K in keyof Config]?: Config[K] | null }
+```
+
+- 连接的 `methods` 表示可调用的 RPC，`features` 表示可用的传输机制，Provider 的 `capabilities` 表示执行环境能力。模型支持图片不代表当前输入协议接受图片。工具可用性还受设备和会话授权限制。
+- 模型的 `capabilities` 只读，省略表示未知，false 表示确认不支持。`settings` 声明可调字段的类型、合法范围和默认值。只有支持的字段才显示控件。模型 ID 从目录选择，不作为 settings 的子项。首批实现 model 和 reasoning_effort，其余仅在适配器支持且目录明确声明时开放。
+- `source=provider` 来自目标机实际探测，`builtin` 表示内置候选，仅作提示。cached 表示本次命中缓存，和来源相互独立。按目标身份、访问主体、提供方和执行环境隔离缓存，建议有效期 5 分钟。账号、权限、启动器变化时失效。无法确认的能力不得标成已支持。
+- 优先级为单轮 options → 会话 config → 提供方默认值。会话返回的 config 使用 ConfigPatch 的值域，未指定的 model、reasoning_effort 返回 null。补丁省略字段保留，传 null 清除。切换模型时，仅在新模型确认兼容时继承旧档位，否则清除。显式指定不兼容组合返回 invalid_params。取消、重试或重置不改变已受理轮次的配置。
+- 例如会话默认 medium，本轮传 high，当前 Turn 使用 high，下一轮仍为 medium。沙箱、网络、文件权限、审批策略不能通过模型配置修改。
+
+### 会话、轮次、消息与交互
+
+```typescript
+type TurnState = 'starting' | 'running' | 'waiting_approval' | 'waiting_input'
+  | 'cancelling' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+
+type Session = {
+  session_id: string
+  project_id: string
+  title: string
+  provider: string | null  // 项目接口创建的会话在首次发送前可未绑定
+  config: ConfigPatch
+  state: 'idle' | TurnState
+  active_turn_id: string | null
+  last_turn_id: string | null
+  last_seq: number
+  created_at: number | null
+  updated_at: number
+  error_code: string | null
+}
+
+type Turn = {
+  session_id: string
+  turn_id: string
+  turn_no: number
+  state: TurnState
+  model: string | null
+  reasoning_effort: string | null
+  started_at: number | null
+  finished_at: number | null
+  usage: { scope: 'turn' | 'session', input_tokens: number, output_tokens: number } | null
+  error_code: string | null
+}
+
+type Item = {
+  session_id: string
+  turn_id: string
+  item_id: string
+  type: string
+  state: 'pending' | 'running' | 'streaming' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+  revision: number
+  order: number
+  created_at: number | null
+  updated_at: number | null
+  content: Record<string, unknown>
+  has_detail: boolean
+}
+
+type DetailChunk = {
+  format: 'text' | 'markdown' | 'diff'
+  revision: number
+  offset: number
+  text: string
+  total_bytes: number
+  next_offset: number | null
+}
+
+type Interaction = {
+  session_id: string
+  turn_id: string
+  request_id: string
+  type: 'approval' | 'input'
+  state: 'pending' | 'answered' | 'expired' | 'cancelled'
+  content: string
+  choices: string[]
+  expires_at: number | null
 }
 ```
 
-## 4. Codex 到结构化记录的映射
+- Session.state 描述活跃轮次或最近终态，从未发送时为 idle。last_turn_id 包含进行中的轮次。终态必须清空 active_turn_id。已受理时固定配置，Turn 展示已知的本轮值，提供方稍后确认的值通过更新补齐。旧记录无可靠时间时返回 null。
+- `usage.scope=session` 表示会话累计，不能对各轮重复累加。交互请求仅发给有权处理的主体，input 的 choices 为空，审批选项由目标 Host 生成。轮次结束后仍待处理的请求转为 cancelled。
+- 消息正文以 content 承载。has_detail 为 true 表示另有可展开的完整内容。DetailChunk 从完整脱敏正文起点计数，客户端用完整内容替换预览。next_offset 为 null 表示最后一段。内容改变时递增 revision，禁止跨版本拼接。
 
-| 来源 | Runtime 处理 |
-| --- | --- |
-| Runtime 受理输入 | 固定轮次和配置，创建 `user_message`，与原生回显去重 |
-| `turn/started` | 关联原生轮次，更新执行状态 |
-| `item/started` | 记录原生 Item 归属，创建业务 Item。若首个增量先到则按相同标识补建 |
-| `item/agentMessage/delta` | 只合并同一轮、同一 Item 的相邻文本。不跨工具或生命周期边界 |
-| `item/completed` | 用可用的完整最终内容核对累积文本。发生差异时用 `item_upsert` 完整纠正，再标记完成 |
-| `turn/plan/updated`、工具及文件通知 | 按能力生成 `plan / tool_call / command_execution / file_change / web_search`，详情按权限读取 |
-| `thread/tokenUsage/updated` | 保留 `scope`，区分线程累计和单轮统计 |
-| `turn/completed` 或进程退出 | 收尾未完成的 Item，写入唯一轮次终态，发布状态和完成事件 |
+| Item.type | content 核心字段 | 归并规则 |
+| --- | --- | --- |
+| user_message、assistant_message | `format: text 或 markdown, text: string` | 同一个 Item 才能追加文本，不跨工具合并 |
+| command_execution | `name, summary`，经脱敏后可扩展 command、exit_code、output_size | 输出按字节分段，退出时更新状态 |
+| file_change | `name, summary`，经脱敏后可扩展 path、action、additions、deletions | 返回受控相对路径，Diff 按需取 |
+| tool_call、web_search | `name: string, summary: string` | 用稳定调用 ID 配对，同名并发不串线 |
+| plan | `steps: {text: string, state: string}[]` | 更新原计划 |
+| approval_request、user_input_request | `request_id: string, summary: string` | 通过 current_requests 获取可用操作 |
+| error、unknown | `summary: string, code?: string` | 展示安全摘要，不丢弃消息顺序 |
 
-预留 `reasoning_summary / image / attachment / approval_request / user_input_request / context_compaction / system_message / error / unknown`。仅展示提供方明确允许展示的摘要。不得保存或透传隐藏推理、凭据、未经筛选的原生帧及敏感工具参数。
+## 4. 历史窗口与分页
 
-## 5. 存储与恢复
+```typescript
+type Page = {
+  has_before: boolean
+  before_cursor: string | null
+  has_after: boolean
+  after_cursor: string | null
+}
+type TurnWithItems = Turn & { items: Item[], items_page: Page }
+type History = {
+  session_id: string
+  turns: TurnWithItems[]
+  page: Page
+  sync_cursor: string | null
+}
+type Snapshot = {
+  session: Session
+  turns: TurnWithItems[]
+  page: Page
+  current_requests: Interaction[]
+  sync_cursor: string
+}
+```
 
-1. ProjectService 继续作为 `projects.db` 项目和会话元数据的唯一写入口。维持同一会话单写入者和单活跃轮次。
-2. 业务事件先追加到项目 JSONL。新事件保留稳定 Item 标识、内容变化、轮次及顺序。既有 V1 读者需要的内容由兼容层生成。
-3. 按 `seq` 更新可重建的 Turn、Item 索引和快照，成功后发布对应同步位置。建议使用会话内唯一索引 `turn_no`、`turn_id`、`item_id` 和按 `order` 排序的索引，无需全局扫描。具体数据库布局留待实施。
-4. 索引记录已应用的日志位置，崩溃后从该位置继续回放。日志发生替换或截断时使旧同步游标失效。配置、标题等元数据变化需另有版本标识，不能只依赖正文 `seq`。
-5. 旧事件缺少原生 Item 边界时，按同轮连续文本和工具边界生成稳定的兼容记录，注明来源。原始信息无法恢复时不虚构工具详情或原生 ID。
+1. 默认取最近 10 轮，包括进行中的轮次。1000 轮会话首次显示 991～1000，before 取 981～990，after 从上边界之后读取。边界不重复。结果按 turn_no、轮内 order 升序。无更多内容时对应 has_* 为 false 且游标为 null。
+2. around_turn 或 around_item 保证定位目标可见。窗口优先放入目标前的 ⌊(limit−1)/2⌋ 轮和后续轮次，一侧不足时从另一侧补足。精确查询只返回目标轮。轮内分页只返回所属轮的一个片段，合并时沿用原外层翻页位置。
+3. 默认每轮最多 50 个 Item，先展示最近部分。超长工具输出或正文先返回摘要和 has_detail。建议单页约 1 MiB，完整帧不得超过协商上限。优先缩小相邻轮次窗口，再分页单轮消息，始终保留定位目标和继续读取的游标。无法放入最小结果时返回 response_too_large。
+4. 翻页游标绑定设备、身份、会话或列表范围、方向、代际和排序边界。不得混用列表、轮次、消息和实时游标。同步游标仅在客户端持有对应状态时可用于续订。以 history 首次建缓存时，续订还需取得同一边界的会话元数据和待处理请求，见[续传约定](streaming.md)。
+5. UI 以 turn_id、item_id 去重，按 revision 保留新版本。上翻时保留滚动锚点，新消息写入尾部。使用虚拟列表和有限缓存，丢弃缓存时一并丢弃依赖该缓存的同步位置。
+
+## 5. 提供方映射、索引与异常恢复
+
+- Runtime 受理输入时写入 user_message，和原生回显去重。Codex 按原生线程、轮次、Item 标识归并 started、delta、completed，Claude Code 按消息、内容块、tool_use_id 关联工具请求与结果。首个增量先到时补建 Item。最终完整内容与累积文本不符时以完整 Item 纠正。每轮仅写入一次终态。
+- 当前命令和文件变更只显示类型和安全摘要，不采集原始命令、工具输出和 Diff。旧记录缺少原生边界时只合并同轮连续文本，按工具边界拆开。保留稳定业务 ID，不虚构调用详情。禁止把隐藏推理、凭据、未过滤原生帧或敏感参数写入历史或推送。
+- 项目与会话元数据保存在 projects.db。存储层按会话维护单写入顺序，追加 JSONL 后更新可重建的索引和已应用位置，提交后再发布变化。标题、配置和审批变化也必须进入可恢复的同步顺序，不能仅靠正文 seq 推断。
+- [SQLite 索引](../../../aidesk-runtime/crates/aidesk-storage/src/history.sql) 按会话持久化轮次摘要，分别对轮次号及 ID 建唯一约束。消息索引记录 item_id、所属轮次、order、revision、摘要与详情位置。维护最近物化状态，普通冷启动直接定位尾页，读取大轮次摘要时不解码全部输出。
+- 终态持久化检查点。普通重启核验长度和修改时间后复用索引。首次导入、非正常退出未写入检查点或文件变更时按需扫描日志重建，替换 generation。增量缓存保留最近 512 条记录，单次追赶最多 32 条，缺少对应状态或超限时返回新快照。

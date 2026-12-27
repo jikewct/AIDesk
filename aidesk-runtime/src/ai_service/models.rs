@@ -47,19 +47,20 @@ impl Cache {
     }
 }
 impl AIService {
-    pub(super) fn merge(
+    pub(crate) fn merge(
         &self,
-        ctx: &SessionContext,
+        ctx: Option<&SessionContext>,
         kind: Option<Provider>,
         remote: &Peer,
         model: Option<Option<String>>,
         effort: Option<Option<String>>,
     ) -> Result<AiConfig> {
-        let model = model.unwrap_or_else(|| ctx.model.clone());
-        let changed = model != ctx.model;
+        let previous = ctx.and_then(|c| c.model.as_ref());
+        let model = model.unwrap_or_else(|| previous.cloned());
+        let changed = model.as_ref() != previous;
         let mut reasoning_effort = effort
             .clone()
-            .unwrap_or_else(|| ctx.reasoning_effort.clone());
+            .unwrap_or_else(|| ctx.and_then(|c| c.reasoning_effort.clone()));
         validate_config(model.as_deref(), reasoning_effort.as_deref())?;
         if let Some(e) = &reasoning_effort {
             let list = kind
@@ -71,9 +72,11 @@ impl AIService {
                 .map(|(k, path)| self.models.get(k, remote, path))
                 .transpose()?
                 .flatten();
-            let known = list
-                .as_ref()
-                .and_then(|list| list.models.iter().find(|m| Some(&m.id) == model.as_ref()));
+            let known = list.as_ref().and_then(|list| {
+                list.models
+                    .iter()
+                    .find(|m| model.as_ref().map_or(m.is_default, |id| &m.id == id))
+            });
             let compatible = known.map(|m| m.reasoning_efforts.contains(e));
             if changed && effort.is_none() && compatible != Some(true) {
                 reasoning_effort = None;

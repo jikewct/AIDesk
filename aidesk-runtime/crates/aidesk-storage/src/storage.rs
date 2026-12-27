@@ -62,6 +62,7 @@ pub(super) fn connect(path: &Path) -> Result<Connection> {
         2 => {}
         _ => return Err(storage_error()),
     }
+    db.execute_batch(include_str!("history.sql"))?;
     Ok(db)
 }
 

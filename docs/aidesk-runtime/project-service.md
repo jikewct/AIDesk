@@ -92,7 +92,7 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 
 ### AI 会话衔接
 
-提供方接入、消息回放和远程执行授权详见 [AIService 设计方案](ai-service.md)。[V2 资源定位草案](ai-service/data-model.md) 仅对新建项目和会话引入标准 UUID，保留旧 ID 和历史文件名。V2 在目标设备上由会话 ID 反查项目，以下描述的是现有 V1 行为。
+提供方接入、消息回放和远程执行授权详见 [AIService 设计方案](ai-service.md)。[V2 资源定位](ai-service/data-model.md) 仅对新建项目和会话引入标准 UUID，保留旧 ID 和历史文件名。V2 在目标设备上由会话 ID 反查项目，项目元数据接口仍需传项目 ID。
 
 发送消息、流式输出、取消和历史回放由 AIService 提供。该模块在目标 Host 上用两个 ID 获取项目目录及会话恢复信息，首次执行后将提供方和恢复标识写回原会话。继续时复用该标识，恢复失败明确报错，避免静默开启新对话。同一会话同一时间只接受一次执行。AI 会话与账号登录、远控连接、桌面会话分别管理。
 

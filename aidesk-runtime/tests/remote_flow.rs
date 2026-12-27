@@ -46,7 +46,7 @@ async fn remote_projects_require_separate_authorization() -> Result<()> {
             let denied = client
                 .ai(Some(CODE))
                 .session(&p.id, &s.id)
-                .events(0, 0)
+                .history(serde_json::json!({}))
                 .await
                 .unwrap_err();
             assert_eq!(

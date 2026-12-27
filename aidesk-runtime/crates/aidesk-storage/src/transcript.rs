@@ -13,9 +13,14 @@ const STRIDE: u64 = 32;
 fn bad() -> StorageError {
     StorageError::new("transcript_error", "Cannot read or write this transcript")
 }
-pub struct Transcript(File);
+pub struct Transcript(File, super::history::Index, String);
 
-pub fn open(ctx: &SessionContext, s: &str, write: bool) -> Result<Option<Transcript>> {
+pub fn open(
+    index: &super::history::Index,
+    ctx: &SessionContext,
+    s: &str,
+    write: bool,
+) -> Result<Option<Transcript>> {
     if s.is_empty()
         || s.len() > 128
         || !s
@@ -38,7 +43,11 @@ pub fn open(ctx: &SessionContext, s: &str, write: bool) -> Result<Option<Transcr
         }
         _ => return Err(bad()),
     }
-    Ok(Some(Transcript(checked_file(&path, write, false)?)))
+    Ok(Some(Transcript(
+        checked_file(&path, write, false)?,
+        index.clone(),
+        s.into(),
+    )))
 }
 
 fn checked_file(path: &Path, append: bool, repair: bool) -> Result<File> {
@@ -81,7 +90,7 @@ fn checked_file(path: &Path, append: bool, repair: bool) -> Result<File> {
     Ok(file)
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Journal {
     offsets: Vec<u64>,
     count: u64,
@@ -93,6 +102,12 @@ pub struct Journal {
     pub started: bool,
 }
 impl Journal {
+    pub(super) fn matches(&self, len: u64, modified: Option<SystemTime>) -> bool {
+        self.size == len
+            && modified.is_some()
+            && self.modified == modified
+            && self.offsets.len() as u64 == self.count.div_ceil(STRIDE)
+    }
     pub fn seq(&self) -> u64 {
         self.count
     }
@@ -121,7 +136,7 @@ impl Journal {
                     *state = "running".into();
                     self.started = true;
                 }
-                "assistant.delta" | "tool.started" | "tool.finished" => {}
+                "assistant.delta" | "assistant.replace" | "tool.started" | "tool.finished" => {}
                 _ if e.terminal() => {
                     *state = e.kind[5..].into();
                     self.failure = e.error_code.clone();
@@ -159,6 +174,12 @@ impl Journal {
         }
         if active {
             return Err(bad());
+        }
+        if self.count == 0
+            && let Some(saved) = transcript.1.restore(s, meta.len(), modified)?
+        {
+            *self = saved;
+            return Ok(());
         }
         let mut idx = Self::default();
         let mut reader = BufReader::new(&mut *file);
@@ -204,7 +225,8 @@ impl Journal {
             let event: AiEvent = serde_json::from_slice(&line).map_err(|_| bad())?;
             idx.index(&event, n as u64)?;
         }
-        idx.modified = modified;
+        idx.modified = file.metadata().ok().and_then(|m| m.modified().ok());
+        transcript.1.clone().rebuild(s, &idx, transcript)?;
         *self = idx;
         Ok(())
     }
@@ -221,6 +243,11 @@ impl Journal {
         }
         self.index(&e, bytes.len() as u64)?;
         self.modified = file.metadata().ok().and_then(|m| m.modified().ok());
+        if let Err(err) = transcript.1.record(&transcript.2, self, &e) {
+            // Force recovery from the authoritative journal after an index failure.
+            self.modified = None;
+            return Err(err);
+        }
         Ok(())
     }
     pub fn accepted(&self, transcript: &mut Transcript, id: Uuid) -> Result<Option<AiEvent>> {

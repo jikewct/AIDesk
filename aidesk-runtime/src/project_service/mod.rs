@@ -27,16 +27,57 @@ fn label(value: String) -> Result<String> {
 
 pub(crate) struct ProjectService {
     active: Mutex<HashMap<String, String>>,
-    store: ProjectStore,
+    store: Arc<ProjectStore>,
 }
 impl ProjectService {
     pub(crate) fn new(store: ProjectStore) -> Self {
         Self {
             active: Default::default(),
-            store,
+            store: Arc::new(store),
         }
     }
 
+    pub(crate) fn history(&self) -> aidesk_storage::history::Index {
+        aidesk_storage::history::Index::new(self.store.clone())
+    }
+    pub(crate) fn lookup(&self, s: &str) -> Result<(AiSession, Option<String>, Option<u64>)> {
+        Ok(self.store.lookup(s)?)
+    }
+    pub(crate) fn summaries(
+        &self,
+        p: Option<&str>,
+        keyword: Option<&str>,
+        state: Option<&str>,
+        before: Option<(u64, &str)>,
+        limit: u64,
+    ) -> Result<Vec<aidesk_storage::SessionSummary>> {
+        Ok(self.store.summaries(p, keyword, state, before, limit)?)
+    }
+    pub(crate) fn create_configured(
+        &self,
+        p: String,
+        title: Option<String>,
+        provider: &str,
+        config: aidesk_types::AiConfig,
+    ) -> Result<AiSession> {
+        Ok(self.store.create_configured(
+            p,
+            label(title.unwrap_or_else(|| "新会话".into()))?,
+            Some(provider),
+            config.model,
+            config.reasoning_effort,
+        )?)
+    }
+    pub(crate) fn update_configured(
+        &self,
+        s: &str,
+        title: Option<String>,
+        config: &aidesk_types::AiConfig,
+    ) -> Result<()> {
+        Ok(self
+            .store
+            .update_configured(s, title.map(label).transpose()?, config)?)
+    }
     pub(crate) fn open(&self, path: String) -> Result<Project> {
         Ok(self.store.open(path)?)
     }

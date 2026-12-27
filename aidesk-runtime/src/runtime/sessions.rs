@@ -13,8 +13,13 @@ impl Sessions for ProjectSessions {
     fn context(&self, p: &str, s: &str) -> Result<SessionContext, ApiError> {
         self.0.context(p, s)
     }
-    fn configure_session(&self, p: &str, s: &str, config: &AiConfig) -> Result<(), ApiError> {
-        self.0.configure_session(p, s, config)
+    fn configure_session(
+        &self,
+        s: &str,
+        title: Option<String>,
+        config: &AiConfig,
+    ) -> Result<(), ApiError> {
+        self.0.update_configured(s, title, config)
     }
     fn touch_session(&self, s: &str) -> Result<(), ApiError> {
         self.0.touch_session(s)

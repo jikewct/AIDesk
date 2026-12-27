@@ -1,4 +1,3 @@
-use crate::ai_service;
 use crate::{
     runtime::api::device::validate_code,
     runtime::api::project::Operation,
@@ -6,13 +5,6 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AiWire {
-    ai_version: u32,
-    operation: ai_service::Operation,
-}
 
 fn invalid() -> ApiError {
     ApiError::new("invalid_params", "Invalid project request")
@@ -33,22 +25,11 @@ impl RuntimeApi {
         let fields = params.as_object_mut().ok_or_else(invalid)?;
         let code = fields.remove("device_code");
         let expected = fields.remove("expected_endpoint_id");
-        let is_ai = method.starts_with("ai.");
         if code.is_none() && expected.is_some() {
             return Err(invalid());
         }
         let body = json!({"method":method,"params":params});
-        let request = if is_ai {
-            let operation =
-                serde_json::from_value(body).map_err(|_| ai_service::error("invalid_params"))?;
-            if code.is_none() {
-                return self.ai.execute(operation, None).await;
-            }
-            serde_json::to_vec(&AiWire {
-                ai_version: 1,
-                operation,
-            })
-        } else {
+        let request = {
             let op: Operation = serde_json::from_value(body).map_err(|_| invalid())?;
             if code.is_none() {
                 return op.execute(&self.projects).await;
@@ -85,12 +66,7 @@ impl RuntimeApi {
         ) {
             (Some(value), None) => Ok(value.clone()),
             (None, Some(code)) => Err(match code {
-                "forbidden" | "busy" if is_ai => ai_service::error(code),
                 "forbidden" => ApiError::new("forbidden", "Remote project access denied"),
-                "invalid_params" if is_ai && reply["ai_version"] != 1 => {
-                    ai_service::error("unsupported_version")
-                }
-                "invalid_params" if is_ai => ai_service::error(code),
                 "invalid_params" => invalid(),
                 "path_unavailable" => {
                     ApiError::new("path_unavailable", "Remote directory unavailable")
@@ -103,19 +79,6 @@ impl RuntimeApi {
                     ApiError::new("response_too_large", "Remote response too large")
                 }
                 "busy" => ApiError::new("busy", "Remote project is busy"),
-                "provider_mismatch"
-                | "provider_unavailable"
-                | "provider_auth_required"
-                | "resume_unavailable"
-                | "transcript_error"
-                | "provider_error"
-                | "approval_required"
-                | "conflict"
-                | "unsupported_version"
-                    if is_ai =>
-                {
-                    ai_service::error(code)
-                }
                 _ => protocol(),
             }),
             _ => Err(protocol()),
@@ -127,8 +90,6 @@ impl RuntimeApi {
 pub(crate) async fn receive(
     service: Option<&Arc<RuntimeApi>>,
     allowed: bool,
-    allow_ai: bool,
-    peer: String,
     bytes: Vec<u8>,
 ) -> Vec<u8> {
     let result = async {
@@ -136,25 +97,13 @@ pub(crate) async fn receive(
             return Err(ApiError::new("forbidden", "Project access denied"));
         }
         let service = service.ok_or_else(network)?;
-        if let Ok(wire) = serde_json::from_slice::<AiWire>(&bytes) {
-            if !allow_ai {
-                return Err(ai_service::error("forbidden"));
-            }
-            if wire.ai_version != 1 {
-                return Err(ai_service::error("unsupported_version"));
-            }
-            return service
-                .ai
-                .execute(wire.operation, Some(Arc::from(peer)))
-                .await;
-        }
         let op: Operation = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         op.execute(&service.projects).await
     }
     .await;
     let reply = match result {
         Ok(value) => json!({"result":value}),
-        Err(error) => json!({"error":error.code,"ai_version":1}),
+        Err(error) => json!({"error":error.code}),
     };
     let bytes = reply.to_string().into_bytes();
     if bytes.len() > crate::runtime::transport::ipc::LIMIT {

@@ -25,7 +25,7 @@ Rust 新业务沿用 project_service 和 ai_service 的分层。出现独立消�
 
 ## 通信协议和验证
 
-窗口契约位于桌面应用的 src/shared。Host 线协议见 [Runtime IPC 协议](protocols/aidesk-runtime/ipc/README.md)。[共享样例](protocols/aidesk-runtime/ipc/v1.json) 覆盖 runtime.info、项目成功与失败响应、ai.connect 握手和事件。Rust 使用真实 IPC 验证握手，SDK 目前通过 ai.events 轮询消费相同的事件内容。项目和 AI 请求先检查 Host 公布的方法列表，旧 Host 缺少能力时返回 method_not_found。
+窗口契约位于桌面应用的 src/shared。Host 线协议见 [Runtime IPC 协议](protocols/aidesk-runtime/ipc/README.md)。[共享样例](protocols/aidesk-runtime/ipc/v1.json) 覆盖 runtime.info、项目成功与失败响应、ai.connect 的 V2 握手。Rust 和 TypeScript SDK 通过长连接接收结构化会话快照和变更批次。项目和 AI 请求先检查 Host 公布的方法列表，旧 Host 缺少能力时返回 method_not_found。
 
 协议变更应同步更新两端、样例和文档。运行 `npm test`、`npm run test:host` 和 `npm run smoke`。账号和终端回归可在构建后使用 `npm run smoke:account -w aidesk`、`npm run smoke:files -w aidesk` 和 `npm run smoke -w aidesk`。模拟设备测试无法代替真实双机验收。
 

@@ -781,14 +781,29 @@ async fn shared_sdk_contract() -> Result<()> {
     let mut stream = ipc::Client::discover(&f.api.identity.key_path)?
         .stream()
         .await?;
-    write(&mut stream, &cases["connect"]["request"], 65536).await?;
+    let mut old = cases["connect"]["request"].clone();
+    old["params"]["protocol"] = json!(1);
+    write(&mut stream, &old, 65536).await?;
     assert_eq!(
-        read(&mut stream, ipc::LIMIT).await?,
-        cases["connect"]["response"]
+        read(&mut stream, ipc::LIMIT).await?["error"]["code"],
+        "unsupported_version"
     );
-    let event: crate::AiEvent = serde_json::from_value(cases["event"]["event"].clone())?;
-    assert!(event.terminal());
-    assert_eq!(json!(event), cases["event"]["event"]);
+    assert!(
+        !info["result"]["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m
+                .as_str()
+                .is_some_and(|m| m.starts_with("ai.") && m != "ai.connect"))
+    );
+    let mut stream = ipc::Client::discover(&f.api.identity.key_path)?
+        .stream()
+        .await?;
+    write(&mut stream, &cases["connect"]["request"], 65536).await?;
+    let mut expected = cases["connect"]["response"].clone();
+    expected["result"]["endpoint_id"] = json!(f.mock.endpoint);
+    assert_eq!(read(&mut stream, ipc::LIMIT).await?, expected);
     drop(stream);
     f.ipc.stop().await;
     Ok(())

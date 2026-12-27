@@ -64,13 +64,42 @@ const env = { ...process.env, AIDESK_RUNTIME_BIN: executable }
 switch (mode) {
   case 'build':
     break
+  case 'upgrade-host': {
+    await npm(['run', 'build:sdk'], env)
+    const { AIDeskClient } = await import('@aidesk/runtime-sdk')
+    const current = new AIDeskClient({ server: env.AIDESK_SERVER_URL || undefined })
+    const info = await current.runtime.info()
+    if (info.methods.includes('ai.connect') && !info.methods.includes('ai.subscribe')) {
+      await current.ai().providers()
+      console.log('Host already supports AI V2')
+      break
+    }
+    const next = new AIDeskClient({
+      executable,
+      autoStart: true,
+      dataDir: current.dataDir,
+      server: env.AIDESK_SERVER_URL || info.serverOrigin,
+      endpointId: info.endpointId
+    })
+    // host-stop waits for both IPC cleanup and release of the device identity lock.
+    const stopped = spawnSync(executable, ['--data-dir', current.dataDir, 'host-stop'], {
+      stdio: 'inherit',
+      timeout: 35000
+    })
+    if (stopped.status !== 0) throw stopped.error ?? Error('Could not stop the previous Host')
+    await next.connect()
+    await next.ai().providers()
+    console.log('Host upgraded to AI V2')
+    break
+  }
   case 'host':
     await npm(['run', 'build:sdk'], env)
     await npm(['run', 'test:host', '-w', '@aidesk/runtime-sdk'], env)
     break
+  case 'smoke:ai':
   case 'smoke':
     await npm(['run', 'build:ui'], env)
-    await npm(['run', 'smoke:projects', '-w', 'aidesk'], env)
+    await npm(['run', 'smoke:projects', '-w', 'aidesk', ...(mode === 'smoke:ai' ? ['--', '--live-ai'] : [])], env)
     break
   case 'dev':
     await npm(['run', 'dev:ui'], env)

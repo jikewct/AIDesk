@@ -4,24 +4,104 @@
     "runtime_version": "0.1.0",
     "endpoint_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "server_origin": "http://localhost",
-    "methods": ["runtime.info", "device.identity", "project.open", "project.get", "ai.connect", "ai.events"],
-    "heartbeat": {"state": "stopped", "device_code": null, "last_success_at": null, "error": null}
+    "methods": [
+      "runtime.info",
+      "device.identity",
+      "project.open",
+      "project.get",
+      "ai.connect"
+    ],
+    "heartbeat": {
+      "state": "stopped",
+      "device_code": null,
+      "last_success_at": null,
+      "error": null
+    }
   },
   "open": {
-    "request": {"version": 1, "id": "open", "method": "project.open", "params": {"path": "/example/demo"}},
-    "response": {"version": 1, "id": "open", "result": {"id": "p1", "name": "demo", "path": "/example/demo", "last_opened_at": 123}}
+    "request": {
+      "version": 1,
+      "id": "open",
+      "method": "project.open",
+      "params": {
+        "path": "/example/demo"
+      }
+    },
+    "response": {
+      "version": 1,
+      "id": "open",
+      "result": {
+        "id": "p1",
+        "name": "demo",
+        "path": "/example/demo",
+        "last_opened_at": 123
+      }
+    }
   },
   "missing": {
-    "request": {"version": 1, "id": "missing", "method": "project.get", "params": {"project_id": "missing"}},
-    "response": {"version": 1, "id": "missing", "error": {"code": "not_found", "message": "Project or AI session not found"}}
+    "request": {
+      "version": 1,
+      "id": "missing",
+      "method": "project.get",
+      "params": {
+        "project_id": "missing"
+      }
+    },
+    "response": {
+      "version": 1,
+      "id": "missing",
+      "error": {
+        "code": "not_found",
+        "message": "Project or AI session not found"
+      }
+    }
   },
   "connect": {
-    "request": {"version": 1, "id": "hello", "method": "ai.connect", "params": {"protocol": 1}},
-    "response": {"type": "response", "id": "hello", "result": {"protocol": 1}}
-  },
-  "event": {
-    "type": "event",
-    "subscription_id": "s1",
-    "event": {"v": 1, "seq": 1, "ts": 123, "turn_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "type": "turn.completed"}
+    "request": {
+      "version": 1,
+      "id": "hello",
+      "method": "ai.connect",
+      "params": {
+        "protocol": 2
+      }
+    },
+    "response": {
+      "type": "response",
+      "id": "hello",
+      "result": {
+        "protocol": 2,
+        "endpoint_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "methods": [
+          "ai.provider.list",
+          "ai.provider.get",
+          "ai.model.list",
+          "ai.model.get",
+          "ai.session.create",
+          "ai.session.get",
+          "ai.session.list",
+          "ai.session.update",
+          "ai.session.remove",
+          "ai.session.history",
+          "ai.session.item.get",
+          "ai.session.send",
+          "ai.session.cancel",
+          "ai.session.subscribe",
+          "ai.session.unsubscribe"
+        ],
+        "features": [
+          "snapshot",
+          "batch",
+          "reset"
+        ],
+        "limits": {
+          "max_request_bytes": 65536,
+          "max_frame_bytes": 4194304,
+          "max_turns": 50,
+          "max_sessions": 100,
+          "max_items": 100,
+          "max_detail_bytes": 262144
+        }
+      }
+    }
   }
 }

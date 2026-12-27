@@ -52,15 +52,13 @@ enum Command {
         /// Prompt text. Omit to read from standard input.
         text: Option<String>,
     },
-    Events {
+    History {
         #[command(flatten)]
         target: Target,
-        #[arg(long, default_value_t = 0)]
-        after_seq: u64,
-        #[arg(long, default_value_t = 0)]
-        wait_ms: u64,
-        #[arg(long, default_value_t = 100)]
-        limit: usize,
+        #[arg(long, default_value_t = 10)]
+        limit: u64,
+        #[arg(long)]
+        before: Option<String>,
     },
     Status(Target),
     Cancel {
@@ -133,16 +131,21 @@ impl Args {
                     .with_context(|| format!("AI turn {turn_id}"))?;
                 print_json(turn)
             }
-            Command::Events {
+            Command::History {
                 target,
-                after_seq,
-                wait_ms,
                 limit,
-            } => print_json(
-                ai.session(&target.project_id, &target.session_id)
-                    .events_page(after_seq, wait_ms, limit)
-                    .await?,
-            ),
+                before,
+            } => {
+                let mut query = serde_json::json!({"limit":limit});
+                if let Some(cursor) = before {
+                    query["before"] = serde_json::json!(cursor)
+                }
+                print_json(
+                    ai.session(&target.project_id, &target.session_id)
+                        .history(query)
+                        .await?,
+                )
+            }
             Command::Status(t) => {
                 print_json(ai.session(&t.project_id, &t.session_id).status().await?)
             }

@@ -16,6 +16,10 @@ function Conversation({task,item,active,openMenu}:{task:Task;item:ProjectSession
 }
 export function ProjectRow({task,online,query}:{task:Task;online:boolean;query:string}){
  const {target,activeByTask,tabs,select,editTask,createChat,create}=useDesk()
+ const aiReady=useDesk(s=>online && !!task.endpointId &&
+   s.machines.find(m=>m.id===task.machineId)?.endpointId===task.endpointId &&
+   !s.machines.find(m=>m.id==='local')?.legacyAiHost)
+ const scope=useDesk(s=>task.machineId==='local'?undefined:s.account?.scope)
  const selected=target.taskId===task.id
  const running=tabs.filter(t=>t.taskId===task.id&&t.kind==='terminal'&&!t.ended).length
  const key='aidesk-expanded-'+(task.machineId==='local'?'local':useDesk.getState().account?.scope)+'-'+task.id
@@ -30,39 +34,46 @@ export function ProjectRow({task,online,query}:{task:Task;online:boolean;query:s
  const filtered=query?sessions.filter(s=>s.title.toLowerCase().includes(query.toLowerCase())):sessions
  const shown=!!query||expanded
  const recent=(all||query?filtered:filtered.slice(0,5))
- const ids=recent.map(s=>s.id).join(',')
  const active=tabs.find(t=>t.id===activeByTask[task.id])?.sessionId
  function toggle(value:boolean){expand(value);localStorage.setItem(key,value?'1':'0')}
  useEffect(()=>{if(selected)toggle(true)},[selected])
  useEffect(()=>{
-  if(!task.projectId||!online)return
-  let live=true
   setError('')
+  if(!task.projectId||!aiReady)return
+  let live=true
   void refreshSessions(task).catch(e=>{if(live)setError(projectError(e))})
   return ()=>{live=false}
- },[task.projectId,online,expanded])
- useEffect(()=>{
-  if(!online||!shown||!ids)return
-  const owner=aiContext(task)
-  let live=true
-  let timer:ReturnType<typeof setTimeout>
-  async function update(){
-   let running=false
-   for(const item of recent){
-    if(!live||!stillCurrent(owner))return
-    try{
-     const status=await window.desk.ai.status({...owner,sessionId:item.id})
-     if(!live||!stillCurrent(owner))return
-     const state=status.activeTurnId?'running':status.state==='failed'?'error':['cancelled','interrupted'].includes(status.state)?'interrupted':status.state==='completed'?'idle':'new'
-     recordRun(task,item.id,state)
-     if(state==='running')running=true
-    }catch{return}
-   }
-   if(live&&running)timer=setTimeout(update,5000)
-  }
-  void update()
-  return ()=>{live=false;clearTimeout(timer)}
- },[ids,shown,online,active])
+ },[task.projectId,task.endpointId,scope,aiReady,expanded])
+  useEffect(() => {
+    if (!aiReady || !shown || !task.projectId) return
+    const owner = aiContext(task)
+    return window.desk.ai.watch(
+      owner,
+      (items) => {
+        if (!stillCurrent(owner)) return
+        setError('')
+        for (const item of items) {
+          const state = item.active_turn_id
+            ? 'running'
+            : item.state === 'failed'
+              ? 'error'
+              : ['cancelled', 'interrupted'].includes(item.state)
+                ? 'interrupted'
+                : item.state === 'completed'
+                  ? 'idle'
+                  : 'new'
+          recordRun(task, item.session_id, state)
+        }
+        const current = useDesk.getState().tasks.find((t) => t.id === task.id)?.sessions ?? []
+        if (
+          items.some((x, i) => x.session_id !== current[i]?.id || x.title !== current[i]?.title) ||
+          (items.length < 100 && current.length !== items.length)
+        )
+          void refreshSessions(task).catch(() => {})
+      },
+      (e) => setError(projectError(e))
+    )
+  }, [task.projectId, task.endpointId, scope, shown, aiReady])
  useEffect(()=>{if(edit)dialog.current?.showModal()},[edit])
  function openMenu(e:React.MouseEvent<HTMLButtonElement>,session?:ProjectSession){
   e.preventDefault()

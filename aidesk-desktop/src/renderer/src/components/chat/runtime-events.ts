@@ -1,41 +1,98 @@
-import type {AIEvent,AIProvider} from '@aidesk/runtime-sdk'
-type AgentItem={id:string;kind:'user'|'assistant'|'tool';text:string;title?:string;timestamp:number;state:'completed'|'failed'|'running'|'interrupted'}
-import {aiErrors} from '../../../../shared/ai'
+import type { AIItem, AIMessage, AIHistory, AISession } from '@aidesk/runtime-sdk'
+import { aiErrors } from '../../../../shared/ai'
 
-export type Transcript={items:AgentItem[];provider?:AIProvider;model?:string;turnId?:string;status:'idle'|'running'|'error'|'interrupted';error?:string;seq:number}
-export function transcript():Transcript{return {items:[],seq:0,status:'idle'}}
-export function applyEvents(previous:Transcript,events:AIEvent[]){
- const view={...previous,items:[...previous.items]}
- for(const e of events){
-  if(e.seq<=view.seq)continue
-  view.seq=e.seq
-  const item={id:String(e.seq),text:e.text??'',timestamp:e.ts*1000}
-  switch(e.type){
-   case 'turn.accepted':
-    view.provider=e.provider;view.model=e.model;view.turnId=e.turnId;view.error=undefined;view.status='running'
-    view.items.push({...item,kind:'user',state:'completed'})
-    break
-   case 'turn.started':view.model=e.model??view.model;break
-   case 'assistant.delta':{
-    const last=view.items.at(-1)
-    if(last?.kind==='assistant'&&last.state==='running')view.items[view.items.length-1]={...last,text:last.text+item.text}
-    else view.items.push({...item,kind:'assistant',state:'running'})
-    break
-   }
-   case 'tool.started':view.items.push({...item,kind:'tool',title:e.tool||'调用工具',state:'running'});break
-   case 'tool.finished':{
-    const i=view.items.findLastIndex(t=>t.kind==='tool'&&t.state==='running'&&(!e.tool||e.tool===t.title))
-    if(i>=0)view.items[i]={...view.items[i],state:'completed'}
-    break
-   }
-   case 'turn.completed':case 'turn.cancelled':case 'turn.interrupted':case 'turn.failed':{
-    const state=e.type==='turn.completed'?'completed':e.type==='turn.failed'?'failed':'interrupted'
-    view.status=state==='completed'?'idle':state==='failed'?'error':'interrupted'
-    view.turnId=undefined
-    view.error=state==='failed'?(aiErrors[e.errorCode??'']??'执行失败，请检查目标设备。'):undefined
-    view.items=view.items.map(t=>t.state==='running'?{...t,state}:t)
-   }
+type View = {
+  session?: AISession
+  cursor?: string
+  before?: string | null
+  items: AIItem[]
+  pages: Record<string, string | null>
+}
+export function transcript(): View {
+  return { items: [], pages: {} }
+}
+export function mergeHistory(view: View, page: AIHistory, within = false) {
+  const items = new Map(view.items.map((item) => [item.item_id, item]))
+  const pages = { ...view.pages }
+  for (const turn of page.turns) {
+    pages[turn.turn_id] = turn.items_page.before_cursor
+    for (const item of turn.items)
+      if ((items.get(item.item_id)?.revision ?? 0) < item.revision) items.set(item.item_id, item)
   }
- }
- return view
+  return {
+    ...view,
+    items: [...items.values()].sort((a, b) => a.order - b.order),
+    pages,
+    before: within ? view.before : page.page.before_cursor
+  }
+}
+export function applyMessage(view: View, message: AIMessage): View {
+  if ('mode' in message && message.mode === 'resume') {
+    if (view.cursor !== message.cursor) throw Error('同步位置已变化')
+    return { ...view, session: message.session }
+  }
+  if ('kind' in message && message.kind === 'batch') {
+    if (message.cursor === view.cursor) return view
+    if (!view.session || message.from_cursor !== view.cursor) throw Error('同步位置已变化')
+    const session = { ...view.session }
+    const items = new Map(view.items.map((i) => [i.item_id, i]))
+    for (const op of message.data.changes) {
+      if (op.op === 'session.updated') Object.assign(session, op.fields)
+      if ('item' in op) {
+        const old = items.get(op.item.item_id)
+        if (old && old.revision >= op.item.revision) continue
+        if (op.op === 'item.replaced' && !old && view.pages[op.item.turn_id]) continue
+        items.set(op.item.item_id, op.item)
+      }
+    }
+    return {
+      ...view,
+      cursor: message.cursor,
+      session,
+      items: [...items.values()].sort((a, b) => a.order - b.order)
+    }
+  }
+  const snapshot = 'mode' in message ? message.snapshot : message.data.snapshot
+  if (snapshot.sync_cursor !== message.cursor) throw Error('快照已失效')
+  return mergeHistory(
+    { ...transcript(), session: snapshot.session, cursor: message.cursor },
+    snapshot
+  )
+}
+export function render(view: View) {
+  const s = view.session
+  const status = s?.active_turn_id
+    ? 'running'
+    : s?.state === 'failed'
+      ? 'error'
+      : ['interrupted', 'cancelled'].includes(s?.state ?? '')
+        ? 'interrupted'
+        : 'idle'
+  const seen = new Set<string>()
+  return {
+    status,
+    provider: s?.provider,
+    turnId: s?.active_turn_id,
+    model: s?.config.model,
+    error: s?.error_code ? (aiErrors[s.error_code] ?? '执行失败') : undefined,
+    items: view.items.map((item) => {
+      const earlier = seen.has(item.turn_id) ? null : view.pages[item.turn_id]
+      seen.add(item.turn_id)
+      return {
+        id: item.item_id,
+        kind:
+          item.type === 'user_message'
+            ? 'user'
+            : item.type === 'assistant_message'
+              ? 'assistant'
+              : 'tool',
+        text: item.content.text ?? '',
+        title: item.content.summary ?? item.content.name ?? item.type,
+        state: item.state,
+        earlier,
+        detail: item.has_detail,
+        revision: item.revision
+      }
+    })
+  }
 }

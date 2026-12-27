@@ -4,10 +4,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+pub(crate) mod ai;
 pub(crate) mod device;
+mod history;
 pub(super) mod project;
 pub(crate) use super::ApiError;
 pub(crate) struct RuntimeApi {
+    pub(crate) cursors: history::Cursors,
     pub node: std::sync::Weak<aidesk_rc::RcService>,
     pub stop_requested: Arc<tokio::sync::Notify>,
     pub ai: Arc<crate::ai_service::AIService>,
@@ -30,6 +33,7 @@ impl RuntimeApi {
         Self {
             ai: Arc::new(crate::ai_service::AIService::new(
                 Arc::new(super::sessions::ProjectSessions(projects.clone())),
+                projects.history(),
                 move |remote| {
                     use aidesk_agent::provider::Access;
                     // Recheck live membership even on an already authorized stream.
@@ -47,6 +51,7 @@ impl RuntimeApi {
                     }
                 },
             )),
+            cursors: Default::default(),
             node,
             stop_requested: Default::default(),
             devices,
@@ -58,15 +63,6 @@ impl RuntimeApi {
 pub(crate) const VERSION: u32 = 1;
 pub(crate) const METHODS: &[&str] = &[
     "ai.connect",
-    "ai.subscribe",
-    "ai.unsubscribe",
-    "ai.providers",
-    "ai.models",
-    "ai.configure",
-    "ai.send",
-    "ai.events",
-    "ai.status",
-    "ai.cancel",
     "project.open",
     "project.list",
     "project.get",
@@ -143,8 +139,7 @@ impl RuntimeApi {
                     "Unsupported Runtime API version",
                 ));
             }
-            if (request.method.starts_with("project.") || request.method.starts_with("ai."))
-                && METHODS.contains(&request.method.as_str())
+            if request.method.starts_with("project.") && METHODS.contains(&request.method.as_str())
             {
                 return self.route_request(request.method, request.params).await;
             }

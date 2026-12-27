@@ -1,9 +1,34 @@
 import { installWindowDrag } from './window-drag'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Desktop, Output, ViewerUpdate } from '../shared/api'
+function watch<T>(
+  c: unknown,
+  list: boolean,
+  receive: (data: T) => void,
+  error: (msg: string) => void,
+  force = false
+) {
+  const key = crypto.randomUUID()
+  let live = true
+  const listener = (_: unknown, id: string, data: T, message?: string) => {
+    if (key === id && live) {
+      if (message) error(message)
+      else receive(data)
+    }
+  }
+  ipcRenderer.on('ai:push', listener)
+  void ipcRenderer.invoke('ai:subscribe', c, key, list, force).catch((e) => {
+    if (live) error(e.message)
+  })
+  return () => {
+    live = false
+    ipcRenderer.removeListener('ai:push', listener)
+    void ipcRenderer.invoke('ai:unsubscribe', key).catch(() => {})
+  }
+}
 const desktop: Desktop = {
   viewer: {
-    open: owner => ipcRenderer.invoke('viewer:open', owner),
+    open: (owner) => ipcRenderer.invoke('viewer:open', owner),
     subscribe(callback) {
       const receive = (_: unknown, update: ViewerUpdate) => callback(update)
       ipcRenderer.on('viewer:status', receive)
@@ -11,17 +36,21 @@ const desktop: Desktop = {
       return () => ipcRenderer.removeListener('viewer:status', receive)
     }
   },
- ai:{
-  providers:c=>ipcRenderer.invoke('ai:providers',c),
-  list:c=>ipcRenderer.invoke('ai:list',c),
-  create:(c,title)=>ipcRenderer.invoke('ai:create',c,title),
-  rename:(c,title)=>ipcRenderer.invoke('ai:rename',c,title),
-  remove:c=>ipcRenderer.invoke('ai:remove',c),
-  send:(c,options)=>ipcRenderer.invoke('ai:send',c,options),
-  events:(c,after,wait)=>ipcRenderer.invoke('ai:events',c,after,wait),
-  status:c=>ipcRenderer.invoke('ai:status',c),
-  cancel:(c,id)=>ipcRenderer.invoke('ai:cancel',c,id)
- },
+  ai: {
+    providers: (c) => ipcRenderer.invoke('ai:providers', c),
+    list: (c) => ipcRenderer.invoke('ai:list', c),
+    create: (c, title, p, config) => ipcRenderer.invoke('ai:create', c, title, p, config),
+    rename: (c, title) => ipcRenderer.invoke('ai:rename', c, title),
+    remove: (c) => ipcRenderer.invoke('ai:remove', c),
+    send: (c, options) => ipcRenderer.invoke('ai:send', c, options),
+    models: (c, p, refresh = false) => ipcRenderer.invoke('ai:models', c, p, refresh),
+    configure: (c, config) => ipcRenderer.invoke('ai:configure', c, config),
+    history: (c, q) => ipcRenderer.invoke('ai:history', c, q),
+    item: (c, id, revision, offset) => ipcRenderer.invoke('ai:item', c, id, revision, offset),
+    subscribe: (c, receive, error, force) => watch(c, false, receive, error, force),
+    watch: (c, receive, error) => watch(c, true, receive, error),
+    cancel: (c, id) => ipcRenderer.invoke('ai:cancel', c, id)
+  },
   projects: {
     list: (owner) => ipcRenderer.invoke('projects:list', owner),
     open: (owner, path) => ipcRenderer.invoke('projects:open', owner, path),

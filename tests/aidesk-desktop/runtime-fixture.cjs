@@ -36,8 +36,38 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
   const server = createServer((socket) => {
     socket.on('error', () => {})
     let buffer = Buffer.alloc(0)
+    let ai = false
+    function push(frame) {
+      const body = Buffer.from(JSON.stringify(frame))
+      const size = Buffer.alloc(4)
+      size.writeUInt32BE(body.length)
+      socket.write(Buffer.concat([size, body]))
+    }
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk])
+      if (ai) {
+        while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32BE()) {
+          const length = buffer.readUInt32BE()
+          const { type, id, method, params } = JSON.parse(buffer.subarray(4, 4 + length))
+          buffer = buffer.subarray(4 + length)
+          if (type === 'ping') {
+            push({ type: 'pong' })
+            continue
+          }
+          const result =
+            method === 'ai.provider.list'
+              ? { providers: [] }
+              : method === 'ai.session.unsubscribe'
+                ? { unsubscribed: true }
+                : {
+                    sessions: [],
+                    page: { has_before: false, before_cursor: null },
+                    subscription_id: params.watch ? id : undefined
+                  }
+          push({ type: 'response', id, result })
+        }
+        return
+      }
       if (buffer.length < 36 || buffer.length < 36 + buffer.readUInt32BE(32)) return
       if (!buffer.subarray(0, 32).equals(Buffer.from(token))) return socket.destroy()
       const { id, method, params } = JSON.parse(buffer.subarray(36))
@@ -50,7 +80,14 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
             api_version: 1,
             runtime_version: 'test',
             server_origin: 'http://localhost',
-            methods: ['project.list', 'project.open', 'project.remove', 'project.rename', 'project.session.list', 'ai.providers']
+            methods: [
+              'project.list',
+              'project.open',
+              'project.remove',
+              'project.rename',
+              'project.session.list',
+              'ai.connect'
+            ]
           }
           break
         case 'runtime.status':
@@ -96,8 +133,20 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
           devices = devices.filter((d) => d.device_code !== params.device_code)
           response.result = null
           break
+        case 'ai.connect':
+          ai = true
+          buffer = Buffer.alloc(0)
+          return push({
+            type: 'response',
+            id,
+            result: {
+              protocol: 2,
+              endpoint_id: params.expected_endpoint_id ?? endpoint_id,
+              features: ['snapshot', 'batch', 'reset', 'list_watch'],
+              methods: ['ai.provider.list', 'ai.session.list', 'ai.session.unsubscribe']
+            }
+          })
         case 'project.session.list':
-        case 'ai.providers':
           response.result = []
           break
         case 'project.list':
@@ -170,6 +219,6 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
   return {
     AIDESK_DATA_DIR: data,
     AIDESK_SERVER_URL: 'http://localhost',
-    AIDESK_RUNTIME_BIN: path.join(__dirname, 'fixture.cjs'),
+    AIDESK_RUNTIME_BIN: path.join(__dirname, 'fixture.cjs')
   }
 }

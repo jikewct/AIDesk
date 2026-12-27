@@ -1,49 +1,188 @@
-import {check,object,arrayOf} from './protocol.js'
-export type AIProvider='codex'|'claude_code'
-export type AISend={turnId:string;text:string;provider?:AIProvider;model?:string}
-export type AIEvent={
- seq:number;ts:number;turnId:string;type:string;text?:string;provider?:AIProvider;model?:string;tool?:string;errorCode?:string
+import type { AIConnection } from './stream.js'
+export type AIProvider = 'codex' | 'claude_code'
+export type AIProviderInfo = {
+  id: AIProvider
+  provider: AIProvider
+  name: string
+  installed: boolean
+  available: boolean
+  auth_state: string
+  version: string | null
+  capabilities: string[]
 }
-function provider(v:unknown):AIProvider{check(v==='codex'||v==='claude_code');return v}
-function str(v:unknown){check(typeof v==='string');return v}
-function optional(v:unknown){return v==null?undefined:str(v)}
-function num(v:unknown){check(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0);return v}
-function info(value:unknown){
- const d=object(value)
- check(typeof d.installed==='boolean')
- return {provider:provider(d.provider),installed:d.installed,version:optional(d.version),authState:str(d.auth_state),capabilities:arrayOf(str)(d.capabilities)}
+export type AIConfig = { model?: string | null; reasoning_effort?: string | null }
+export type AIModel = {
+  id: string
+  name: string
+  is_default: boolean
+  description: string | null
+  capabilities: { reasoning?: boolean }
+  settings: { reasoning_effort?: { type: 'enum'; values: string[]; default: string | null } }
 }
-export type AIProviderInfo=ReturnType<typeof info>
-function turn(value:unknown){
- const d=object(value)
- return {turnId:str(d.turn_id),provider:provider(d.provider),state:str(d.state)}
+export type AISession = {
+  session_id: string
+  project_id: string
+  provider: AIProvider | null
+  title: string
+  state: string
+  last_seq: number
+  config: AIConfig
+  active_turn_id: string | null
+  last_turn_id: string | null
+  error_code: string | null
+  created_at: number | null
+  updated_at: number
 }
-function status(value:unknown){
- const d=object(value)
- return {provider:d.provider==null?undefined:provider(d.provider),state:str(d.state),activeTurnId:optional(d.active_turn_id),lastTurnId:optional(d.last_turn_id),lastSeq:num(d.last_seq),errorCode:optional(d.error_code)}
+export type AISend = {
+  turnId: string
+  text: string
+  provider?: AIProvider
+  model?: string
+  reasoningEffort?: string
 }
-function event(value:unknown):AIEvent{
- const d=object(value)
- check(d.v===1)
- return {seq:num(d.seq),ts:num(d.ts),turnId:str(d.turn_id),type:str(d.type),text:optional(d.text),tool:optional(d.tool),model:optional(d.model),provider:d.provider==null?undefined:provider(d.provider),errorCode:optional(d.error_code)}
+export type AIItem = {
+  item_id: string
+  turn_id: string
+  session_id: string
+  order: number
+  type: string
+  revision: number
+  created_at: number
+  updated_at: number
+  state: string
+  content: { text?: string; summary?: string; name?: string; format?: string }
+  has_detail: boolean
 }
-function page(value:unknown){
- const d=object(value)
- check(typeof d.has_more==='boolean')
- return {events:arrayOf(event)(d.events),nextSeq:num(d.next_seq),hasMore:d.has_more}
+export type AIPage = {
+  has_before: boolean
+  before_cursor: string | null
+  has_after: boolean
+  after_cursor: string | null
 }
-export function aiClient(call:<T>(method:string,decode:(v:unknown)=>T,params:object,read?:boolean)=>Promise<T>){
- return {
-  providers:()=>call('ai.providers',arrayOf(info),{},true),
-  session(projectId:string,sessionId:string){
-    const ids={project_id:projectId,session_id:sessionId}
-    return {
-     send:({text,turnId,provider,model}:AISend)=>call('ai.send',turn,{...ids,text,turn_id:turnId,provider,model}),
-     status:()=>call('ai.status',status,ids,true),
-     cancel:(turnId:string)=>call('ai.cancel',turn,{...ids,turn_id:turnId}),
-     events:({afterSeq=0,waitMs=0,limit=100}={})=>call('ai.events',page,{...ids,after_seq:afterSeq,wait_ms:waitMs,limit},true)
+export type AITurn = {
+  turn_id: string
+  turn_no: number
+  session_id: string
+  state: string
+  model: string | null
+  reasoning_effort: string | null
+  error_code: string | null
+  started_at: number | null
+  finished_at: number | null
+  usage: Record<string, unknown> | null
+}
+export type AIHistory = {
+  session_id: string
+  turns: (AITurn & { items: AIItem[]; items_page: AIPage })[]
+  page: AIPage
+  sync_cursor: string | null
+}
+export type AISnapshot = AIHistory & {
+  sync_cursor: string
+  session: AISession
+  current_requests: unknown[]
+}
+export type AIHistoryQuery = {
+  before?: string
+  after?: string
+  turn_id?: string
+  turn_no?: number
+  around_item?: string
+  around_turn?: number
+  items_before?: string
+  items_after?: string
+  limit?: number
+  item_limit?: number
+}
+export type AIChange =
+  | { op: 'session.updated'; fields: Partial<AISession> }
+  | { op: 'item.created' | 'item.replaced'; item: AIItem }
+  | { op: 'turn.started' | 'turn.updated' | 'turn.completed'; turn: AITurn }
+export type AIMessage = { subscription_id: string; cursor: string } & (
+  | { mode: 'snapshot' | 'reset'; snapshot: AISnapshot; reason?: string }
+  | { mode: 'resume'; session: AISession }
+  | { kind: 'batch'; from_cursor: string; data: { changes: AIChange[] } }
+  | { kind: 'reset'; data: { snapshot: AISnapshot; reason: string } }
+)
+type Filter = { project_id?: string; keyword?: string; state?: string; limit?: number }
+type List = { sessions: AISession[]; page: Pick<AIPage, 'has_before' | 'before_cursor'> }
+type OnError = (error: Error) => void
+export function aiClient(channel: AIConnection) {
+  const call = channel.call.bind(channel)
+  return {
+    providers: async () =>
+      (await call<{ providers: AIProviderInfo[] }>('provider.list', {})).providers,
+    provider: (provider: AIProvider) => call<AIProviderInfo>('provider.get', { provider }),
+    models: (provider: AIProvider, refresh = false) =>
+      call<{
+        provider: AIProvider
+        source: string
+        cached: boolean
+        default_model: string | null
+        models: AIModel[]
+      }>('model.list', { provider, refresh }),
+    model: (provider: AIProvider, model: string, refresh = false) =>
+      call<{ provider: AIProvider; source: string; cached: boolean; model: AIModel }>('model.get', {
+        provider,
+        model,
+        refresh
+      }),
+    create: (
+      project_id: string,
+      options: {
+        title?: string
+        provider?: AIProvider
+        config?: { model?: string; reasoning_effort?: string }
+      } = {}
+    ) => call<AISession>('session.create', { project_id, ...options }),
+    list: (query: Filter & { before?: string } = {}) => call<List>('session.list', query),
+    watchList: (query: Filter, receive: (list: List) => void, error: OnError) =>
+      channel.watch(query, (v) => receive(v.data ?? v), error, true),
+    session(sessionId: string, projectId?: string) {
+      const ids = { session_id: sessionId, project_id: projectId }
+      return {
+        get: () => call<AISession>('session.get', ids),
+        update: (patch: { title?: string; config?: AIConfig }) =>
+          call<AISession>('session.update', { ...ids, patch }),
+        remove: () => call<{ removed: boolean }>('session.remove', ids),
+        history: (query: AIHistoryQuery = {}) =>
+          call<AIHistory>('session.history', { ...query, ...ids }),
+        item: (
+          item_id: string,
+          options: {
+            include_detail?: boolean
+            offset?: number
+            limit?: number
+            revision?: number
+          } = {}
+        ) =>
+          call<{
+            item: AIItem
+            detail: null | {
+              text: string
+              revision: number
+              total_bytes: number
+              next_offset: number | null
+              format: string
+              offset: number
+            }
+          }>('session.item.get', { ...options, ...ids, item_id }),
+        subscribe: (
+          receive: (message: AIMessage) => void,
+          error: OnError,
+          options: { initial_turns?: number; resume_cursor?: string; force_reset?: boolean } = {}
+        ) => channel.watch({ ...options, ...ids }, receive, error),
+        send: ({ text, turnId, provider, model, reasoningEffort }: AISend) =>
+          call<AITurn>('session.send', {
+            ...ids,
+            input: { text },
+            turn_id: turnId,
+            provider,
+            options: { model, reasoning_effort: reasoningEffort }
+          }),
+        cancel: (turn_id: string) => call<AITurn>('session.cancel', { ...ids, turn_id })
+      }
     }
   }
- }
 }
-export type AIChat=ReturnType<ReturnType<typeof aiClient>['session']>
+export type AIChat = ReturnType<ReturnType<typeof aiClient>['session']>

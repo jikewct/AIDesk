@@ -173,7 +173,7 @@ pub(super) async fn run(
         .map_err(|_| failed())?;
     drop(stdin);
     let mut initialized = false;
-    let mut partial = false;
+    let mut message = 0u64;
     let mut emitted = false;
     let mut tools = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
@@ -210,11 +210,19 @@ pub(super) async fn run(
             "stream_event" => {
                 let e = &msg["event"];
                 match e["type"].as_str().unwrap_or_default() {
-                    "message_start" => partial = false,
+                    "message_start" => message += 1,
                     "content_block_delta" if e["delta"]["type"] == "text_delta" => {
-                        io.delta(e["delta"]["text"].as_str().ok_or_else(failed)?)
-                            .await?;
-                        partial = true;
+                        let key = io.key(&format!(
+                            "message:{message}:{}",
+                            e["index"].as_u64().unwrap_or(0)
+                        ));
+                        io.delta(
+                            e["delta"]["text"].as_str().ok_or_else(failed)?,
+                            Some(key),
+                            false,
+                        )
+                        .await?;
+
                         emitted = true;
                     }
                     _ => {}
@@ -222,24 +230,36 @@ pub(super) async fn run(
             }
             "assistant" | "user" => {
                 if let Some(blocks) = msg["message"]["content"].as_array() {
-                    for block in blocks {
+                    for (index, block) in blocks.iter().enumerate() {
                         match block["type"].as_str().unwrap_or_default() {
-                            "text" if msg["type"] == "assistant" && !partial => {
-                                io.delta(block["text"].as_str().unwrap_or_default()).await?;
+                            "text" if msg["type"] == "assistant" => {
+                                let key = io.key(&format!("message:{message}:{index}"));
+                                io.delta(
+                                    block["text"].as_str().unwrap_or_default(),
+                                    Some(key),
+                                    true,
+                                )
+                                .await?;
                                 emitted = true;
                             }
                             "tool_use" => {
                                 let name = block["name"].as_str().unwrap_or("tool");
                                 if let Some(key) = block["id"].as_str() {
                                     tools.insert(key.to_string(), name.to_string());
-                                    io.emit("tool.started", None, Some(name)).await?;
+                                    let key = io.key(&format!("tool:{key}"));
+                                    io.emit("tool.started", None, Some(name), Some(key)).await?;
                                 }
                             }
                             "tool_result" => {
                                 if let Some(tool) =
                                     tools.remove(block["tool_use_id"].as_str().unwrap_or_default())
                                 {
-                                    io.emit("tool.finished", None, Some(&tool)).await?;
+                                    let key = io.key(&format!(
+                                        "tool:{}",
+                                        block["tool_use_id"].as_str().unwrap_or_default()
+                                    ));
+                                    io.emit("tool.finished", None, Some(&tool), Some(key))
+                                        .await?;
                                 }
                             }
                             _ => {}
@@ -260,7 +280,8 @@ pub(super) async fn run(
                     });
                 }
                 if !emitted {
-                    io.delta(msg["result"].as_str().unwrap_or_default()).await?;
+                    io.delta(msg["result"].as_str().unwrap_or_default(), None, false)
+                        .await?;
                 }
                 if msg["permission_denials"]
                     .as_array()

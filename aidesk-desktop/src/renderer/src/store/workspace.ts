@@ -150,7 +150,12 @@ export const useDesk = create<State>((set, get) => ({
         const result = await loadProjects(owner, cached)
         const state = get()
         if (!current(state, owner)) return
-        const tasks = [...state.tasks.filter((t) => t.machineId !== machineId), ...result.tasks]
+        // A session subscription can publish newer titles while project.list is in flight.
+        const sessions = new Map(state.tasks.map((t) => [t.id, t.sessions]))
+        const tasks = [
+          ...state.tasks.filter((t) => t.machineId !== machineId),
+          ...result.tasks.map((t) => ({ ...t, sessions: sessions.get(t.id) }))
+        ]
         const ids = new Set(tasks.map((t) => t.id))
         const removed = state.tabs.filter((t) => !ids.has(t.taskId))
         for (const tab of removed) get().close(tab.id)

@@ -4,8 +4,8 @@ mod models;
 use crate::ServiceError;
 use aidesk_agent::{Pool, SessionBinding, provider};
 use aidesk_storage::transcript;
-use aidesk_types::{AiConfig, AiEvent, EventPage, Provider, SessionContext};
-use serde::{Deserialize, Serialize};
+use aidesk_types::{AiConfig, AiEvent, Provider, SessionContext};
+
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -53,35 +53,15 @@ fn busy() -> ServiceError {
     error("busy")
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(tag = "method", content = "params", deny_unknown_fields)]
+#[derive(Clone)]
 pub(crate) enum Operation {
-    #[serde(rename = "ai.providers")]
-    Providers {},
-    #[serde(rename = "ai.models")]
-    Models {
-        provider: Provider,
-        #[serde(default)]
-        refresh: bool,
-    },
-    #[serde(rename = "ai.configure")]
     Configure {
+        title: Option<String>,
         project_id: String,
         session_id: String,
-        #[serde(
-            default,
-            deserialize_with = "patch_field",
-            skip_serializing_if = "Option::is_none"
-        )]
         model: Option<Option<String>>,
-        #[serde(
-            default,
-            deserialize_with = "patch_field",
-            skip_serializing_if = "Option::is_none"
-        )]
         reasoning_effort: Option<Option<String>>,
     },
-    #[serde(rename = "ai.send")]
     Send {
         project_id: String,
         session_id: String,
@@ -89,38 +69,19 @@ pub(crate) enum Operation {
         text: String,
         provider: Option<Provider>,
         model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_effort: Option<String>,
     },
-    #[serde(rename = "ai.events")]
-    Events {
-        project_id: String,
-        session_id: String,
-        #[serde(default)]
-        after_seq: u64,
-        #[serde(default)]
-        wait_ms: u64,
-        #[serde(default = "page_size")]
-        limit: usize,
-    },
-    #[serde(rename = "ai.status")]
     Status {
         project_id: String,
         session_id: String,
     },
-    #[serde(rename = "ai.cancel")]
     Cancel {
         project_id: String,
         session_id: String,
         turn_id: Uuid,
     },
 }
-fn patch_field<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
-}
-fn validate_config(model: Option<&str>, effort: Option<&str>) -> Result<()> {
+pub(crate) fn validate_config(model: Option<&str>, effort: Option<&str>) -> Result<()> {
     if model.is_some_and(|m| {
         m.is_empty()
             || m.len() > 128
@@ -140,9 +101,7 @@ fn validate_config(model: Option<&str>, effort: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
-fn page_size() -> usize {
-    100
-}
+
 impl Operation {
     fn ids(&self) -> (&str, &str) {
         match self {
@@ -156,11 +115,6 @@ impl Operation {
                 session_id,
                 ..
             }
-            | Self::Events {
-                project_id,
-                session_id,
-                ..
-            }
             | Self::Status {
                 project_id,
                 session_id,
@@ -170,7 +124,6 @@ impl Operation {
                 session_id,
                 ..
             } => (project_id, session_id),
-            Self::Providers {} | Self::Models { .. } => unreachable!(),
         }
     }
 }
@@ -186,12 +139,13 @@ struct Slot {
 /// Runtime supplies only the session operations needed by a turn.
 pub(crate) trait Sessions: Send + Sync {
     fn context(&self, p: &str, s: &str) -> Result<SessionContext>;
-    fn configure_session(&self, p: &str, s: &str, config: &AiConfig) -> Result<()>;
+    fn configure_session(&self, s: &str, title: Option<String>, config: &AiConfig) -> Result<()>;
     fn touch_session(&self, s: &str) -> Result<()>;
     fn acquire_session(&self, p: &str, s: &str, provider: &str) -> Result<Arc<dyn SessionBinding>>;
 }
 pub(crate) struct AIService {
     access_for: Box<dyn Fn(&Peer) -> provider::Access + Send + Sync>,
+    index: aidesk_storage::history::Index,
     sessions: Arc<dyn Sessions>,
     models: models::Cache,
     pool: Arc<Pool>,
@@ -206,11 +160,13 @@ impl AIService {
     }
     pub fn new(
         sessions: Arc<dyn Sessions>,
+        index: aidesk_storage::history::Index,
         access_for: impl Fn(&Peer) -> provider::Access + Send + Sync + 'static,
     ) -> Self {
         Self {
             access_for: Box::new(access_for),
             sessions,
+            index,
             models: Default::default(),
             pool: Default::default(),
             slots: Default::default(),
@@ -221,27 +177,6 @@ impl AIService {
     pub(crate) async fn stopped(&self) {
         self.shutdown.cancelled().await
     }
-    pub(crate) async fn observe(
-        self: &Arc<Self>,
-        project_id: String,
-        session_id: String,
-        remote: Peer,
-    ) -> Result<(Value, watch::Receiver<()>)> {
-        let this = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let (status, rx) = this.handle(
-                &Operation::Status {
-                    project_id,
-                    session_id,
-                },
-                remote,
-                true,
-            )?;
-            Ok((status, rx.ok_or_else(failed)?))
-        })
-        .await
-        .map_err(|_| failed())?
-    }
     pub fn stop(&self) {
         self.shutdown.cancel();
     }
@@ -250,56 +185,26 @@ impl AIService {
         let _all = self.permits.acquire_many(CONCURRENCY).await;
         self.pool.drain().await;
     }
-    pub async fn execute(self: &Arc<Self>, op: Operation, remote: Peer) -> Result<Value> {
-        if self.shutdown.is_cancelled() {
-            return Err(busy());
-        }
-        if matches!(op, Operation::Providers {}) {
-            return Ok(json!(provider::providers(self.access(&remote)).await));
-        }
-        if let Operation::Models { provider, refresh } = op {
-            return Ok(json!(
-                self.models.list(self, provider, remote, refresh).await?
-            ));
-        }
-        let wait = match &op {
-            Operation::Events { wait_ms, limit, .. }
-                if *wait_ms > 5000 || !(1..=500).contains(limit) =>
-            {
-                return Err(invalid());
-            }
-            Operation::Events { wait_ms, .. } => *wait_ms,
-            _ => 0,
-        };
-        let service = self.clone();
-        let (value, receiver) = tokio::task::spawn_blocking(move || {
-            service
-                .handle(&op, remote.clone(), wait > 0)
-                .map(|(v, r)| (v, r.map(|r| (r, op, remote))))
-        })
-        .await
-        .map_err(|_| failed())??;
-        if let Some((mut rx, op, remote)) = receiver {
-            tokio::select! {
-                _=rx.changed()=>{},
-                _=tokio::time::sleep(Duration::from_millis(wait))=>{},
-                _=self.shutdown.cancelled()=>return Err(busy())
-            }
-            let service = self.clone();
-            return tokio::task::spawn_blocking(move || {
-                service.handle(&op, remote, false).map(|v| v.0)
-            })
-            .await
-            .map_err(|_| failed())?;
-        }
-        Ok(value)
+    pub(crate) async fn providers(&self, remote: &Peer) -> Vec<aidesk_types::ProviderInfo> {
+        provider::providers(self.access(remote)).await
     }
-    fn handle(
+    pub(crate) async fn models(
+        &self,
+        kind: Provider,
+        remote: Peer,
+        refresh: bool,
+    ) -> Result<aidesk_types::ModelList> {
+        self.models.list(self, kind, remote, refresh).await
+    }
+    pub(crate) fn handle(
         self: &Arc<Self>,
         op: &Operation,
         remote: Peer,
         wait: bool,
     ) -> Result<(Value, Option<watch::Receiver<()>>)> {
+        if self.shutdown.is_cancelled() {
+            return Err(busy());
+        }
         let (p, s) = op.ids();
         // Reject hidden or unrelated IDs before allocating session state.
         self.sessions.context(p, s)?;
@@ -327,32 +232,35 @@ impl AIService {
             })
             .transpose()?;
         if let Operation::Configure {
+            title,
             model,
             reasoning_effort,
             ..
         } = op
         {
             let config = self.merge(
-                &ctx,
+                Some(&ctx),
                 bound,
                 &remote,
                 model.clone(),
                 reasoning_effort.clone(),
             )?;
-            self.sessions.configure_session(p, s, &config)?;
+            self.sessions.configure_session(s, title.clone(), &config)?;
             slot.changed.send_replace(());
             return Ok((json!(config), None));
         }
-        let mut file = transcript::open(&ctx, s, matches!(op, Operation::Send { .. }))?;
+        let mut file =
+            transcript::open(&self.index, &ctx, s, matches!(op, Operation::Send { .. }))?;
         if let Some(f) = &mut file {
             let active = state.active.is_some();
             state.journal.load(f, &ctx.root, s, active)?;
             if !active && state.journal.unfinished() {
                 let id = state.journal.last.unwrap();
                 let e = event(&state.journal, id, "turn.interrupted");
-                state
-                    .journal
-                    .append(&mut transcript::open(&ctx, s, true)?.ok_or_else(failed)?, e)?;
+                state.journal.append(
+                    &mut transcript::open(&self.index, &ctx, s, true)?.ok_or_else(failed)?,
+                    e,
+                )?;
                 self.sessions.touch_session(s)?;
             }
         } else if state.journal.seq() != 0 {
@@ -372,7 +280,7 @@ impl AIService {
         };
         let mut rx = None;
         let value = match op {
-            Operation::Providers {} | Operation::Models { .. } | Operation::Configure { .. } => {
+            Operation::Configure { .. } => {
                 unreachable!()
             }
             Operation::Status { .. } => {
@@ -381,23 +289,6 @@ impl AIService {
                 }
                 json!({"model":ctx.model,"reasoning_effort":ctx.reasoning_effort,"provider":bound,"active_turn_id":state.active.as_ref().map(|a|a.0),"last_turn_id":j.last,
                 "state":j.last.map(current).transpose()?.unwrap_or_else(||"idle".into()),"last_seq":j.seq(),"error_code":j.failure})
-            }
-            Operation::Events {
-                after_seq, limit, ..
-            } => {
-                let page = if let Some(f) = &mut file {
-                    j.page(f, *after_seq, *limit)?
-                } else {
-                    EventPage {
-                        events: vec![],
-                        next_seq: *after_seq,
-                        has_more: false,
-                    }
-                };
-                if wait && page.events.is_empty() {
-                    rx = Some(slot.changed.subscribe());
-                }
-                json!(page)
             }
             Operation::Cancel { turn_id, .. } => {
                 if let Some((id, cancel)) = &state.active
@@ -449,7 +340,7 @@ impl AIService {
                     return Err(error("resume_unavailable"));
                 }
                 let config = self.merge(
-                    &ctx,
+                    Some(&ctx),
                     Some(kind),
                     &remote,
                     model.clone().map(Some),
@@ -521,6 +412,7 @@ fn event(j: &Journal, id: Uuid, kind: &str) -> AiEvent {
         overrides: None,
         error_code: None,
         tool: None,
+        item_key: None,
         usage: None,
     }
 }

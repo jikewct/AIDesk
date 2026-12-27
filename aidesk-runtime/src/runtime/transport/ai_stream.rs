@@ -1,11 +1,11 @@
 //! Authenticated AI stream. After upgrade only typed AI operations can cross it.
 use crate::{
-    ai_service::{self, AIService, Operation},
+    ai_service,
     runtime::api::{ApiError, RuntimeApi},
     runtime::transport::ipc,
 };
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
@@ -40,8 +40,36 @@ pub(crate) async fn write(
 fn response(id: &str, r: Result<Value, ApiError>) -> Value {
     match r {
         Ok(result) => json!({"type":"response","id":id,"result":result}),
-        Err(error) => json!({"type":"response","id":id,"error":error}),
+        Err(error) => json!({"type":"response","id":id,"error":wire_error(error)}),
     }
+}
+fn wire_error(e: ApiError) -> Value {
+    json!({"code":e.code,"message":e.message,"retryable":matches!(e.code,"busy"|"network_error")})
+}
+fn features(params: &Value) -> Result<Vec<&'static str>, ApiError> {
+    if !params.as_object().is_some_and(|o| {
+        o.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "protocol" | "features" | "device_code" | "expected_endpoint_id"
+            )
+        })
+    }) {
+        return Err(ai_service::error("invalid_params"));
+    }
+    let mut result = vec!["snapshot", "batch", "reset"];
+    if let Some(fs) = params.get("features") {
+        let fs = fs
+            .as_array()
+            .ok_or_else(|| ai_service::error("invalid_params"))?;
+        if !fs.iter().all(Value::is_string) || !result.iter().all(|f| fs.iter().any(|x| x == *f)) {
+            return Err(ai_service::error("unsupported_version"));
+        }
+        if fs.iter().any(|x| x == "list_watch") {
+            result.push("list_watch")
+        }
+    }
+    Ok(result)
 }
 pub(crate) async fn accept(
     mut tcp: tokio::net::TcpStream,
@@ -55,10 +83,11 @@ pub(crate) async fn accept(
         .context("invalid id")?;
     let route = async {
         let params = &hello["params"];
-        if hello["version"] != 1 || params["protocol"] != 1 {
+        if hello["version"] != 1 || params["protocol"] != 2 {
             return Err(ai_service::error("unsupported_version"));
         }
         let invalid = || ai_service::error("invalid_params");
+        let agreed=features(params)?;
         let expected = params.get("expected_endpoint_id");
         let Some(code) = params.get("device_code") else {
             if expected.is_some() {
@@ -80,7 +109,7 @@ pub(crate) async fn accept(
         let mut stream = node.open_ai_stream(&target).await.map_err(|_| network())?;
         write(
             &mut stream,
-            &json!({"version":1,"id":id,"method":"ai.connect","params":{"protocol":1}}),
+            &json!({"version":1,"id":id,"method":"ai.connect","params":{"protocol":2,"features":agreed}}),
             65536,
         )
         .await
@@ -93,19 +122,23 @@ pub(crate) async fn accept(
         Ok(Some((mut remote, target))) => {
             // Pin the authenticated QUIC destination for subsequent reconnects.
             let mut ack = timeout(Duration::from_secs(10), read(&mut remote, ipc::LIMIT)).await??;
-            if ack["result"]["protocol"] == 1 {
+            if ack["result"]["protocol"] == 2 {
                 ack["result"]["endpoint_id"] = json!(target);
             }
             write(&mut tcp, &ack, ipc::LIMIT).await?;
+            if ack.get("error").is_some() {
+                remote.shutdown().await?;
+                return Ok(());
+            }
             tokio::io::copy_bidirectional(&mut tcp, &mut remote).await?;
             Ok(())
         }
-        Ok(None) => run(Box::new(tcp), api.ai.clone(), None, || true, id).await,
+        Ok(None) => run(Box::new(tcp), api, None, || true, id, &hello["params"]).await,
     }
 }
 pub(crate) async fn serve(
     mut stream: aidesk_rc::AiStream,
-    ai: Arc<AIService>,
+    api: Arc<RuntimeApi>,
     remote: ai_service::Peer,
     auth: impl Fn() -> bool + Send + Sync,
 ) -> Result<()> {
@@ -117,125 +150,55 @@ pub(crate) async fn serve(
     ensure!(
         hello["method"] == "ai.connect"
             && hello["version"] == 1
-            && hello["params"]["protocol"] == 1,
+            && hello["params"]["protocol"] == 2,
         "bad handshake"
     );
-    run(stream, ai, remote, auth, id).await
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Subscribe {
-    project_id: String,
-    session_id: String,
-    #[serde(default)]
-    after_seq: u64,
+    run(stream, api, remote, auth, id, &hello["params"]).await
 }
 type Out = mpsc::Sender<Value>;
 async fn push(out: &Out, msg: Value) -> Result<()> {
     out.send(msg).await.map_err(|_| anyhow::anyhow!("closed"))
 }
 
-async fn follow(
-    ai: Arc<AIService>,
-    remote: ai_service::Peer,
-    sub: Subscribe,
-    id: &str,
-    out: &Out,
-) -> Result<(), ApiError> {
-    let Subscribe {
-        project_id,
-        session_id,
-        mut after_seq,
-    } = sub;
-    // The snapshot and receiver are taken under the same session lock.
-    let (mut status, mut changed) = ai
-        .observe(project_id.clone(), session_id.clone(), remote.clone())
-        .await?;
-    if after_seq > status["last_seq"].as_u64().unwrap_or_default() {
-        return Err(ai_service::error("invalid_params"));
-    }
-    let closed = || ai_service::error("busy");
-    let mut snapshot = status.clone();
-    snapshot["subscription_id"] = json!(id);
-    out.send(response(id, Ok(snapshot)))
-        .await
-        .map_err(|_| closed())?;
-    let mut previous = status.clone();
-    loop {
-        let through = status["last_seq"].as_u64().unwrap_or_default();
-        while after_seq < through {
-            let page = ai
-                .execute(
-                    Operation::Events {
-                        project_id: project_id.clone(),
-                        session_id: session_id.clone(),
-                        after_seq,
-                        limit: (through - after_seq).min(100) as usize,
-                        wait_ms: 0,
-                    },
-                    remote.clone(),
-                )
-                .await?;
-            let events = page["events"].as_array().ok_or_else(closed)?;
-            if events.is_empty() {
-                return Err(ai_service::error("transcript_error"));
-            }
-            for event in events {
-                out.send(json!({"type":"event","subscription_id":id,"event":event}))
-                    .await
-                    .map_err(|_| closed())?;
-                after_seq += 1;
-            }
-        }
-        // Delta frames already carry seq. Send a separate snapshot only when
-        // lifecycle or configuration fields have changed.
-        if [
-            "state",
-            "provider",
-            "active_turn_id",
-            "last_turn_id",
-            "error_code",
-            "model",
-            "reasoning_effort",
-        ]
-        .iter()
-        .any(|field| previous[*field] != status[*field])
-        {
-            out.send(json!({"type":"status","subscription_id":id,"status":status}))
-                .await
-                .map_err(|_| closed())?;
-        }
-        changed.changed().await.map_err(|_| closed())?;
-        previous = status;
-        status = ai
-            .execute(
-                Operation::Status {
-                    project_id: project_id.clone(),
-                    session_id: session_id.clone(),
-                },
-                remote.clone(),
-            )
-            .await?;
-    }
-}
 async fn run(
     mut stream: aidesk_rc::AiStream,
-    ai: Arc<AIService>,
+    api: Arc<RuntimeApi>,
     remote: ai_service::Peer,
     auth: impl Fn() -> bool + Send + Sync,
     id: &str,
+    params: &Value,
 ) -> Result<()> {
     if !auth() {
-        return write(
+        write(
             &mut stream,
             &response(id, Err(ai_service::error("forbidden"))),
             ipc::LIMIT,
         )
-        .await;
+        .await?;
+        // Keep the QUIC connection alive until the proxy has received the denial.
+        stream.shutdown().await?;
+        let _ = timeout(Duration::from_secs(5), stream.read_u8()).await;
+        return Ok(());
     }
+    let agreed = match features(params) {
+        Ok(v) => v,
+        Err(e) => return write(&mut stream, &response(id, Err(e)), ipc::LIMIT).await,
+    };
+    let watch = agreed.contains(&"list_watch");
     write(
         &mut stream,
-        &response(id, Ok(json!({"protocol":1}))),
+        &response(
+            id,
+            Ok(json!({
+                "protocol":2, "features":agreed,
+                "endpoint_id":api.devices.identity().endpoint_id,
+                "methods":crate::runtime::api::ai::METHODS,
+                "limits":{
+                    "max_request_bytes":65536,"max_frame_bytes":ipc::LIMIT,
+                    "max_turns":50,"max_sessions":100,"max_items":100,"max_detail_bytes":262144
+                }
+            })),
+        ),
         ipc::LIMIT,
     )
     .await?;
@@ -272,58 +235,129 @@ async fn run(
             let params = &frame["params"];
             let method = frame["method"].as_str().context("bad method")?;
             let invalid = || ai_service::error("invalid_params");
-            if method == "ai.unsubscribe" {
+            if method == "ai.session.unsubscribe" {
+                if !params.as_object().is_some_and(|o| o.len() == 1) {
+                    push(&out, response(&id, Err(invalid()))).await?;
+                    continue;
+                }
                 let ok = params["subscription_id"]
                     .as_str()
-                    .and_then(|k| subs.remove(k))
-                    .map(|t| {
-                        t.cancel();
-                        json!({})
+                    .filter(|s| !s.is_empty())
+                    .map(|k| {
+                        let removed = subs.remove(k);
+                        if let Some(t) = &removed {
+                            t.cancel()
+                        }
+                        json!({"unsubscribed":removed.is_some()})
                     })
                     .ok_or_else(invalid);
                 push(&out, response(&id, ok)).await?;
-            } else if tasks.len() >= 64 {
-                push(&out, response(&id, Err(ai_service::error("busy")))).await?;
-            } else if method == "ai.subscribe" {
-                let Ok(sub) = serde_json::from_value::<Subscribe>(params.clone()) else {
-                    push(&out, response(&id, Err(invalid()))).await?;
-                    continue;
-                };
-                ensure!(!subs.contains_key(&id), "duplicate subscription");
-                let token = CancellationToken::new();
-                subs.insert(id.clone(), token.clone());
-                let out = out.clone();
-                let ai = ai.clone();
-                let remote = remote.clone();
-                tasks.spawn(async move{
-                    tokio::select!{
-                        _=token.cancelled()=>{},
-                        result=follow(ai,remote,sub,&id,&out)=>{
-                            if let Err(e)=result{
-                                let _=out.send(json!({"type":"error","id":id,"subscription_id":id,"error":e})).await;
-                            }
-                        }
-                    }
-                    token.cancel();
-                });
-            } else {
-                let op = serde_json::from_value(json!({"method":method,"params":params}));
-                let out = out.clone();
-                let ai = ai.clone();
-                let remote = remote.clone();
-                tasks.spawn(async move {
-                    let result = match op {
-                        Ok(op) => ai.execute(op, remote).await,
-                        Err(_) => Err(invalid()),
-                    };
-                    let _ = out.send(response(&id, result)).await;
-                });
+                continue;
             }
+            if tasks.len() >= 64 {
+                push(&out, response(&id, Err(ai_service::error("busy")))).await?;
+                continue;
+            }
+            let list = method == "ai.session.list" && params["watch"] == true;
+            if list && !watch {
+                push(&out, response(&id, Err(invalid()))).await?;
+                continue;
+            }
+            let follow = list || method == "ai.session.subscribe";
+            let token = CancellationToken::new();
+            ensure!(!subs.contains_key(&id), "duplicate subscription");
+            if follow {
+                subs.insert(id.clone(), token.clone());
+            }
+            let out = out.clone();
+            let api = api.clone();
+            let remote = remote.clone();
+            let method = method.to_owned();
+            let p = params.clone();
+            tasks.spawn(async move {
+                let work = dispatch(api, remote, method, p, id, out, list);
+                tokio::select! {
+                    _=token.cancelled()=>{},
+                    _=work=>{},
+                }
+                token.cancel();
+            });
         }
     };
     tokio::select! {
-        _=ai.stopped()=>Ok(()),
+        _=api.ai.stopped()=>Ok(()),
         r=send=>r,
         r=receive=>r,
+    }
+}
+
+/// Resolve one request. Subscriptions keep their own cursor and cancellation
+/// token so a reset or a slow consumer never affects another view.
+async fn dispatch(
+    api: Arc<RuntimeApi>,
+    remote: ai_service::Peer,
+    method: String,
+    p: Value,
+    id: String,
+    out: Out,
+    list: bool,
+) {
+    let follow = list || method == "ai.session.subscribe";
+    let mut first = true;
+    let mut cursor = None;
+    let mut last = Value::Null;
+    loop {
+        let (mut value, rx) = match api
+            .ai_request(method.clone(), p.clone(), remote.clone(), cursor.clone())
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if first {
+                    let _ = out.send(response(&id, Err(e))).await;
+                } else {
+                    let reason = e.code;
+                    let _=out.send(json!({"type":"event","subscription_id":id,"kind":"error","data":wire_error(e)})).await;
+                    let _=out.send(json!({"type":"event","subscription_id":id,"kind":"end","data":{"reason":reason}})).await;
+                }
+                return;
+            }
+        };
+        let value_is_resume = value["mode"] == "resume";
+        if !value.is_null() && (!list || last != value) {
+            if list {
+                last = value.clone()
+            } else {
+                cursor = value["cursor"].as_str().map(String::from)
+            }
+            let msg = if first {
+                if follow {
+                    value["subscription_id"] = json!(id)
+                }
+                response(&id, Ok(value))
+            } else if list {
+                json!({"type":"event","kind":"list.snapshot","subscription_id":id,"data":value})
+            } else {
+                value["type"] = json!("event");
+                value["subscription_id"] = json!(id);
+                value
+            };
+            if out.send(msg).await.is_err() {
+                return;
+            }
+        }
+        if !follow {
+            return;
+        }
+        if first && value_is_resume {
+            first = false;
+            continue;
+        }
+        first = false;
+        if let Some(mut rx) = rx {
+            let _ = timeout(Duration::from_secs(2), rx.changed()).await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await
+        }
     }
 }

@@ -25,22 +25,13 @@ Runtime JSON API，使用独立的 API 版本号；rc 的 `ipc-version` 仍表�
 
 ## AI 持续连接
 
-本节描述已实现的协议 1。规划中的 [AIService V2 接口](../../../aidesk-runtime/ai-service/api.md) 和 [结构化同步报文](../../../aidesk-runtime/ai-service/streaming.md) 单独维护。
+AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 token，成功后在同一连接并发调用业务方法和订阅。远程设备码和预期身份只出现在握手中，目标 Host 单独检查 [AI 授权](../../../aidesk-runtime/README.md#远程访问)。
 
-本地使用相同的 token 和大端长度前缀，仅在连接开始时发送一次 token。客户端先检查 `runtime.info.methods` 是否包含 `ai.connect`。示例中每行代表一帧，依次为握手、握手响应、订阅、取消订阅。
-
-```jsonl
-{"version":1,"id":"open","method":"ai.connect","params":{"protocol":1}}
-{"type":"response","id":"open","result":{"protocol":1}}
-{"type":"request","id":"s1","method":"ai.subscribe","params":{"project_id":"p","session_id":"s","after_seq":0}}
-{"type":"request","id":"u1","method":"ai.unsubscribe","params":{"subscription_id":"s1"}}
+```json
+{"version":1,"id":"open","method":"ai.connect","params":{"protocol":2,"features":["snapshot","batch","reset","list_watch"]}}
 ```
 
-- 远程访问在握手参数中传 `device_code` 和可选的 `expected_endpoint_id`。响应的 `result.endpoint_id` 为已核对的远端身份。后续帧固定使用这个目标。
-- 每个请求用独立的字符串 `id`。响应使用 `type=response`，携带原 `id` 和 `result` 或 `error`。连接接受下方的 `ai.*` 业务方法。请求上限 64 KiB，服务端每帧上限 4 MiB。
-- 订阅 ID 等于该请求 ID。首次响应包含 `ai.status` 快照和 `subscription_id`。推送帧包含 `subscription_id`。`type=event` 携带 `event`，`type=status` 携带状态或配置变化后的 `status`，`type=error` 携带订阅错误 `error` 和 `id`。同一连接可以有多个订阅，响应和推送可交错。
-- `after_seq` 传最后已处理的事件序号，默认 0。超过当前末尾返回 `invalid_params`。重连后从该游标续订，不要用状态快照的 `last_seq` 替代已处理游标。订阅和取消任务相互独立。
-- 客户端每 15 秒发送 `{"type":"ping"}`，服务端返回 `{"type":"pong"}`。连续 45 秒未收到完整帧时断开。旧版客户端仍可调用 `ai.events`。
+握手结果及完整限制见[共享样例](v1.json)。仅调用返回的 methods。每 15 秒发送 `{"type":"ping"}`，服务端回复 pong，连续 45 秒未收到完整帧会断开。详细报文见 [AIService V2 接口](../../../aidesk-runtime/ai-service/api.md) 和[同步协议](../../../aidesk-runtime/ai-service/streaming.md)。
 
 ## JSON 请求与响应
 
@@ -96,15 +87,7 @@ Runtime JSON API，使用独立的 API 版本号；rc 的 `ipc-version` 仍表�
 | `project.session.get` | `project_id`, `session_id` | AI 会话摘要 |
 | `project.session.rename` | `project_id`, `session_id`, `title` | 更新后的摘要 |
 | `project.session.remove` | `project_id`, `session_id` | `null`，隐藏会话 |
-| `ai.providers` | `{}` | 目标机可用的提供方、版本、能力和登录探测状态 |
-| `ai.models` | `provider`, `refresh?` | `{provider,models,source,cached}`，每个模型包含推理档位 |
-| `ai.configure` | `project_id`, `session_id`, `model?`, `reasoning_effort?` | 返回更新后的会话默认值，显式传 `null` 可清除对应项 |
-| `ai.send` | `project_id`, `session_id`, `turn_id` UUID, `text`, `provider?`, `model?`, `reasoning_effort?` | `{turn_id,provider,state}`，首次发送必须指定 `codex` 或 `claude_code` |
-| `ai.status` | `project_id`, `session_id` | `{provider,model,reasoning_effort,active_turn_id,last_turn_id,state,last_seq,error_code}` |
-| `ai.events` | `project_id`, `session_id`, `after_seq?`, `wait_ms?`, `limit?` | `{events,next_seq,has_more}`，默认从 0 开始、不等待、最多 100 条，最大等待 5000 毫秒和 500 条 |
-| `ai.cancel` | `project_id`, `session_id`, `turn_id` | `{turn_id,provider,state}`，重复取消同一轮不会影响后续轮次 |
-
-`ai.*` 与项目方法共享设备路由字段，另需 [AI 授权](../../../aidesk-runtime/README.md#远程访问)。请求 `id` 仅用于匹配响应。每次新发送使用新的 `turn_id`，同会话、同轮次、同内容的重试返回原状态，输入冲突返回 `conflict`。已受理的错误通过终态事件和状态接口返回。详见 [AIService 事件和错误码](../../../aidesk-runtime/ai-service.md)。
+| `ai.connect` | `protocol: 2`、可选路由和 features | 升级为 AI V2 双向连接 |
 
 所有 `project.*` 方法默认操作本机，附加 `device_code` 字符串可指定远程设备。远程请求可附加 `expected_endpoint_id`，身份不符返回 `conflict`。路径由目标 Host 解析，必须为绝对目录路径。目录不可用或创建会话时无法写入项目的 `.ai/sessions` 目录返回 `path_unavailable`，SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
 
