@@ -1,0 +1,27 @@
+{
+  "info": {
+    "api_version": 1,
+    "runtime_version": "0.1.0",
+    "endpoint_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "server_origin": "http://localhost",
+    "methods": ["runtime.info", "device.identity", "project.open", "project.get", "ai.connect", "ai.events"],
+    "heartbeat": {"state": "stopped", "device_code": null, "last_success_at": null, "error": null}
+  },
+  "open": {
+    "request": {"version": 1, "id": "open", "method": "project.open", "params": {"path": "/example/demo"}},
+    "response": {"version": 1, "id": "open", "result": {"id": "p1", "name": "demo", "path": "/example/demo", "last_opened_at": 123}}
+  },
+  "missing": {
+    "request": {"version": 1, "id": "missing", "method": "project.get", "params": {"project_id": "missing"}},
+    "response": {"version": 1, "id": "missing", "error": {"code": "not_found", "message": "Project or AI session not found"}}
+  },
+  "connect": {
+    "request": {"version": 1, "id": "hello", "method": "ai.connect", "params": {"protocol": 1}},
+    "response": {"type": "response", "id": "hello", "result": {"protocol": 1}}
+  },
+  "event": {
+    "type": "event",
+    "subscription_id": "s1",
+    "event": {"v": 1, "seq": 1, "ts": 123, "turn_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "type": "turn.completed"}
+  }
+}

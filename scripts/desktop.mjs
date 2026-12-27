@@ -1,0 +1,98 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+
+async function buildRuntime() {
+  const cargo = spawn(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '-p',
+      'aidesk-runtime',
+      '--features',
+      'desktop',
+      '--message-format=json-render-diagnostics'
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] }
+  )
+  const done = once(cargo, 'close')
+  let executable
+  for await (const line of createInterface({ input: cargo.stdout })) {
+    const artifact = JSON.parse(line)
+    if (
+      artifact.reason === 'compiler-artifact' &&
+      artifact.target.name === 'aidesk-runtime' &&
+      artifact.target.kind.includes('bin')
+    )
+      executable = artifact.executable
+  }
+  const [code] = await done
+  if (code !== 0 || !executable || !isAbsolute(executable) || !existsSync(executable))
+    throw Error('Cargo did not produce an aidesk-runtime executable')
+  return executable
+}
+
+async function npm(args, env) {
+  const child = spawn(process.execPath, [process.env.npm_execpath, ...args], {
+    env,
+    stdio: 'inherit'
+  })
+  const interrupt = () => child.kill('SIGINT')
+  const terminate = () => child.kill('SIGTERM')
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', terminate)
+  try {
+    const [code, signal] = await once(child, 'close')
+    if (code !== 0) throw Error(`npm ${args.join(' ')} exited with ${signal ?? code}`)
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', terminate)
+  }
+}
+
+const mode = process.argv[2]
+const executable =
+  mode === 'dev' && process.env.AIDESK_RUNTIME_BIN
+    ? resolve(process.env.AIDESK_RUNTIME_BIN)
+    : await buildRuntime()
+console.log('Runtime:', executable)
+const env = { ...process.env, AIDESK_RUNTIME_BIN: executable }
+switch (mode) {
+  case 'build':
+    break
+  case 'host':
+    await npm(['run', 'build:sdk'], env)
+    await npm(['run', 'test:host', '-w', '@aidesk/runtime-sdk'], env)
+    break
+  case 'smoke':
+    await npm(['run', 'build:ui'], env)
+    await npm(['run', 'smoke:projects', '-w', 'aidesk'], env)
+    break
+  case 'dev':
+    await npm(['run', 'dev:ui'], env)
+    break
+  case 'isolated': {
+    const dir = mkdtempSync(join(tmpdir(), 'aidesk-dev-'))
+    const data = join(dir, 'runtime')
+    console.log('Isolated workspace:', dir)
+    try {
+      await npm(['run', 'dev:ui'], {
+        ...env,
+        AIDESK_DATA_DIR: data,
+        AIDESK_ELECTRON_PROFILE: join(dir, 'profile')
+      })
+    } finally {
+      const stopped = spawnSync(executable, ['--data-dir', data, 'host-stop'], { timeout: 15000 })
+      if (stopped.status === 0 || !existsSync(join(data, 'node-ipc.json')))
+        rmSync(dir, { recursive: true, force: true })
+      else throw Error(`Could not stop isolated Host. Preserved ${dir}`)
+    }
+    break
+  }
+  default:
+    throw Error('Unknown desktop command')
+}

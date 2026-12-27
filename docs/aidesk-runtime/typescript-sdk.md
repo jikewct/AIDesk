@@ -1,0 +1,55 @@
+# @aidesk/runtime-sdk
+
+在 Node.js 或 Electron 主进程中连接本机 aidesk-runtime Host。仓库根目录执行 `npm run build:sdk` 生成 ESM 和类型声明。
+
+```ts
+import { AIDeskClient } from '@aidesk/runtime-sdk'
+
+const client = new AIDeskClient({ executable: '/path/to/aidesk-runtime', autoStart: true })
+await client.connect()
+try {
+  const status = await client.runtime.status()
+  const session = await client.auth.restore()
+  if (session.authenticated) {
+    const { user, devices } = await client.devices.directory()
+  }
+} finally {
+  client.disconnect()
+}
+```
+
+- 默认仅附着已有 Host。启用 autoStart 后，发现文件不存在或连接被拒绝时启动 Host。dataDir 默认依次读取 AIDESK_DATA_DIR 和 ~/.aidesk/aidesk。可指定 server、noProxy、endpointId、timeoutMs（默认 60000）和 startupTimeoutMs（默认 15000）。
+- runtime 提供 info、status、stop。disconnect 释放连接缓存，后续调用可重新连接。stop 明确请求关闭共享 Host，返回表示已受理。
+- auth 提供 register、login、restore、me、logout。注册和登录接收 { username, password }。登录结果中的 deviceBound 和 bindingError 表示本机绑定结果。
+- devices 提供 identity、code、bind、list、directory、get、rename、unbind、heartbeat、heartbeatStatus。get 和 unbind 接收十位字符串设备码，rename 另接收新名称。用 endpointId 关联本地项目。
+- RuntimeError 保留 code、message 和可选的 HTTP status。断线后只对只读查询重连重试一次。写操作超时或断线时先查询结果，避免重复提交。
+- `npm run test:sdk` 运行协议测试。根目录 `npm run test:host` 构建 Runtime 并使用临时目录和本机模拟账号服务运行真实 Host 测试。
+- 项目和 AI 请求检查 runtime.info.methods，目标 Host 不支持时返回 method_not_found。共享协议样例见 [v1.json](../protocols/aidesk-runtime/ipc/v1.json)。
+
+## 远程设备
+
+在主进程构造客户端时传入 `spawnPty: spawn`（来自 node-pty）以支持交互终端。账号 IPC 和远程 CLI 共用 executable 与 dataDir。目标设备需要已配对并允许访问。
+
+```ts
+const remote = client.device(device.deviceCode)
+const root = await remote.files.inspectDirectory(projectPath)
+const tree = await remote.files.list(root.path)
+const terminal = await remote.terminal.open({ cols: 100, rows: 30, cwd: root.path })
+await terminal.ready
+```
+
+- `files.listDirectory(path?)`、`createDirectory(parent, name)` 用于目录选择。`files.list(root, relativePath?, showHidden?)`、`read(root, relativePath)` 和 `create(root, relativePath, name, kind)` 用于项目树和预览。
+- `exec(script, { shell, cwd, timeoutSeconds })` 通过标准输入发送脚本。检查 exitCode、timedOut 和 truncated。连接错误会抛出 RuntimeError。不要将任意命令执行接口暴露给渲染进程。
+- `remote.dispose()` 取消执行中的命令并阻止新请求。已打开的交互终端由调用方通过 `terminal.kill()` 关闭。
+
+## 项目和会话索引
+
+`client.projects()` 访问本机。远程使用 `client.projects({deviceCode, expectedEndpointId})`，由本机 Host 校验账号、设备身份并转发。目标 Host 需要单独授权项目访问。
+
+```ts
+const projects = client.projects()
+const project = await projects.open(path)
+const sessions = await projects.sessions.list(project.id)
+```
+
+项目支持 list、open、get、rename、remove。会话支持 list、create、get、rename、remove，首个参数为项目 ID。会话只返回摘要。移除项目会隐藏记录，文件及会话保留。写请求超时先刷新列表确认结果。

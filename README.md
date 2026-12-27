@@ -1,34 +1,75 @@
 # AIDesk
 
-AIDeskUI 和 AIDeskRuntime 在同一工作区开发，分别构建和运行。UI 通过 TypeScript SDK 与本机 Runtime Host 通信。远程设备只需要运行对应的 Runtime。
+桌面应用通过 TypeScript SDK 连接本机 Runtime Host。远程设备可单独运行 Runtime，账号服务和中继分别部署。
 
-## 本地开发
+## 目录与职责
 
-安装 Node.js 22.12+、npm、Rust 稳定版和 Git。平台依赖见 [Runtime 构建说明](AIDeskRuntime/README.md) 和 [Windows 说明](AIDeskRuntime/WINDOWS.md)。首次准备新工作区时，在根目录运行：
+四个 `aidesk-*` 目录分别对应可独立构建的应用。应用目录保留实现、专用脚本和包内测试。详细文档、独立集成测试和部署配置按项目名集中管理。
+
+```text
+AIDesk/
+├── aidesk-desktop/                  Electron 桌面客户端
+│   └── src/                         主进程、预加载脚本、渲染界面及共享类型
+├── aidesk-runtime/                  设备端运行时
+│   ├── src/                         Host、CLI、项目和 AI 服务
+│   ├── crates/
+│   │   ├── aidesk-device/           设备身份、账号及心跳
+│   │   └── aidesk-rc/               远控节点与桌面能力适配
+│   └── tests/                       Runtime 集成测试
+├── aidesk-server/                   账号、设备目录和网页管理后台
+├── aidesk-relay/                    网络中继服务
+├── sdk/aidesk-runtime/typescript/   Runtime 客户端 SDK，供 Electron 和 Node.js 使用
+├── docs/                            跨项目文档与索引
+│   ├── aidesk-desktop/              桌面使用指南与界面资料
+│   ├── aidesk-runtime/              命令、架构、设备、项目和 AI 服务
+│   ├── aidesk-server/               账号服务、管理后台与部署指南
+│   ├── aidesk-relay/                中继配置与运行指南
+│   └── protocols/                   按服务和协议组织的接口说明与报文样例
+├── third_party/remote-control/      独立维护的远控 Git 子模块
+├── tests/                           独立集成测试与兼容性验证
+│   ├── aidesk-desktop/              Electron 冒烟测试与模拟设备
+│   ├── aidesk-runtime/              SDK 与真实 Host 联调
+│   ├── aidesk-server/               已部署服务验收
+│   ├── publishing/                  多仓库发布流程测试
+│   └── remote-control/              远控子模块兼容性测试
+├── scripts/                         跨项目构建、联调与发布工具
+├── deploy/aidesk-server/            Dockerfile、Compose 配置与启动脚本
+├── Cargo.toml                       Rust 工作区成员及共享依赖
+├── Cargo.lock                       Rust 依赖版本
+├── package.json                     npm 工作区和统一命令入口
+└── package-lock.json                npm 依赖版本
+```
+
+**应用说明**　[桌面端](aidesk-desktop/README.md) · [Runtime](aidesk-runtime/README.md) · [Server](aidesk-server/README.md) · [Relay](aidesk-relay/README.md)
+
+**开发参考**　[文档索引](docs/README.md) · [TypeScript SDK](sdk/aidesk-runtime/typescript/README.md) · [Runtime IPC](docs/protocols/aidesk-runtime/ipc/README.md) · [测试说明](tests/README.md) · [部署](docs/aidesk-server/deployment.md)
+
+## 开发
+
+安装 Node.js 22.12+、npm、Rust 稳定版和 Git。平台依赖见 [Rust 构建说明](docs/rust-workspace.md) 和 [Windows 说明](docs/aidesk-runtime/windows.md)。在仓库根目录执行：
 
 ```sh
 npm run setup
 npm run dev
 ```
 
-`setup` 初始化子模块并按 UI 的锁文件安装依赖。已有依赖时直接运行 `npm run dev`。开发命令先构建带桌面功能的 Runtime，再启动 Electron。UI 会复用当前数据目录中已有的 Host。修改 Rust 后如需验证新版本，可用独立的 `AIDESK_DATA_DIR` 启动，避免影响正在运行的会话。
+已有工作区迁移后也需在根目录重新安装依赖。若旧目录内的子模块有本地修改，请先保存再更新。日常开发会复用已有 Host，退出 UI 后保留 Host。修改 Rust 后用 `npm run dev:isolated` 验证新版本，临时数据和 Electron 配置随开发进程退出清理。
 
 | 根目录命令 | 用途 |
 | --- | --- |
-| `npm run dev:ui` | 只启动 UI 开发服务器 |
-| `npm run build` | 构建桌面版 Runtime 和 UI |
-| `npm run build:runtime`、`npm run build:ui` | 分别构建 |
-| `npm start` | 预览已构建的 UI |
-| `npm test` | UI、SDK、Runtime 库和 CLI 测试 |
-| `npm run smoke` | 构建并用临时数据目录验证 Electron 自动启动真实 Host 和项目管理 |
+| `npm run setup` | 检出固定版本的子模块并按根锁文件执行 npm ci |
+| `npm run dev`、`npm run dev:isolated` | 构建桌面 Runtime，启动常规或隔离开发环境 |
+| `npm run dev:ui`、`npm start` | 仅启动 UI 开发服务器、预览已构建的 UI |
+| `npm run build` | 构建带 desktop 功能的 Runtime、SDK 和 Electron 应用 |
+| `npm run build:runtime`、`npm run build:ui`、`npm run build:sdk` | 分别构建，UI 会先构建 SDK |
+| `npm run build:desktop` | 单独构建桌面应用及 SDK，与 `build:ui` 等价 |
+| `npm run build:server`、`npm run build:relay`、`npm run build:all` | 独立构建服务端、中继或全部应用 |
+| `npm test` | 桌面和 SDK 单元测试、跨端协议样例、Runtime 库和终端 CLI 测试 |
+| `npm run test:ui`、`npm run test:sdk`、`npm run test:runtime` | 分别测试桌面与 SDK、仅 SDK、仅 Rust |
+| `npm run test:host` | 用本次构建的真实 Host 和模拟账号服务测试 SDK 启动、重连和会话 |
+| `npm run smoke` | 构建后用隔离的 Electron 和真实 Host 验证项目管理及 AI 会话路由 |
 
-## 目录
-
-- [AIDeskUI](AIDeskUI/README.md) 包含 Electron、React 和 [TypeScript SDK](AIDeskUI/packages/runtime-sdk/README.md)。依赖和锁文件由该目录下的 npm workspace 管理。
-- [AIDeskRuntime](AIDeskRuntime/README.md) 包含 Rust 客户端、服务器、中继和部署工具。运行其文档中的 Cargo 命令前先进入该目录。
-- `AIDeskRuntime/third_party/remote-control` 保留为 Git 子模块。主仓库只记录所用提交。子模块有未提交修改时，先保存修改再执行更新。
-
-开发模式按 `AIDESK_RUNTIME_BIN`、本工作区 `AIDeskRuntime/target/debug`、`target/release`、系统 PATH 的顺序查找运行程序。SDK 的真实 Host 测试需要将 `AIDESK_RUNTIME_BIN` 指向可执行文件的绝对路径。
+常规 `dev` 可指定 `AIDESK_RUNTIME_BIN` 跳过 Runtime 构建。隔离开发、真实 Host 测试和冒烟测试始终使用 Cargo 返回的绝对路径，支持 `CARGO_TARGET_DIR`。只启动 UI 时按环境变量、工作区 `target/debug`、`release`、系统 PATH 的顺序查找。
 
 ## 初始源码
 

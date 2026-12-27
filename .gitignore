@@ -6,3 +6,10 @@ target/
 .env
 .env.local
 *.log
+.deploy/
+device.key
+node-ipc.json
+.device-key-*
+/Microsoft/
+windows-*
+__pycache__/

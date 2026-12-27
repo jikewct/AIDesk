@@ -1,0 +1,47 @@
+import { RuntimeError, type AIDeskClient } from '@aidesk/runtime-sdk'
+import { message, type Register, type ProjectRoute } from './handlers'
+import type { ProjectOwner } from '../../shared/api'
+export function bindProjects(
+  register: Register,
+  client: Pick<AIDeskClient, 'projects'>,
+  projectRoute: ProjectRoute
+) {
+  const projectErrors: Record<string, string> = {
+    method_not_found: 'Runtime 版本过旧，请升级并重启 Host。',
+    forbidden: '目标设备未授权项目访问，请检查 --allow-projects。',
+    network_error: '无法连接项目服务，请检查目标设备及 Runtime 版本。',
+    path_unavailable: '项目目录不存在或不可访问。',
+    project_store_error: '项目数据库不可用，请检查 Runtime 数据目录。',
+    not_found: '项目不存在或已移除，请刷新列表。',
+    busy: '项目正在运行，请停止会话后再试。',
+    conflict: '设备身份已变化，请重新选择设备。',
+    timeout: '项目请求超时，请刷新列表确认结果。'
+  }
+  for (const action of ['list', 'open', 'rename', 'remove']) {
+    const channel = 'projects:' + action
+    register(channel, async (owner: ProjectOwner, value: string, name: string) => {
+      if (!owner?.endpointId) throw Error('无效的项目请求。')
+      const { route, valid } = projectRoute(owner)
+      if (
+        (action !== 'list' && (typeof value !== 'string' || !value.trim())) ||
+        (action === 'rename' && (typeof name !== 'string' || !name.trim()))
+      )
+        throw Error('项目参数无效。')
+      const projects = client.projects(route)
+      try {
+        const result = await (action === 'list'
+          ? projects.list()
+          : action === 'open'
+            ? projects.open(value)
+            : action === 'rename'
+              ? projects.rename(value, name)
+              : projects.remove(value))
+        if (!valid()) throw Error('设备已变化，请刷新项目。')
+        return result
+      } catch (error) {
+        if (error instanceof RuntimeError) throw Error(projectErrors[error.code] ?? message(error))
+        throw error
+      }
+    })
+  }
+}
