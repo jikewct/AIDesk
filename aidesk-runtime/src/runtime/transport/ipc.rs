@@ -77,7 +77,7 @@ impl Server {
                 let (mut stream, _) = match accepted {
                     Ok(connection) => connection,
                     Err(error) => {
-                        eprintln!("AIDesk local IPC accept failed: {error}");
+                        tracing::error!(kind=?error.kind(),"ipc.accept_failed");
                         break;
                     }
                 };
@@ -106,14 +106,19 @@ impl Server {
                         _ = closed.changed() => return,
                         request = read_request => request,
                     };
-                    let Ok(Ok(request)) = request else { return };
+                    let Ok(Ok(request)) = request else {
+                        tracing::debug!("ipc.rejected");
+                        return
+                    };
                     if is_json_request(&request) {
                         if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&request)
                             && frame["method"] == "ai.connect"
                         {
                             tokio::select! {
                                 _=closed.changed()=>{},
-                                _=crate::runtime::transport::ai_stream::accept(stream,api,frame)=>{},
+                                result=crate::runtime::transport::ai_stream::accept(stream,api,frame)=>{
+                                    tracing::debug!(success=result.is_ok(),"ai.connection.closed");
+                                },
                             }
                             return;
                         }
@@ -121,13 +126,16 @@ impl Server {
                         // an accepted login/logout/write halfway through on a
                         // transport timeout or when stopping the listener.
                         let reply = api.request(&request).await;
-                        let _ = tokio::time::timeout(WAIT, async {
+                        let write = tokio::time::timeout(WAIT, async {
                             ensure!(reply.len() <= LIMIT, "local IPC reply too large");
                             stream.write_u32(reply.len() as u32).await?;
                             stream.write_all(reply.as_bytes()).await?;
                             Ok::<_, anyhow::Error>(())
                         })
                         .await;
+                        if !matches!(write,Ok(Ok(()))) {
+                            tracing::warn!("ipc.reply_failed");
+                        }
                         return;
                     }
                     let reply = tokio::time::timeout(request_wait(&request), async {
@@ -166,7 +174,7 @@ impl Server {
             let _ = shutdown.send(());
             let _ = worker.await;
             if let Err(error) = path.close() {
-                eprintln!("AIDesk local IPC cleanup failed: {error}");
+                tracing::warn!(kind=?error.kind(),"ipc.cleanup_failed");
             }
         }
     }

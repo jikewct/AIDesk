@@ -8,6 +8,11 @@ publish.workspace = true
 desktop = ["aidesk-rc/desktop"]
 
 [dependencies]
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["json"] }
+tracing-appender.workspace = true
+time = "0.3"
+sha2 = "0.11"
 aidesk-types = { path = "crates/aidesk-types" }
 aidesk-storage = { path = "crates/aidesk-storage" }
 aidesk-agent = { path = "crates/aidesk-agent" }

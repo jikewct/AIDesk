@@ -227,7 +227,9 @@ impl Devices {
             _ => None,
         };
         self.update_account(&service, false);
-        let _ = self.sync_directory_peers(devices.as_deref().unwrap_or_default());
+        if let Err(e) = self.sync_directory_peers(devices.as_deref().unwrap_or_default()) {
+            tracing::warn!(error_code = e.code, "device.peer_sync_failed");
+        }
     }
 
     pub(crate) fn set_peer_sync(&self, sync: Option<PeerSync>) {
@@ -242,6 +244,9 @@ impl Devices {
         &self,
         devices: &[aidesk_device::Device],
     ) -> std::result::Result<(), ServiceError> {
+        for device in devices {
+            tracing::debug!(device_id=%crate::log_id(&device.endpoint_id),online=device.online,"device.presence");
+        }
         // An unbound local identity must not act as an account member.
         let peers = if devices
             .iter()

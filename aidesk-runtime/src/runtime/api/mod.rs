@@ -124,6 +124,17 @@ impl RuntimeApi {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && id.len() <= 128)
             .map(str::to_owned);
+        use tracing::Instrument;
+        let method = value["method"]
+            .as_str()
+            .filter(|m| METHODS.contains(m))
+            .unwrap_or("unknown");
+        let span = tracing::info_span!(
+            "ipc.request",
+            request_id = id.as_deref().map(crate::log_id),
+            method
+        );
+        let start = std::time::Instant::now();
         let result = async {
             if id.is_none() {
                 return Err(ApiError::new(
@@ -145,7 +156,14 @@ impl RuntimeApi {
             }
             self.dispatch(&request.method, request.params).await
         }
+        .instrument(span.clone())
         .await;
+        let duration_ms = start.elapsed().as_millis() as u64;
+        match &result {
+            Err(e) => tracing::warn!(parent:&span,error_code=e.code,duration_ms,"ipc.failed"),
+            Ok(_) if duration_ms >= 1000 => tracing::warn!(parent:&span,duration_ms,"ipc.slow"),
+            Ok(_) => tracing::debug!(parent:&span,duration_ms,"ipc.completed"),
+        }
         Self::reply(id, result)
     }
 

@@ -1,5 +1,15 @@
 //! Local Runtime host and clients. Starting a client never starts a node.
 mod ai_service;
+
+// Peer-supplied identifiers are opaque and may contain arbitrary text.
+pub(crate) fn log_id(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(value.as_bytes());
+    format!(
+        "{:016x}",
+        u64::from_be_bytes(digest[..8].try_into().unwrap())
+    )
+}
 mod device_service;
 mod project_service;
 mod remote_service;

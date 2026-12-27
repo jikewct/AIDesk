@@ -35,6 +35,9 @@ debug = 0
 debug = 0
 
 [workspace.dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
 aidesk-device = { path = "aidesk-runtime/crates/aidesk-device" }
 rc-ident = { path = "third_party/remote-control/crates/rc-ident" }
 rc-net = { path = "third_party/remote-control/crates/rc-net" }

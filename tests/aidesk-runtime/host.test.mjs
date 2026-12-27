@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -13,7 +13,13 @@ const executable = process.env.AIDESK_RUNTIME_BIN
 test(
   'isolated Rust Host: account, project, AI V2 history and recovery, restart',
   { timeout: 45000 },
-  async () => {
+  async (t) => {
+    const filter = process.env.RUST_LOG
+    t.after(() => {
+      if (filter === undefined) delete process.env.RUST_LOG
+      else process.env.RUST_LOG = filter
+    })
+    process.env.RUST_LOG = 'trace'
     assert.ok(executable, 'Run npm run test:host from the repository root')
     const dataDir = await mkdtemp(join(tmpdir(), 'aidesk sdk-'))
     const user = {
@@ -109,6 +115,11 @@ test(
       assert.equal((await client.devices.get(device.device_code)).endpointId, device.endpoint_id)
       assert.equal((await client.devices.directory()).devices.length, 1)
       stop()
+      await verifyLogs(dataDir, [
+        credentials.password, user.username, 'f'.repeat(64), info.endpointId,
+        device.device_code, device.endpoint_id, dataDir, project.id, session.id,
+        '示例项目', '长会话', '你好世界'
+      ])
       assert.equal((await client.runtime.status()).endpointId, info.endpointId)
       assert.equal((await projects.list())[0].name, '示例项目')
       assert.equal((await client.auth.restore()).authenticated, true)
@@ -123,6 +134,26 @@ test(
     }
   }
 )
+
+async function verifyLogs(root, secrets) {
+  const dir = join(root, 'logs')
+  const files = await readdir(dir)
+  assert.ok(files.length)
+  const lines = await Promise.all(files.map((f) => readFile(join(dir, f), 'utf8')))
+  const text = lines.join('')
+  for (const secret of secrets) assert.ok(!text.includes(secret), 'private value reached logs')
+  const events = text.trim().split('\n').map((line) => JSON.parse(line))
+  const find = (name) => events.find((event) => event.fields.message === name)
+  assert.ok(find('host.ready'))
+  assert.ok(find('ipc.completed'))
+  assert.ok(events.every((e) => /^aidesk_(runtime|agent|storage|device)(::|$)/.test(e.target)))
+  assert.ok(find('storage.opened'))
+  assert.ok(find('ipc.failed').span.request_id)
+  assert.ok(find('ai.request_failed').fields.error_code)
+  const sub = find('ai.subscribed')
+  assert.ok(sub.span.request_id)
+  assert.ok(sub.spans.some((s) => s.connection_id))
+}
 
 async function verifyAI(client, project, root) {
   const ai = client.ai()

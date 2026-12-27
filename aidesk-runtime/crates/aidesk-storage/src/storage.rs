@@ -63,6 +63,12 @@ pub(super) fn connect(path: &Path) -> Result<Connection> {
         _ => return Err(storage_error()),
     }
     db.execute_batch(include_str!("history.sql"))?;
+    tracing::info!(
+        previous_version = version,
+        schema_version = 2,
+        migrated = version < 2,
+        "storage.opened"
+    );
     Ok(db)
 }
 

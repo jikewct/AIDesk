@@ -1,6 +1,7 @@
 //! One accepted turn owns the lease and concurrency permit through final publication.
 use super::*;
 use tokio::sync::OwnedSemaphorePermit;
+use tracing::Instrument;
 pub(super) struct Task {
     pub(super) slot: Arc<Slot>,
     pub(super) file: transcript::Transcript,
@@ -12,14 +13,20 @@ pub(super) struct Task {
 }
 impl Task {
     pub(super) async fn run(self, input: provider::Input) {
+        let started = std::time::Instant::now();
+        let mut first = true;
+        tracing::info!("turn.started");
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         let lease = self.lease.clone();
         let cancel = input.cancel.clone();
-        let worker = tokio::spawn(async move {
-            provider::run(input, lease, tx)
-                .await
-                .map_err(ServiceError::from)
-        });
+        let worker = tokio::spawn(
+            async move {
+                provider::run(input, lease, tx)
+                    .await
+                    .map_err(ServiceError::from)
+            }
+            .in_current_span(),
+        );
         let mut task = self;
         let mut failure = None;
         let mut queued = None;
@@ -31,6 +38,16 @@ impl Task {
                     None => break,
                 },
             };
+            if first
+                && update.kind == "assistant.delta"
+                && update.text.as_ref().is_some_and(|s| !s.is_empty())
+            {
+                first = false;
+                tracing::info!(
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "turn.first_response"
+                );
+            }
             // Coalesce adjacent text fragments for at most 24ms. Never merge
             // across tool boundaries or delay the first lifecycle event.
             if let Some(text) = &mut update.text {
@@ -50,12 +67,14 @@ impl Task {
                     }
                 }
             }
+            let span = tracing::Span::current();
             let Ok((t, r)) = tokio::task::spawn_blocking(move || {
-                let r = task.record(update);
+                let r = span.in_scope(|| task.record(update));
                 (task, r)
             })
             .await
             else {
+                tracing::error!("turn.record_worker_failed");
                 return;
             };
             task = t;
@@ -67,7 +86,15 @@ impl Task {
         }
         drop(rx);
         let outcome = worker.await.unwrap_or_else(|_| Err(failed()));
-        let _ = tokio::task::spawn_blocking(move || task.finish(outcome, failure)).await;
+        let span = tracing::Span::current();
+        if tokio::task::spawn_blocking(move || {
+            span.in_scope(|| task.finish(outcome, failure, started))
+        })
+        .await
+        .is_err()
+        {
+            tracing::error!("turn.finish_worker_failed");
+        }
     }
     fn record(&mut self, update: provider::Update) -> Result<()> {
         let mut state = self.slot.state.lock().map_err(|_| failed())?;
@@ -85,8 +112,10 @@ impl Task {
         mut self,
         outcome: Result<Option<aidesk_types::TokenUsage>>,
         failure: Option<ServiceError>,
+        started: std::time::Instant,
     ) {
         let Ok(mut state) = self.slot.state.lock() else {
+            tracing::error!("turn.state_unavailable");
             return;
         };
         let cancelled = state.active.take().is_some_and(|a| a.1.is_cancelled());
@@ -104,9 +133,22 @@ impl Task {
         };
         let mut e = event(&state.journal, self.id, kind);
         e.usage = usage;
-        e.error_code = err.map(|e| e.code.to_owned());
-        if state.journal.append(&mut self.file, e).is_ok() {
-            let _ = self.sessions.touch_session(&self.session);
+        e.error_code = err.as_ref().map(|e| e.code.to_owned());
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match state.journal.append(&mut self.file, e) {
+            Ok(()) => {
+                if let Err(error) = self.sessions.touch_session(&self.session) {
+                    tracing::warn!(error_code = error.code, "session.touch_failed");
+                }
+                if let Some(error) = err {
+                    tracing::warn!(error_code = error.code, duration_ms, "turn.failed");
+                } else {
+                    tracing::info!(duration_ms, state = kind, "turn.finished");
+                }
+            }
+            Err(error) => {
+                tracing::error!(error_code = error.code, duration_ms, "turn.persist_failed")
+            }
         }
         drop(self.lease);
         self.slot.changed.send_replace(());

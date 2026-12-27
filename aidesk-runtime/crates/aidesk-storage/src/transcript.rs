@@ -11,6 +11,10 @@ use uuid::Uuid;
 const MAX_LINE: usize = 256 * 1024;
 const STRIDE: u64 = 32;
 fn bad() -> StorageError {
+    tracing::warn!(
+        error_code = "transcript_error",
+        "transcript.io_or_format_error"
+    );
     StorageError::new("transcript_error", "Cannot read or write this transcript")
 }
 pub struct Transcript(File, super::history::Index, String);
@@ -178,9 +182,11 @@ impl Journal {
         if self.count == 0
             && let Some(saved) = transcript.1.restore(s, meta.len(), modified)?
         {
+            tracing::debug!("transcript.index_restored");
             *self = saved;
             return Ok(());
         }
+        tracing::debug!("transcript.reindex");
         let mut idx = Self::default();
         let mut reader = BufReader::new(&mut *file);
         let mut line = Vec::new();
@@ -244,6 +250,7 @@ impl Journal {
         self.index(&e, bytes.len() as u64)?;
         self.modified = file.metadata().ok().and_then(|m| m.modified().ok());
         if let Err(err) = transcript.1.record(&transcript.2, self, &e) {
+            tracing::warn!(error_code = err.code, "transcript.index_write_failed");
             // Force recovery from the authoritative journal after an index failure.
             self.modified = None;
             return Err(err);

@@ -194,7 +194,26 @@ impl AIService {
         remote: Peer,
         refresh: bool,
     ) -> Result<aidesk_types::ModelList> {
-        self.models.list(self, kind, remote, refresh).await
+        let start = std::time::Instant::now();
+        let result = self.models.list(self, kind, remote, refresh).await;
+        let duration_ms = start.elapsed().as_millis() as u64;
+        match &result {
+            Ok(list) => tracing::info!(
+                provider = kind.name(),
+                count = list.models.len(),
+                cached = list.cached,
+                refresh,
+                duration_ms,
+                "models.loaded"
+            ),
+            Err(e) => tracing::warn!(
+                provider = kind.name(),
+                error_code = e.code,
+                duration_ms,
+                "models.failed"
+            ),
+        }
+        result
     }
     pub(crate) fn handle(
         self: &Arc<Self>,
@@ -388,7 +407,9 @@ impl AIService {
                     reasoning_effort: config.reasoning_effort,
                     cancel,
                 };
-                tokio::spawn(task.run(input));
+                use tracing::Instrument;
+                let span = tracing::info_span!("ai.turn",turn_id=%turn_id,project_id=%crate::log_id(p),session_id=%crate::log_id(s),provider=kind.name());
+                tokio::spawn(task.run(input).instrument(span));
                 json!({"turn_id":turn_id,"provider":kind,"state":"starting"})
             }
         };

@@ -15,6 +15,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 pub(crate) async fn read(r: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Value> {
     let n = r.read_u32().await? as usize;
@@ -71,6 +72,11 @@ fn features(params: &Value) -> Result<Vec<&'static str>, ApiError> {
     }
     Ok(result)
 }
+#[tracing::instrument(name="ai.connect",skip_all,fields(
+    connection_id=hello["id"].as_str().map(crate::log_id),
+    requested_protocol=hello["params"]["protocol"].as_u64(),
+    remote=hello["params"].get("device_code").is_some()
+))]
 pub(crate) async fn accept(
     mut tcp: tokio::net::TcpStream,
     api: Arc<RuntimeApi>,
@@ -81,6 +87,7 @@ pub(crate) async fn accept(
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
         .context("invalid id")?;
+    let started = std::time::Instant::now();
     let route = async {
         let params = &hello["params"];
         if hello["version"] != 1 || params["protocol"] != 2 {
@@ -106,6 +113,7 @@ pub(crate) async fn accept(
         }
         let network = || ApiError::new("network_error", "Cannot open remote AI stream");
         let node = api.node.upgrade().ok_or_else(network)?;
+        tracing::debug!(device_id=%crate::log_id(&target),"ai.dial");
         let mut stream = node.open_ai_stream(&target).await.map_err(|_| network())?;
         write(
             &mut stream,
@@ -118,11 +126,32 @@ pub(crate) async fn accept(
     }
     .await;
     match route {
-        Err(e) => write(&mut tcp, &response(id, Err(e)), ipc::LIMIT).await,
+        Err(e) => {
+            tracing::warn!(
+                error_code = e.code,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "ai.connect_failed"
+            );
+            write(&mut tcp, &response(id, Err(e)), ipc::LIMIT).await
+        }
         Ok(Some((mut remote, target))) => {
             // Pin the authenticated QUIC destination for subsequent reconnects.
-            let mut ack = timeout(Duration::from_secs(10), read(&mut remote, ipc::LIMIT)).await??;
+            let ack = timeout(Duration::from_secs(10), read(&mut remote, ipc::LIMIT)).await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+            if !matches!(ack, Ok(Ok(_))) {
+                tracing::warn!(duration_ms,device_id=%crate::log_id(&target),timeout=ack.is_err(),"ai.handshake_failed");
+            }
+            let mut ack = ack??;
+            if let Some(error) = ack.get("error") {
+                let error_code = match error["code"].as_str() {
+                    Some("unsupported_version") => "unsupported_version",
+                    Some("forbidden") => "forbidden",
+                    _ => "remote_error",
+                };
+                tracing::warn!(duration_ms,device_id=%crate::log_id(&target),error_code,"ai.remote_rejected");
+            }
             if ack["result"]["protocol"] == 2 {
+                tracing::info!(duration_ms,device_id=%crate::log_id(&target),protocol=2,"ai.remote_connected");
                 ack["result"]["endpoint_id"] = json!(target);
             }
             write(&mut tcp, &ack, ipc::LIMIT).await?;
@@ -130,7 +159,13 @@ pub(crate) async fn accept(
                 remote.shutdown().await?;
                 return Ok(());
             }
-            tokio::io::copy_bidirectional(&mut tcp, &mut remote).await?;
+            let result = tokio::io::copy_bidirectional(&mut tcp, &mut remote).await;
+            tracing::info!(
+                success = result.is_ok(),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "ai.remote_closed"
+            );
+            result?;
             Ok(())
         }
         Ok(None) => run(Box::new(tcp), api, None, || true, id, &hello["params"]).await,
@@ -147,13 +182,16 @@ pub(crate) async fn serve(
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
         .context("invalid id")?;
-    ensure!(
-        hello["method"] == "ai.connect"
-            && hello["version"] == 1
-            && hello["params"]["protocol"] == 2,
-        "bad handshake"
-    );
-    run(stream, api, remote, auth, id, &hello["params"]).await
+    if hello["method"] != "ai.connect" || hello["version"] != 1 || hello["params"]["protocol"] != 2
+    {
+        tracing::warn!(connection_id = %crate::log_id(id), requested_protocol = hello["params"]["protocol"].as_u64(),
+            supported_protocol = 2, "ai.invalid_handshake");
+        anyhow::bail!("bad handshake");
+    }
+    let span = tracing::info_span!("ai.peer",connection_id=%crate::log_id(id),device_id=remote.as_deref().map(crate::log_id));
+    run(stream, api, remote, auth, id, &hello["params"])
+        .instrument(span)
+        .await
 }
 type Out = mpsc::Sender<Value>;
 async fn push(out: &Out, msg: Value) -> Result<()> {
@@ -169,6 +207,7 @@ async fn run(
     params: &Value,
 ) -> Result<()> {
     if !auth() {
+        tracing::warn!(error_code = "forbidden", "ai.access_denied");
         write(
             &mut stream,
             &response(id, Err(ai_service::error("forbidden"))),
@@ -182,9 +221,13 @@ async fn run(
     }
     let agreed = match features(params) {
         Ok(v) => v,
-        Err(e) => return write(&mut stream, &response(id, Err(e)), ipc::LIMIT).await,
+        Err(e) => {
+            tracing::warn!(error_code = e.code, "ai.features_rejected");
+            return write(&mut stream, &response(id, Err(e)), ipc::LIMIT).await;
+        }
     };
     let watch = agreed.contains(&"list_watch");
+    tracing::info!(protocol = 2, list_watch = watch, "ai.connected");
     write(
         &mut stream,
         &response(
@@ -204,9 +247,16 @@ async fn run(
     .await?;
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (out, mut outgoing) = mpsc::channel::<Value>(32);
+    let authorize = || -> Result<()> {
+        if !auth() {
+            tracing::warn!(error_code = "forbidden", "ai.access_revoked");
+            anyhow::bail!("access revoked")
+        }
+        Ok(())
+    };
     let send = async {
         while let Some(frame) = outgoing.recv().await {
-            ensure!(auth(), "access revoked");
+            authorize()?;
             write(&mut writer, &frame, ipc::LIMIT).await?;
         }
         Ok(())
@@ -216,7 +266,7 @@ async fn run(
         let mut subs = HashMap::<String, CancellationToken>::new();
         loop {
             let frame = timeout(Duration::from_secs(45), read(&mut reader, 65536)).await??;
-            ensure!(auth(), "access revoked");
+            authorize()?;
             while tasks.try_join_next().is_some() {}
             subs.retain(|_, token| !token.is_cancelled());
             if frame["type"] == "ping" {
@@ -246,6 +296,7 @@ async fn run(
                     .map(|k| {
                         let removed = subs.remove(k);
                         if let Some(t) = &removed {
+                            tracing::debug!(request_id=%crate::log_id(k),"ai.unsubscribed");
                             t.cancel()
                         }
                         json!({"unsubscribed":removed.is_some()})
@@ -255,6 +306,7 @@ async fn run(
                 continue;
             }
             if tasks.len() >= 64 {
+                tracing::warn!(error_code = "busy", "ai.request_limit");
                 push(&out, response(&id, Err(ai_service::error("busy")))).await?;
                 continue;
             }
@@ -274,21 +326,33 @@ async fn run(
             let remote = remote.clone();
             let method = method.to_owned();
             let p = params.clone();
-            tasks.spawn(async move {
-                let work = dispatch(api, remote, method, p, id, out, list);
-                tokio::select! {
-                    _=token.cancelled()=>{},
-                    _=work=>{},
+            let safe_method = crate::runtime::api::ai::METHODS
+                .iter()
+                .find(|&&m| m == method)
+                .copied()
+                .unwrap_or("unknown");
+            let span = tracing::info_span!("ai.request",request_id=%crate::log_id(&id),method=safe_method,
+                project_id=p["project_id"].as_str().map(crate::log_id),session_id=p["session_id"].as_str().map(crate::log_id));
+            tasks.spawn(
+                async move {
+                    let work = dispatch(api, remote, method, p, id, out, list);
+                    tokio::select! {
+                        _=token.cancelled()=>{},
+                        _=work=>{},
+                    }
+                    token.cancel();
                 }
-                token.cancel();
-            });
+                .instrument(span),
+            );
         }
     };
-    tokio::select! {
-        _=api.ai.stopped()=>Ok(()),
-        r=send=>r,
-        r=receive=>r,
-    }
+    let (direction, result) = tokio::select! {
+        _=api.ai.stopped()=>("shutdown",Ok(())),
+        r=send=>("send",r),
+        r=receive=>("receive",r),
+    };
+    tracing::info!(direction, success = result.is_ok(), "ai.stream_closed");
+    result
 }
 
 /// Resolve one request. Subscriptions keep their own cursor and cancellation
@@ -303,6 +367,7 @@ async fn dispatch(
     list: bool,
 ) {
     let follow = list || method == "ai.session.subscribe";
+    let started = std::time::Instant::now();
     let mut first = true;
     let mut cursor = None;
     let mut last = Value::Null;
@@ -313,6 +378,12 @@ async fn dispatch(
         {
             Ok(v) => v,
             Err(e) => {
+                tracing::warn!(
+                    error_code = e.code,
+                    initial = first,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "ai.request_failed"
+                );
                 if first {
                     let _ = out.send(response(&id, Err(e))).await;
                 } else {
@@ -324,6 +395,22 @@ async fn dispatch(
             }
         };
         let value_is_resume = value["mode"] == "resume";
+        if first {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            if follow {
+                tracing::info!(
+                    duration_ms,
+                    list,
+                    resumed = value_is_resume,
+                    reset = value["mode"] == "reset",
+                    "ai.subscribed"
+                );
+            } else {
+                tracing::info!(duration_ms, "ai.request_completed");
+            }
+        } else if value["kind"] == "reset" {
+            tracing::info!("ai.subscription_reset");
+        }
         if !value.is_null() && (!list || last != value) {
             if list {
                 last = value.clone()

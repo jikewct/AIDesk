@@ -147,6 +147,7 @@ pub fn resolve(kind: Provider, access: Access) -> Result<PathBuf> {
     Err(unavailable())
 }
 async fn probe(provider: Provider, access: Access) -> ProviderInfo {
+    let start = std::time::Instant::now();
     let path = resolve(provider, access).ok();
     let mut info = ProviderInfo {
         provider,
@@ -193,6 +194,13 @@ async fn probe(provider: Provider, access: Access) -> ProviderInfo {
             }
         }
     }
+    tracing::info!(
+        provider = provider.name(),
+        installed = info.installed,
+        version_detected = info.version.is_some(),
+        duration_ms = start.elapsed().as_millis() as u64,
+        "provider.probed"
+    );
     info
 }
 pub async fn providers(access: Access) -> Vec<ProviderInfo> {
@@ -347,6 +355,11 @@ pub async fn run(
     if input.cancel.is_cancelled() {
         return Ok(None);
     }
+    tracing::info!(
+        provider = input.kind.name(),
+        resume = input.ctx.resume.is_some(),
+        "provider.starting"
+    );
     let mut stream = Stream {
         keys: Default::default(),
         usage: None,

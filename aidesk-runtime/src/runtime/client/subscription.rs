@@ -84,15 +84,16 @@ impl Connection {
         if let Some(expected) = &target.1 {
             params["expected_endpoint_id"] = json!(expected)
         }
+        let connection_id = Uuid::new_v4().to_string();
         write(
             &mut tcp,
-            &json!({"version":1,"id":"open","method":"ai.connect","params":params}),
+            &json!({"version":1,"id":connection_id,"method":"ai.connect","params":params}),
             65536,
         )
         .await?;
         let hello = read(&mut tcp, ipc::LIMIT).await?;
         ensure!(
-            hello["id"] == "open" && decode(&hello)?["protocol"] == 2,
+            hello["id"] == connection_id && decode(&hello)?["protocol"] == 2,
             "unsupported AI transport"
         );
         let endpoint = hello["result"]["endpoint_id"].as_str().map(String::from);

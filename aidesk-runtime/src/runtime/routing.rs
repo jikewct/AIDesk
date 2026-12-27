@@ -55,6 +55,7 @@ impl RuntimeApi {
             return Err(invalid());
         }
         let node = self.node.upgrade().ok_or_else(network)?;
+        tracing::debug!(device_id=%crate::log_id(&target),"project.remote_request");
         let response = node
             .request_project(&target, &request)
             .await
@@ -94,6 +95,7 @@ pub(crate) async fn receive(
 ) -> Vec<u8> {
     let result = async {
         if !allowed {
+            tracing::warn!(error_code = "forbidden", "project.access_denied");
             return Err(ApiError::new("forbidden", "Project access denied"));
         }
         let service = service.ok_or_else(network)?;

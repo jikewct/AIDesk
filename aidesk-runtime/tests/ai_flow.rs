@@ -209,6 +209,14 @@ async fn stream_body(
 }
 async fn exercise() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    // Both isolated Hosts run in this process. Capture structured events from
+    // their independent tasks, including the forwarding and serving sides.
+    let log = tempfile::NamedTempFile::new()?;
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter("off,aidesk_runtime=info,aidesk_agent=info")
+        .with_writer(std::sync::Mutex::new(log.reopen()?))
+        .init();
     let target = dir.path().join("host");
     let root = dir.path().join("普通 目录");
     fs::create_dir(&root)?;
@@ -622,5 +630,37 @@ async fn exercise() -> Result<()> {
     host.stop().await;
     controller.stop().await;
     http.abort();
+    let text = fs::read_to_string(log.path())?;
+    for private in [
+        &identity.endpoint_id,
+        &cid.endpoint_id,
+        &p.id,
+        &sessions[0].0,
+    ] {
+        assert!(!text.contains(private.as_str()));
+    }
+    assert!(!text.contains("continued"));
+    let events = text
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let replies: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            e["fields"]["message"] == "turn.first_response"
+                && e["span"]["turn_id"] == json!(turn.turn_id)
+        })
+        .collect();
+    assert_eq!(replies.len(), 1);
+    let spans = &replies[0]["spans"];
+    assert_eq!(spans[0]["name"], "ai.peer");
+    assert!(spans[1]["request_id"].is_string());
+    let connection = spans[0]["connection_id"].as_str().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["fields"]["message"] == "ai.remote_connected"
+                && e["span"]["connection_id"] == connection)
+    );
     Ok(())
 }

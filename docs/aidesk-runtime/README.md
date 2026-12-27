@@ -3,6 +3,8 @@
 目前提供账号、设备管理、签名心跳 CLI，以及 `host`、`exec`、`shell`、`cp`、`desktop`、`view` 和 `lobby` 命令。
 以下命令从仓库根目录执行。
 
+后台 Host 日志目录、级别配置和跨端排查步骤见[结构化日志与调用追踪](logging.md)。
+
 供 AIDesk 使用的账号和设备本地接口见 [Runtime IPC 协议](../protocols/aidesk-runtime/ipc/README.md)。
 `host` 提供版本化 JSON API，兼容已有远控 IPC。
 

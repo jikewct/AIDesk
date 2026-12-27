@@ -104,6 +104,7 @@ impl DeviceService {
 
     /// Report presence independently of account credentials.
     pub async fn heartbeat(&mut self) -> Result<Device, Error> {
+        let start = std::time::Instant::now();
         let code = self.get_device_code().await?;
         let mut result = self.client.device_heartbeat(&code, &self.identity).await;
         match &mut result {
@@ -114,6 +115,11 @@ impl DeviceService {
             Err(Error::Api { status: 404, .. }) => self.local_device = None,
             _ => {}
         }
+        tracing::debug!(
+            success = result.is_ok(),
+            duration_ms = start.elapsed().as_millis() as u64,
+            "device.heartbeat_request"
+        );
         result
     }
 

@@ -89,6 +89,13 @@ impl Heartbeat {
                         }
                     }
                 };
+                if previous.state != status.state || previous.error != status.error {
+                    if let Some(code) = &status.error {
+                        tracing::warn!(state=%status.state, error_code=%code, retry_secs=delay.as_secs(), "device.heartbeat");
+                    } else {
+                        tracing::info!(state=%status.state, "device.heartbeat");
+                    }
+                }
                 devices.set_heartbeat_status(status);
                 if *stopped.borrow() {
                     break;

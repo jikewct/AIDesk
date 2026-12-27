@@ -161,9 +161,12 @@ impl RuntimeApi {
             return Ok((list, None));
         }
         let api = self.clone();
-        tokio::task::spawn_blocking(move || api.session_request(&m, &p, peer, previous))
-            .await
-            .map_err(|_| ai_service::error("provider_error"))?
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            span.in_scope(|| api.session_request(&m, &p, peer, previous))
+        })
+        .await
+        .map_err(|_| ai_service::error("provider_error"))?
     }
     fn summary(&self, s: &str, status: V) -> Result<V> {
         let (row, kind, created) = self.projects.lookup(s)?;
@@ -297,6 +300,7 @@ impl RuntimeApi {
                 kind.name(),
                 config,
             )?;
+            tracing::info!(session_id = %crate::log_id(&row.id), provider = kind.name(), "session.created");
             return Ok((
                 self.summary(&row.id, json!({"last_seq":0,"state":"idle"}))?,
                 None,

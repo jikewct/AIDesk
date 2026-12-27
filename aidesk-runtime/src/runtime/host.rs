@@ -98,13 +98,17 @@ impl Host {
                             node.upgrade()
                                 .is_some_and(|n| allowed || n.is_account_peer(&peer))
                         };
-                        let _ = crate::runtime::transport::ai_stream::serve(
+                        if crate::runtime::transport::ai_stream::serve(
                             stream,
                             api.clone(),
                             identity,
                             auth,
                         )
-                        .await;
+                        .await
+                        .is_err()
+                        {
+                            tracing::debug!("ai.peer_stream.closed");
+                        }
                     }
                 }
             },
@@ -120,6 +124,7 @@ impl Host {
         {
             Ok(ipc) => ipc,
             Err(error) => {
+                tracing::error!("ipc.start_failed");
                 rc.stop().await;
                 return Err(error.context("start AIDesk local IPC"));
             }
@@ -135,6 +140,7 @@ impl Host {
                 }
             }
         });
+        tracing::info!(device_id=%crate::log_id(&rc.endpoint_id()), "host.ready");
         Ok(Self {
             ai,
             stop_requested,
@@ -157,6 +163,7 @@ impl Host {
     }
 
     pub async fn stop(self) {
+        tracing::info!("host.stopping");
         self.ai.stop();
         self.peer_refresh.abort();
         // Let accepted remote writes finish before releasing the node identity lock.

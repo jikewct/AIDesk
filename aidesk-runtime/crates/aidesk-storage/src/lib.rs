@@ -127,11 +127,25 @@ impl ProjectStore {
         }
     }
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        let mut state = self.db.lock().map_err(|_| storage_error())?;
-        if state.is_none() {
-            *state = Some(storage::connect(&self.path)?);
+        let started = std::time::Instant::now();
+        let result = (|| {
+            let mut state = self.db.lock().map_err(|_| storage_error())?;
+            if state.is_none() {
+                *state = Some(storage::connect(&self.path)?);
+            }
+            f(state.as_mut().ok_or_else(storage_error)?)
+        })();
+        let duration_ms = started.elapsed().as_millis() as u64;
+        if let Err(error) = &result {
+            tracing::warn!(
+                error_code = error.code,
+                duration_ms,
+                "storage.operation_failed"
+            );
+        } else if duration_ms >= 250 {
+            tracing::warn!(duration_ms, "storage.slow_operation");
         }
-        f(state.as_mut().ok_or_else(storage_error)?)
+        result
     }
     pub fn open(&self, path: String) -> Result<Project> {
         let path = directory(&path)?;

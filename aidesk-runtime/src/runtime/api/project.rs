@@ -46,7 +46,8 @@ pub(crate) enum Operation {
 impl Operation {
     pub(crate) async fn execute(self, projects: &Arc<ProjectService>) -> Result<Value, ApiError> {
         let projects = projects.clone();
-        tokio::task::spawn_blocking(move || self.apply(&projects))
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || span.in_scope(|| self.apply(&projects)))
             .await
             .map_err(|_| {
                 ApiError::new(

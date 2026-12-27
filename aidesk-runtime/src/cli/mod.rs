@@ -217,23 +217,43 @@ async fn run_host(
     allow_ai: Vec<String>,
     session_store: SessionBackend,
 ) -> Result<()> {
-    let mut config = ClientConfig::new(server);
-    config.use_proxy_env = !no_proxy;
-    let client = AuthClient::new(config)?;
     let dir = aidesk_device::resolve_data_dir(data_dir.as_deref())?;
-    let store: Arc<dyn SessionStore> = match session_store {
-        SessionBackend::File => Arc::new(FileSessionStore::new(&dir)),
-        SessionBackend::Keyring => Arc::new(KeyringSessionStore),
-    };
-    let service = DeviceService::with_data_dir(client, store, dir).await?;
-    let shutdown = host_shutdown_signal()?;
-    let host = Host::start_with_ai(service, &allow, &allow_projects, &allow_ai).await?;
-    eprintln!("AIDesk host ready: {} (Ctrl-C to stop)", host.endpoint_id());
-    let result = tokio::select! {
-        result = shutdown => result,
-        _ = host.stop_requested() => Ok(()),
-    };
-    host.stop().await;
+    let _guard = crate::logging::init(&dir);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        ai_protocol = 2,
+        "host.starting"
+    );
+    let mut stage = "client";
+    let result = async {
+        let mut config = ClientConfig::new(server);
+        config.use_proxy_env = !no_proxy;
+        let client = AuthClient::new(config)?;
+        let store: Arc<dyn SessionStore> = match session_store {
+            SessionBackend::File => Arc::new(FileSessionStore::new(&dir)),
+            SessionBackend::Keyring => Arc::new(KeyringSessionStore),
+        };
+        stage = "identity";
+        let service = DeviceService::with_data_dir(client, store, dir).await?;
+        stage = "shutdown_signal";
+        let shutdown = host_shutdown_signal()?;
+        stage = "node";
+        let host = Host::start_with_ai(service, &allow, &allow_projects, &allow_ai).await?;
+        stage = "running";
+        eprintln!("AIDesk host ready: {} (Ctrl-C to stop)", host.endpoint_id());
+        let result = tokio::select! {
+            result = shutdown => result,
+            _ = host.stop_requested() => Ok(()),
+        };
+        host.stop().await;
+        result
+    }
+    .await;
+    if result.is_err() {
+        tracing::error!(stage, "host.failed");
+    } else {
+        tracing::info!("host.stopped");
+    }
     result
 }
 
