@@ -19,7 +19,8 @@ try {
 ```
 
 - 默认仅附着已有 Host。启用 autoStart 后，发现文件不存在或连接被拒绝时启动 Host。dataDir 默认依次读取 AIDESK_DATA_DIR 和 ~/.aidesk/aidesk。可指定 server、noProxy、endpointId、timeoutMs（默认 60000）和 startupTimeoutMs（默认 15000）。
-- runtime 提供 info、status、stop。disconnect 释放连接缓存，后续调用可重新连接。stop 明确请求关闭共享 Host，返回表示已受理。
+- `await client.runtime.config()` 通过本机 IPC 读取运行中的 Host 启动快照。即使启用 `autoStart` 也不会为查询启动 Host。返回值保留协议字段名，`host.data_dir.value` 是实际绝对目录，避免将完整结果写入日志。旧 Host 返回 `method_not_found`。
+- runtime 还提供 info、status、stop。disconnect 释放连接缓存，后续调用可重新连接。stop 明确请求关闭共享 Host，返回表示已受理。
 - auth 提供 register、login、restore、me、logout。注册和登录接收 { username, password }。登录结果中的 deviceBound 和 bindingError 表示本机绑定结果。
 - devices 提供 identity、code、bind、list、directory、get、rename、unbind、heartbeat、heartbeatStatus。get 和 unbind 接收十位字符串设备码，rename 另接收新名称。用 endpointId 关联本地项目。
 - RuntimeError 保留 code、message 和可选的 HTTP status。断线后只对只读查询重连重试一次。写操作超时或断线时先查询结果，避免重复提交。

@@ -70,3 +70,42 @@ async fn service_uses_supplied_identity_rejects_duplicates_and_restarts() -> Res
     ensure!(fs::read(&identity.key_path)? == key);
     Ok(())
 }
+
+#[tokio::test]
+async fn per_run_relay_survives_settings_edits_without_replacing_saved_group() -> Result<()> {
+    use aidesk_rc::embedded::RelayOptions;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("settings.txt");
+    fs::write(
+        &path,
+        "relay=https://127.0.0.1:8801/\nrelay_primary=1\npublic_relays=0\n",
+    )?;
+    let secret = rc_ident::SecretKey::generate();
+    let identity = NodeIdentity {
+        key_path: dir.path().join("device.key"),
+        endpoint_id: secret.public().to_string(),
+    };
+    fs::write(&identity.key_path, secret.to_bytes())?;
+    for override_saved in [true, false] {
+        let relay = RelayOptions::load(
+            &identity.key_path,
+            "https://127.0.0.1:8802/".parse()?,
+            override_saved,
+            |_| {},
+        )?;
+        assert_eq!(relay.saved(), !override_saved);
+        assert!(!relay.public() && relay.public_configured);
+        assert_eq!(
+            relay.groups()[0][0].port(),
+            Some(if override_saved { 8802 } else { 8801 })
+        );
+        let service = RcService::start_with_relay(&identity, &[], Some(relay)).await?;
+        let result = service.request_handler()("set-name\trelay-test")?;
+        service.stop().await;
+        ensure!(result.starts_with("ok"));
+        let settings = fs::read_to_string(&path)?;
+        ensure!(settings.contains("name=relay-test") && settings.contains("relay_primary=1"));
+        ensure!(settings.contains("127.0.0.1:8801") && !settings.contains("8802"));
+    }
+    Ok(())
+}

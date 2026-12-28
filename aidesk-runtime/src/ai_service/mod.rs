@@ -144,6 +144,7 @@ pub(crate) trait Sessions: Send + Sync {
     fn acquire_session(&self, p: &str, s: &str, provider: &str) -> Result<Arc<dyn SessionBinding>>;
 }
 pub(crate) struct AIService {
+    launchers: provider::Launchers,
     access_for: Box<dyn Fn(&Peer) -> provider::Access + Send + Sync>,
     index: aidesk_storage::history::Index,
     sessions: Arc<dyn Sessions>,
@@ -161,9 +162,11 @@ impl AIService {
     pub fn new(
         sessions: Arc<dyn Sessions>,
         index: aidesk_storage::history::Index,
+        launchers: provider::Launchers,
         access_for: impl Fn(&Peer) -> provider::Access + Send + Sync + 'static,
     ) -> Self {
         Self {
+            launchers,
             access_for: Box::new(access_for),
             sessions,
             index,
@@ -186,7 +189,7 @@ impl AIService {
         self.pool.drain().await;
     }
     pub(crate) async fn providers(&self, remote: &Peer) -> Vec<aidesk_types::ProviderInfo> {
-        provider::providers(self.access(remote)).await
+        self.launchers.providers(self.access(remote)).await
     }
     pub(crate) async fn models(
         &self,
@@ -365,7 +368,7 @@ impl AIService {
                     model.clone().map(Some),
                     reasoning_effort.clone().map(Some),
                 )?;
-                let executable = provider::resolve(kind, self.access(&remote))?;
+                let executable = self.launchers.resolve(kind, self.access(&remote))?;
                 let permit = self
                     .permits
                     .clone()

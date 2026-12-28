@@ -8,8 +8,7 @@ use time::{Date, OffsetDateTime};
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
-const SEGMENT: u64 = 25 * 1024 * 1024;
-const ARCHIVES: usize = 7;
+use crate::config::{ARCHIVES, RETENTION_DAYS, SEGMENT};
 
 fn local_time(utc: OffsetDateTime) -> OffsetDateTime {
     utc.to_offset(time::UtcOffset::local_offset_at(utc).unwrap_or(time::UtcOffset::UTC))
@@ -29,7 +28,47 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalClock {
     }
 }
 
-pub fn init(data: &Path) -> Option<WorkerGuard> {
+// tracing's primitive fields cannot represent nested objects. Use the same safe
+// log snapshot for this named event and delegate normal span formatting.
+struct HostJson {
+    config: serde_json::Value,
+    standard:
+        tracing_subscriber::fmt::format::Format<tracing_subscriber::fmt::format::Json, LocalClock>,
+}
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for HostJson
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let meta = event.metadata();
+        if meta.name() != "config.loaded" {
+            return self.standard.format_event(ctx, writer, event);
+        }
+        use tracing_subscriber::fmt::time::FormatTime;
+        let mut timestamp = String::new();
+        LocalClock.format_time(&mut tracing_subscriber::fmt::format::Writer::new(
+            &mut timestamp,
+        ))?;
+        let line = serde_json::json!({
+            "timestamp": timestamp, "level": meta.level().as_str(), "target": meta.target(), "fields": self.config,
+        });
+        writeln!(writer, "{line}")
+    }
+}
+
+pub fn init(
+    data: &Path,
+    stderr: bool,
+    filter: &str,
+    mut config: serde_json::Value,
+) -> Option<WorkerGuard> {
+    config["message"] = "config.loaded".into();
     let writer = match LogFiles::new(data.join("logs")) {
         Ok(writer) => Some(writer),
         Err(_) => {
@@ -37,7 +76,7 @@ pub fn init(data: &Path) -> Option<WorkerGuard> {
             None
         }
     };
-    let console = writer.is_none() || std::env::var("AIDESK_LOG_STDERR").as_deref() == Ok("1");
+    let console = writer.is_none() || stderr;
     let (file, guard) = writer
         .map(|w| {
             let (sink, guard) = NonBlockingBuilder::default()
@@ -47,7 +86,12 @@ pub fn init(data: &Path) -> Option<WorkerGuard> {
             (
                 tracing_subscriber::fmt::layer()
                     .json()
-                    .with_timer(LocalClock)
+                    .event_format(HostJson {
+                        config,
+                        standard: tracing_subscriber::fmt::format()
+                            .json()
+                            .with_timer(LocalClock),
+                    })
                     .with_writer(sink),
                 guard,
             )
@@ -66,7 +110,7 @@ pub fn init(data: &Path) -> Option<WorkerGuard> {
             Some("aidesk_runtime" | "aidesk_agent" | "aidesk_storage" | "aidesk_device")
         )
     });
-    let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let level = EnvFilter::new(filter);
     let subscriber = tracing_subscriber::registry()
         .with(allowed)
         .with(level)
@@ -116,7 +160,9 @@ impl LogFiles {
         for i in (1..=ARCHIVES).rev() {
             let archive = dir.join(format!("runtime.log.{i}"));
             if let Some(meta) = regular_file(&archive)? {
-                if (day - modified_day(&meta)?).whole_days() >= 7 || (rotate && i == ARCHIVES) {
+                if (day - modified_day(&meta)?).whole_days() >= RETENTION_DAYS
+                    || (rotate && i == ARCHIVES)
+                {
                     fs::remove_file(archive)?;
                 } else if rotate {
                     fs::rename(archive, dir.join(format!("runtime.log.{}", i + 1)))?;
@@ -124,7 +170,7 @@ impl LogFiles {
             }
         }
         if rotate {
-            if (day - previous_day).whole_days() >= 7 {
+            if (day - previous_day).whole_days() >= RETENTION_DAYS {
                 fs::remove_file(&path)?;
             } else {
                 fs::rename(&path, dir.join("runtime.log.1"))?;
@@ -201,7 +247,7 @@ fn prune_legacy(dir: &Path, today: Date) -> io::Result<()> {
         {
             continue;
         }
-        if (today - local.date()).whole_days() >= 7 {
+        if (today - local.date()).whole_days() >= RETENTION_DAYS {
             fs::remove_file(entry.path())?;
         }
     }

@@ -265,6 +265,13 @@ export class AIDeskClient {
   }
   readonly runtime = {
     info: () => this.#call('runtime.info', protocol.info, {}, true),
+    config: async () => {
+      // Diagnostics must not start a missing Host, even when autoStart is enabled.
+      const host = this.#host ?? await this.#attach(this.#timeout)
+      if (!host.methods.includes('runtime.config'))
+        throw new RuntimeError('method_not_found', 'Host does not support runtime.config')
+      return this.#call('runtime.config', protocol.config)
+    },
     status: () => this.#call('runtime.status', protocol.status, {}, true),
     stop: async () => {
       // Never launch a missing Host just to stop it.

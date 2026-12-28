@@ -30,6 +30,20 @@ function number(value: unknown) {
 function nullable<T>(value: unknown, decode: (v: unknown) => T) {
   return value === null ? null : decode(value)
 }
+type ConfigField = { value: string | number | boolean | string[]; from: 'cli' | 'env' | 'local' | 'builtin' }
+export function config(value: unknown) {
+  const groups = object(value)
+  check(typeof object(object(groups.host).data_dir).value === 'string')
+  for (const group of Object.values(groups)) {
+    for (const entry of Object.values(object(group))) {
+      const { value, from } = object(entry)
+      check(['cli', 'env', 'local', 'builtin'].includes(string(from)))
+      check(typeof value === 'boolean' || typeof value === 'string' || Number.isSafeInteger(value) ||
+        (Array.isArray(value) && value.every(item => typeof item === 'string')))
+    }
+  }
+  return groups as Record<string, Record<string, ConfigField>>
+}
 export function empty(value: unknown) {
   check(value === null)
 }

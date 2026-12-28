@@ -1,5 +1,8 @@
 //! Local Runtime host and clients. Starting a client never starts a node.
+#[path = "config/agent.rs"]
+mod agent_config;
 mod ai_service;
+pub use agent_config::AgentConfig;
 
 // Peer-supplied identifiers are opaque and may contain arbitrary text.
 pub(crate) fn log_id(value: &str) -> String {

@@ -32,6 +32,10 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
         case 'runtime.info':
           response.result = cases.info
           break
+        case 'runtime.config':
+          assert.deepEqual(params, cases.config.request.params)
+          response.result = cases.config.response.result
+          break
         case 'project.open':
         case 'project.get': {
           const sample = method === 'project.open' ? cases.open : cases.missing
@@ -89,6 +93,7 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
   })
   await Promise.all([client.connect(), client.connect()])
   assert.deepEqual(calls, ['runtime.info', 'device.identity'])
+  assert.deepEqual(await client.runtime.config(), cases.config.response.result)
   const projects = client.projects()
   const project = await projects.open(cases.open.request.params.path)
   assert.deepEqual(project, { id: 'p1', name: 'demo', path: '/example/demo', lastOpenedAt: 123 })

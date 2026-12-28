@@ -141,6 +141,11 @@ impl RuntimeClient {
         self.request("runtime.status", json!({})).await
     }
 
+    /// Read the authenticated local Host's immutable startup snapshot.
+    pub async fn config(&self) -> Result<Value> {
+        self.request("runtime.config", json!({})).await
+    }
+
     pub async fn info(&self) -> Result<RuntimeInfo> {
         self.request("runtime.info", json!({})).await
     }

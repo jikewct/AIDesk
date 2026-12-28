@@ -170,6 +170,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_config(None).await
+    }
+
+    async fn with_config(config_snapshot: Option<Value>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let store = Arc::new(MemorySessionStore::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -234,7 +238,12 @@ impl Fixture {
             Arc::new(|line| Ok(format!("ok\t{line}"))),
             &identity.key_path,
             identity.endpoint_id,
-            Arc::new(crate::runtime::api::RuntimeApi::new(api.clone())),
+            Arc::new(crate::runtime::api::RuntimeApi::with_node(
+                api.clone(),
+                Default::default(),
+                crate::AgentConfig::load()?,
+                config_snapshot,
+            )),
         )
         .await?;
         Ok(Self {
@@ -316,7 +325,21 @@ async fn typed_client_uses_host_account_and_configuration() -> Result<()> {
     let client = crate::RuntimeClient::connect(Some(f.dir.path())).await?;
     ensure!(client.server_origin() == f.api.origin);
     ensure!(client.identity() == f.api.identity());
-    ensure!(client.info().await?.methods.len() == METHODS.len());
+    let methods = client.info().await?.methods;
+    ensure!(
+        methods
+            == METHODS
+                .iter()
+                .copied()
+                .filter(|m| *m != "runtime.config")
+                .collect::<Vec<_>>()
+    );
+    ensure!(client.config().await.is_err());
+    ensure!(
+        f.call("runtime.config", json!({"device_code":CODE}))
+            .await?["error"]["code"]
+            == "invalid_params"
+    );
     ensure!(!client.restore().await?.authenticated);
     ensure!(client.register("alice", PASSWORD).await?.username == "alice");
     ensure!(client.get_device_code().await? == CODE);
@@ -740,7 +763,11 @@ async fn shared_sdk_contract() -> Result<()> {
     let cases: Value = serde_json::from_str(include_str!(
         "../../../docs/protocols/aidesk-runtime/ipc/v1.json"
     ))?;
-    let f = Fixture::new().await?;
+    let f = Fixture::with_config(Some(cases["config"]["response"]["result"].clone())).await?;
+    assert_eq!(
+        f.raw(cases["config"]["request"].to_string()).await?,
+        cases["config"]["response"]
+    );
     let info = f.call("runtime.info", json!({})).await?;
     let mut expected = cases["info"].clone();
     for method in expected["methods"].as_array().unwrap() {

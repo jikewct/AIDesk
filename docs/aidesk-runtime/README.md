@@ -74,6 +74,64 @@ adrt --data-dir /absolute/path/aidesk-data identity
 
 单独初始化身份不会访问服务器。启动 host 后，无需账号登录，宿主会凭本机密钥自动注册设备、获取稳定的 10 位设备码并发送设备心跳；主动登录时自动尝试绑定本机。
 
+## 启动配置与诊断
+
+| 命令 | 读取内容 | Host 未运行时 |
+| --- | --- | --- |
+| `config show` | 通过已认证的本机 IPC 查询当前 Host 在启动时保存的配置快照 | 报错并提示使用 `config preview`，不会自动启动 Host 或返回预览 |
+| `config preview` | 按当前终端的环境、参数和本地设置解析下一次启动配置 | 正常工作，不创建目录、身份或日志，不连接 Host、中继或账号服务 |
+
+```sh
+./target/debug/aidesk-runtime config show
+./target/debug/aidesk-runtime config show --data-dir ~/test-profile
+./target/debug/aidesk-runtime config preview
+./target/debug/aidesk-runtime config preview --server https://accounts.example.com --no-proxy
+./target/debug/aidesk-runtime config preview --relay "https://relay.example.com:7843/"
+```
+
+Windows PowerShell 示例
+
+```powershell
+.\target\debug\aidesk-runtime.exe config show
+.\target\debug\aidesk-runtime.exe config preview --session-store keyring
+```
+
+`show` 通过 `--data-dir`、`AIDESK_DATA_DIR` 或默认目录定位本机 Host，仅接受目录选择，不用查询进程的环境覆盖 Host。旧 Host 若不支持 `runtime.config`，请更新并重启。启动参数试算请用 `preview`。开发脚本和 SDK 可能把环境变量转为命令行参数，Host 会按收到的参数标记来源。
+
+两个命令都在 `host.data_dir.value` 显示真实绝对路径。分享诊断输出前请检查路径中是否包含用户名。持久化日志及启动终端摘要使用 `host.data_dir_id`。设备授权、账号状态和实际中继连接仍会动态变化，`show` 保留启动时的值，当前网络路径请查 `relay.home_changed`。
+
+每个字段分别按 `cli`（命令行）、`env`（环境变量）、`local`（已有本地偏好）、`builtin`（内置默认）依次取值。每项通过 `value` 表示生效值，通过 `from` 标记来源。未提供某种来源的配置项直接跳过该层。
+
+配置分为 `host`、`server`、`network`、`logging`、`agent` 和 `security` 六组。除数据目录外，`config show` 与同一进程的 `config.loaded` 使用相同字段。以下为新设备的部分预览。
+
+```json
+{
+  "network": {
+    "relay_urls": {
+      "value": ["https://47.122.109.66:7843/?rc-cert=438cuf4ppB1EkzSvQ2S6NgL4ietKacHa1o8LWMRqzAdW"],
+      "from": "builtin"
+    },
+    "public_fallback": { "value": true, "from": "builtin" }
+  }
+}
+```
+
+`network.relay_urls.value` 始终为数组，按配置顺序列出各组中的地址。即使只有一个中继也无需拆分字符串。若本机已保存相同地址，来源为 `local`。启动终端按组逐行显示，方括号标记来源。配置预览、结构化日志和终端摘要保留完整、格式有效的公开证书指纹 `rc-cert`，省略账号密码、路径、片段和其他查询参数。该指纹只用于证书校验。
+
+| 配置 | 输入和默认行为 |
+| --- | --- |
+| 数据目录 | `--data-dir`、`AIDESK_DATA_DIR`、`~/.aidesk/aidesk`。命令显示 `host.data_dir.value`，日志通过 `host.data_dir_id.value` 对照 Desktop |
+| 账号服务 | `--server`、`AIDESK_SERVER_URL`、`http://127.0.0.1:8080`。HTTP 超时 15 秒，`--no-proxy` 禁用环境代理 |
+| 网络 | `--relay`、`AIDESK_RELAY_URL`、已有中继、内置中继。公共回退及首选策略见下文。Host 关闭局域网发现 |
+| 日志 | `RUST_LOG` 默认 `info`。出口由 `AIDESK_LOG_STDERR` 控制，默认 `0`，开发脚本设为 `1`。轮转上限 25 MiB，保留 7 天、最多 7 个归档 |
+| 会话存储和授权 | `--session-store` 默认 `file`，可选 `keyring`。显式授权 `--allow`、`--allow-projects`、`--allow-ai` 仅显示数量。AI 授权还需对应项目授权 |
+| Agent | 启动时记录 `AIDESK_CODEX_BIN`、`AIDESK_CLAUDE_BIN`、`AIDESK_REMOTE_CODEX_BIN`、`AIDESK_REMOTE_CLAUDE_BIN` 及 PATH 搜索目录。未指定本地程序时显示 `auto`，远程启动器未配置时显示 `unset` |
+| 账号访问 | `AIDESK_ALLOW_ACCOUNT_CODEX` 默认 `0`。开启后仍需实时校验同账号身份，已指定的远程启动器优先，启动器不可用时不会绕过它 |
+
+[配置加载模块](../../aidesk-runtime/src/config/mod.rs) 在启动时解析并校验输入，将配置按职责交给各服务。布尔环境开关使用 `0` 或 `1`。启动参数、环境变量和已读取的文件内容不会在业务请求中重新加载。输入无效时，先检查启动终端的错误输出。配置解析失败时还没有初始化文件日志。
+
+修改启动配置需重启对应进程。实际网络路径、设备授权、登录状态和可执行文件是否可用仍会变化。通过原生大厅主动修改的中继及其他偏好保留原有动态更新行为。排查中继切换时以 `relay.home_changed` 和 `relay.guest_sync` 为准。
+
 ## 前台通信节点
 
 ```bash
@@ -91,6 +149,34 @@ adrt --data-dir /absolute/path/aidesk-data host
 已有 rc 设备和 relay 配置仍按 rc 原有逻辑读取。Runtime 无需登录即自动注册本机身份并发送设备心跳，
 尚未接入操作系统后台服务。默认构建的 host 为 headless；
 被控端需要执行桌面操作时，使用下面的 `desktop` 构建。
+
+### Host 中继配置
+
+`aidesk-runtime host` 按以下顺序选择自建中继，启动后改变环境变量需要重启 Host。
+
+1. `host --relay "<HTTPS URL>"` 指定本次启动的中继。
+2. 环境变量 `AIDESK_RELAY_URL`，适用于 CLI、Desktop 和 SDK 拉起的新 Host。
+3. 当前数据目录 `settings.txt` 中已有的自建中继组及首选策略。
+4. 内置地址 `https://47.122.109.66:7843/?rc-cert=438cuf4ppB1EkzSvQ2S6NgL4ietKacHa1o8LWMRqzAdW`。
+
+```powershell
+# Windows，在仓库根目录使用桌面版 Runtime
+.\target\debug\aidesk-runtime.exe host
+# 或仅为这次启动指定另一个有受信任证书的 HTTPS 中继
+.\target\debug\aidesk-runtime.exe host --relay "https://relay.example.com:7843/"
+```
+
+```bash
+AIDESK_RELAY_URL="https://relay.example.com:7843/" npm run dev
+```
+
+地址允许携带一个 `rc-cert` 证书指纹。显式地址无效时 Host 报错退出。命令行、环境变量和内置地址均只在本次启动生效。账号服务地址仍由 `--server` 或 `AIDESK_SERVER_URL` 设置。
+
+`settings.txt` 由底层 remote-control 保存，包含设备名称、中继组（`relay=`）、首选策略、公共中继回退、局域网可见性及界面偏好。`relay_primary=1` 优先选择第一组，`0` 允许动态选择。`public_relays=0` 禁止公共回退。设备身份单独保存在 `device.key`，不要跨机器复制。
+
+**首次接入自建中继**　地址和指纹用于定位服务并验证证书。成员权限需要单独取得。启动 Host 后，用相同数据目录运行桌面版 `adrt lobby`，在「设置 → 自建中转」粘贴管理员提供的中转码。显式加入后会持久化中继配置。没有成员权限的设备只能按中继的访客规则与授权成员通信。两台新设备仅配置相同地址，无法保证互相转发。
+
+查看 `logs/runtime.log` 中的 `relay.configured`、`relay.home_changed` 和 `relay.guest_sync`。即使已选中目标 Home Relay，`reason=not_owner` 仍表示本机没有成员权限。临时指定或内置的中继同步失败且允许公共回退时，节点会加入公共候选以帮助发现和直连。公共中继不承载远程桌面视频。详见[日志说明](logging.md)。
 
 ## 按数据目录启动和停止 Host 与大厅
 

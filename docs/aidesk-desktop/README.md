@@ -4,7 +4,7 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 
 ## 启动
 
-以下启动命令在仓库根目录执行。使用 Node 22.12+（推荐 Node 22 LTS）和 npm。确保目标机器已配对并允许终端访问。可通过 `AIDESK_DATA_DIR` 和 `AIDESK_SERVER_URL` 配置数据目录及账号服务。常规开发沿用已有的设备身份、项目和登录状态。
+以下启动命令在仓库根目录执行。使用 Node 22.12+（推荐 Node 22 LTS）和 npm。确保目标机器已配对并允许终端访问。可通过 `AIDESK_DATA_DIR` 和 `AIDESK_SERVER_URL` 配置数据目录及账号服务。新启动的 Host 继承 `AIDESK_RELAY_URL`，未设置时优先使用已保存的自建中继，再使用[内置中继](../aidesk-runtime/README.md#host-中继配置)。常规开发沿用已有的设备身份、项目和登录状态。
 
 | 根目录命令 | Host 生命周期 |
 | --- | --- |
@@ -34,6 +34,16 @@ AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev
 ```
 
 若 Electron 下载超时，可在安装时使用 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm ci`。
+
+## 启动配置
+
+[Desktop 配置模块](../../aidesk-desktop/src/main/config.ts) 在 Electron 主进程启动时读取一次环境，生成只读配置。开发版依次查找 `AIDESK_RUNTIME_BIN`、工作区 debug 和 release 产物、PATH。正式版只用随应用分发的 Runtime。开发版支持 `AIDESK_ELECTRON_PROFILE`，托管开发模式使用 `AIDESK_MANAGED_HOST=1` 禁止 SDK 再次拉起 Host。
+
+检查 `logs/desktop.log` 的 `desktop.config_loaded` 和 `logs/runtime.log` 的 `config.loaded`。两端的 `fields.host.data_dir_id.value` 应一致。每个配置项都含 `value` 和 `from`。未指定账号服务时，Desktop 的 `fields.server.url` 为 `{"value":null,"from":"host"}`，实际地址见 Runtime 的 `fields.server.url.value`。SDK 连接前检查显式指定的账号服务、数据目录与设备身份。已有 Host 的网络、Agent 和日志配置保持到 Host 重启。
+
+Desktop 将配置按 `host`、`server`、`desktop`、`logging` 分组，启动终端按行显示生效值和来源。查看 `host.runtime_bin_id.from` 可区分环境变量、打包程序、工作区构建或 PATH。应用配置目录和程序路径仅展示摘要，渲染入口仅展示 `dev` 或 `file`。Relay 由 Host 解析。
+
+用 `aidesk-runtime config show` 查看已连接 Host 的启动配置，`config preview` 预览下一次启动。两个命令都显示真实数据目录，日志仅显示摘要。配置优先级见 [Runtime 启动配置与诊断](../aidesk-runtime/README.md#启动配置与诊断)。日志按级别过滤，默认 INFO 可见配置事件。
 
 ## 使用
 

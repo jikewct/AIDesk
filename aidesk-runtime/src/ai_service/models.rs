@@ -22,7 +22,7 @@ impl Cache {
         remote: Peer,
         refresh: bool,
     ) -> Result<ModelList> {
-        let path = provider::resolve(kind, service.access(&remote))?;
+        let path = service.launchers.resolve(kind, service.access(&remote))?;
         if !refresh && let Some(mut list) = self.get(kind, &remote, path.clone())? {
             list.cached = true;
             return Ok(list);
@@ -65,7 +65,8 @@ impl AIService {
         if let Some(e) = &reasoning_effort {
             let list = kind
                 .and_then(|k| {
-                    provider::resolve(k, self.access(remote))
+                    self.launchers
+                        .resolve(k, self.access(remote))
                         .ok()
                         .map(|path| (k, path))
                 })

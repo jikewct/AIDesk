@@ -1,12 +1,13 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { AIDeskClient } from '@aidesk/runtime-sdk'
 
 const executable = process.env.AIDESK_RUNTIME_BIN
@@ -299,3 +300,86 @@ async function verifyAI(client, project, root) {
   await chat.remove()
   await assert.rejects(chat.history(), { code: 'not_found' })
 }
+
+test('config show reads a live snapshot, preview is offline and logs redact the data directory', { timeout: 45000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'aidesk-config-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = {
+    ...process.env,
+    AIDESK_DATA_DIR: dir,
+    AIDESK_SERVER_URL: 'http://127.0.0.1:1',
+    AIDESK_CODEX_BIN: join(dir, 'hidden-launcher'),
+    AIDESK_LOG_STDERR: '0',
+    RUST_LOG: 'info'
+  }
+  delete env.AIDESK_RELAY_URL
+  const run = (...args) => execFileSync(executable, args, {
+    env, encoding: 'utf8', timeout: 20000, input: '', stdio: 'pipe'
+  })
+  const preview = (...args) => JSON.parse(run('config', 'preview', ...args))
+  const show = () => JSON.parse(run('config', 'show'))
+  assert.throws(show, /config preview/)
+  const client = new AIDeskClient({ executable, dataDir: dir, autoStart: true })
+  await assert.rejects(client.runtime.config(), { code: 'host_unavailable' })
+  const initial = preview()
+  const pin = '438cuf4ppB1EkzSvQ2S6NgL4ietKacHa1o8LWMRqzAdW'
+  assert.deepEqual(initial.network.relay_urls, {value: ['https://47.122.109.66:7843/?rc-cert=' + pin], from: 'builtin'})
+  for (const group of Object.values(initial))
+    for (const field of Object.values(group)) assert.deepEqual(Object.keys(field).sort(), ['from','value'])
+  assert.equal(initial.server.url.from, 'env')
+  assert.deepEqual(initial.host.data_dir, {value: dir, from: 'env'})
+  assert.equal(initial.agent.codex_bin.from, 'env')
+  assert.deepEqual(await readdir(dir), [])
+  const file = join(dir, 'settings.txt')
+  const saved = 'relay=https://127.0.0.1:8801/\nrelay_primary=1\npublic_relays=0\n'
+  await writeFile(file, saved)
+  assert.equal(preview().network.relay_urls.from, 'local')
+  assert.equal(preview().network.relay_primary.value, true)
+  env.AIDESK_RELAY_URL = 'https://127.0.0.1:8802/'
+  assert.equal(preview().network.relay_urls.from, 'env')
+  const args = ['--managed', '--relay', 'https://127.0.0.1:8803/?rc-cert=' + pin, '--no-proxy', '--server', 'http://127.0.0.1:2']
+  const expected = preview(...args)
+  assert.equal(expected.network.relay_urls.from, 'cli')
+  assert.deepEqual(expected.network.relay_urls.value, ['https://127.0.0.1:8803/?rc-cert=' + pin])
+  assert.equal(expected.network.public_fallback.from, 'local')
+  assert.equal(expected.network.public_fallback.value, false)
+  assert.equal(expected.server.url.from, 'cli')
+  assert.equal(expected.server.proxy_env.value, false)
+  assert.throws(() => preview('--relay', 'https://example.org/?rc-cert=invalid'))
+  assert.throws(() => preview('--server', 'https://user:secret@host/'))
+  assert.deepEqual(await readdir(dir), ['settings.txt'])
+  const child = spawn(executable, ['host', ...args], {env, stdio: ['pipe', 'pipe', 'ignore']})
+  const stopped = once(child, 'exit')
+  try {
+    const lines = createInterface({input: child.stdout})
+    let ready = false
+    for await (const line of lines) {
+      if (line === '@host-ready') {
+        ready = true
+        break
+      }
+    }
+    assert.ok(ready, 'Host exited before readiness')
+    env.AIDESK_RELAY_URL = 'invalid-in-client-environment'
+    env.AIDESK_SERVER_URL = 'http://127.0.0.1:9'
+    assert.throws(() => preview(), /invalid relay URL/)
+    assert.deepEqual(show(), expected)
+    assert.deepEqual(await client.runtime.config(), expected)
+    assert.throws(() => run('config', 'show', '--server', env.AIDESK_SERVER_URL), /config preview/)
+  } finally {
+    client.disconnect()
+    child.stdin.end()
+    assert.equal((await stopped)[0], 0)
+  }
+  assert.throws(show, /config preview/)
+  const raw = await readFile(join(dir, 'logs', 'runtime.log'), 'utf8')
+  const events = raw.trim().split('\n').map(line => JSON.parse(line).fields)
+  const configs = events.filter(e => e.message === 'config.loaded')
+  const dataDirId = createHash('sha256').update(dir).digest('hex').slice(0, 16)
+  const {data_dir, ...host} = expected.host
+  assert.deepEqual(configs, [{message: 'config.loaded', ...expected,
+    host: {...host, data_dir_id: {value: dataDirId, from: data_dir.from}}}])
+  assert.equal(events.find(e => e.message === 'relay.configured').relay, expected.network.relay_urls.value[0])
+  assert.ok(!raw.includes(dir) && !raw.includes('hidden-launcher'))
+  assert.equal(await readFile(file, 'utf8'), saved)
+})

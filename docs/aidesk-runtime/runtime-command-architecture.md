@@ -134,6 +134,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 | 方法 | params | 用途 |
 | --- | --- | --- |
+| `runtime.config` | `{}` | 本机 Host 启动配置快照，供 `config show` 查询。离线 `config preview` 不调用 IPC |
 | `runtime.info` | `{}` | 本地版本、配置 origin、方法表、自动心跳状态 |
 | `device.identity` | `{}` | Host 本地身份，不返回私钥 |
 | `auth.register` | `{username,password}` | 注册账号 |

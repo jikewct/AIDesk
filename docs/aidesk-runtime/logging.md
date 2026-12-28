@@ -30,6 +30,12 @@ RUST_LOG=info,aidesk_runtime=debug,aidesk_agent=debug npm run dev:isolated
 
 Electron 主进程写 `desktop.log`，Host 写 `runtime.log`。两个来源独立轮转，不依赖软链接或 stderr。当前文件归档为 `.log.1`，原来的 `.log.1` 顺延为 `.log.2`，依次类推。数字越大，归档越旧。轮转时淘汰原来的 `.log.7`。正常退出会排空写入队列，异常退出、队列满或磁盘故障可能丢失事件。
 
+启动配置以嵌套对象存入 `fields`。例如 `fields.network.relay_urls.value` 是数组，`fields.network.relay_urls.from` 给出来源。普通业务事件保持原有字段结构。旧日志保留原格式，查最新一次启动的 Relay 可运行以下命令。
+
+```sh
+jq -c 'select(.fields.message == "config.loaded") | .fields.network.relay_urls' ~/.aidesk/aidesk/logs/runtime.log | tail -1
+```
+
 按 `desktop.started` 或 `host.starting` 的时间和 `fields.pid` 区分同一文件中的多次启动。旧版带日期和时间戳的 `.jsonl` 文件不重命名、不合并，按原创建日期保留 7 天，过渡期间单独计算。历史日志不会因升级而改写。
 
 实时跟踪当前文件可用 `tail -F`，轮转后会自动跟随同名新文件。
@@ -43,6 +49,12 @@ tail -F "$logs/desktop.log" "$logs/runtime.log"
 
 | 来源 | 事件 | 含义 |
 | --- | --- | --- |
+| Host | `config.loaded` | 启动时记录一次[生效配置和来源](README.md#启动配置与诊断)。通过 `config show` 查询运行中的 Host，通过 `config preview` 预览下次启动。两个命令返回真实的 `host.data_dir.value`，日志使用 `host.data_dir_id.value` 摘要，授权列表只保留数量，复杂过滤器以 `custom` 表示 |
+| Desktop | `desktop.config_loaded` | Electron 主进程启动时记录一次。检查 `host.managed.value`、`host.auto_start.value`、程序来源和数据目录摘要。主进程热重载会再次记录 |
+| Host | `relay.configured` | 每个候选地址一条。`source` 为 `cli`、`env`、`local` 或 `builtin`，`public_fallback` 表示是否允许公共回退。记录协议、主机、端口和格式有效的完整公开证书指纹 `rc-cert`。其余查询参数省略 |
+| Host | `relay.home_changed` | `relays` 为节点实际公布的 Home Relay，空值表示当前没有。选中地址不保证转发授权 |
+| Host | `relay.guest_sync` | 首次同步访客列表及成功状态变化。`success=false` 时检查 `reason`，包括 `not_owner`（需中转码加入）、`clock`（校时）、`refused`、`request_failed` |
+| Host | `relay.public_fallback` | `enabled` 表示是否启用公共候选，实际路径以连接日志为准 |
 | Desktop | `desktop.started`、`desktop.stopped` | 主进程启动、正常退出 |
 | Desktop | `runtime.starting`、`runtime.attached`、`runtime.start_failed`、`runtime.disconnected` | 开发脚本或 SDK 尝试启动、SDK 连接成功、连接或启动失败、失去连接 |
 | 开发脚本 | `runtime.stopping`、`runtime.stopped`、`runtime.crashed` | 写入 `desktop.log` 并输出到终端。分别表示请求停止、正常退出、异常退出。用 `host_pid` 匹配 `host.starting` 的 `pid`，终态含退出码或信号。热重载只更新 Electron 的 PID |
@@ -76,7 +88,7 @@ JSON 顶层的 `level`、`timestamp` 和 `target` 表示级别、时间和模块
 
 | 现象 | 先查哪些事件 | 如何判断 |
 | --- | --- | --- |
-| Host 无法启动 | `host.starting`、`host.ready`、`host.failed`、`ipc.start_failed` | 检查版本、AI 协议和失败时的 `stage`。完全没有日志时先看启动终端和数据目录写权限 |
+| Host 无法启动 | `host.starting`、`host.ready`、`host.failed`、`ipc.start_failed` | 检查版本、AI 协议和失败时的 `stage`。配置校验早于文件日志初始化。完全没有日志时先看启动终端、日志过滤级别和数据目录写权限 |
 | 设备离线或设备列表失败 | `device.heartbeat`、`device.presence`、`ipc.failed` | 心跳状态变化记录错误码和重试间隔。目录中各设备的在线快照需开 debug，心跳成功不代表远端已授权 |
 | AI 握手失败 | `ai.connect_failed`、`ai.handshake_failed`、`ai.remote_rejected`、`ai.invalid_handshake` | 只有明确的协议拒绝或版本字段能证实不兼容。断流、超时、授权失败分开判断 |
 | 远端 AI 不可用 | `ai.remote_connected`、`ai.access_denied`、`ai.access_revoked`、`provider.probed` | 先核对握手和访问权限，再核对目标设备是否检测到提供方和版本 |

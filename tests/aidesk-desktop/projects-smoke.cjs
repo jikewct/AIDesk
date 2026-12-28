@@ -153,7 +153,8 @@ async function main() {
     await page.evaluate(() => localStorage.removeItem('aidesk-workspace-v1'))
     await page.reload()
     await row('外部重命名').waitFor()
-    await row('外部重命名').hover()
+    // Keep the row actions visible if another window takes the pointer.
+    await row('外部重命名').focus()
     await click('删除 外部重命名')
     await button('移除项目')
     await row('外部重命名').waitFor({ state: 'hidden' })
@@ -170,6 +171,14 @@ async function main() {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line).fields)
+    const config = events.find((e) => e.message === 'desktop.config_loaded')
+    assert.ok(config?.host.data_dir_id.value && config.host.auto_start.value && !config.host.managed.value)
+    const hostConfig = fs.readFileSync(path.join(logs, 'runtime.log'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line).fields)
+      .find((e) => e.message === 'config.loaded')
+    assert.equal(config.host.data_dir_id.value, hostConfig.host.data_dir_id.value)
+    assert.equal(config.server.url.value, new URL(hostConfig.server.url.value).origin)
+    assert.ok(!text.includes(dataDir) && !text.includes(executable))
     for (const name of [
       'desktop.started',
       'desktop.stopped',

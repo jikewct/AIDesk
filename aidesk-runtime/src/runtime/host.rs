@@ -35,6 +35,27 @@ impl Host {
         project_peers: &[String],
         ai_peers: &[String],
     ) -> Result<Self> {
+        Self::start_configured(
+            service,
+            allowed,
+            project_peers,
+            ai_peers,
+            None,
+            crate::AgentConfig::load()?,
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_configured(
+        service: aidesk_device::DeviceService,
+        allowed: &[String],
+        project_peers: &[String],
+        ai_peers: &[String],
+        relay: Option<aidesk_rc::embedded::RelayOptions>,
+        agent: crate::AgentConfig,
+        startup_config: Option<serde_json::Value>,
+    ) -> Result<Self> {
         let ai_peers = ai_peers
             .iter()
             .map(|p| {
@@ -61,12 +82,14 @@ impl Host {
             key_path: identity.key_path.clone(),
             endpoint_id: identity.endpoint_id.clone(),
         };
-        let rc = Arc::new(RcService::start_with_allowed(&node_identity, allowed).await?);
+        let rc = Arc::new(RcService::start_with_relay(&node_identity, allowed, relay).await?);
 
         let devices = Arc::new(devices);
         let api = Arc::new(crate::runtime::api::RuntimeApi::with_node(
             devices.clone(),
             Arc::downgrade(&rc),
+            agent,
+            startup_config,
         ));
         let ai = api.ai.clone();
         let stop_requested = api.stop_requested.clone();

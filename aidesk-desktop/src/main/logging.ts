@@ -2,11 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, rename, unlink, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const archives = 7
-const segment = 25 * 1024 * 1024
-const levels = ['off', 'error', 'warn', 'info', 'debug', 'trace']
+import { levels, rotation, type ConfigGroup, type LogLevel } from './config'
+const { archives, segment } = rotation
 type Level = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'TRACE'
-type Fields = Record<string, string | boolean | number | undefined>
+type Fields = Record<string, string | boolean | number | ConfigGroup | undefined>
 
 export function timestamp(date: Date) {
   const offset = -date.getTimezoneOffset()
@@ -48,7 +47,7 @@ export function errorCode(error: unknown) {
 }
 
 function expired(day: string, today: string) {
-  return Date.parse(today) - Date.parse(day) >= 7 * 86400000
+  return Date.parse(today) - Date.parse(day) >= rotation.days * 86400000
 }
 
 async function regularFile(path: string) {
@@ -101,18 +100,15 @@ export class DesktopLog {
   private readonly level: number
   constructor(
     dataDir: string,
-    private limit = segment
+    private limit: number = segment,
+    level: LogLevel = 'info'
   ) {
     this.dir = join(dataDir, 'logs')
-    const filters = process.env.RUST_LOG?.toLowerCase().split(',') ?? []
-    const level =
-      filters.find((f) => f.startsWith('aidesk_desktop='))?.split('=')[1] ??
-      filters.find((f) => levels.includes(f))
-    this.level = level && levels.includes(level) ? levels.indexOf(level) : 3
+    this.level = levels.indexOf(level)
   }
 
   write(message: string, fields: Fields = {}, level: Level = 'INFO') {
-    if (this.pending >= 4096 || levels.indexOf(level.toLowerCase()) > this.level) return
+    if (this.pending >= 4096 || levels.indexOf(level.toLowerCase() as LogLevel) > this.level) return
     const now = new Date()
     const time = timestamp(now)
     const line =
@@ -157,8 +153,8 @@ export class DesktopLog {
 }
 
 let logger: DesktopLog | undefined
-export function startLogging(dataDir: string) {
-  logger = new DesktopLog(dataDir)
+export function startLogging(dataDir: string, level: LogLevel) {
+  logger = new DesktopLog(dataDir, segment, level)
   log('desktop.started')
 }
 export function log(message: string, fields?: Fields, level?: Level) {

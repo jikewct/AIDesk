@@ -1,4 +1,5 @@
-import { startLogging, stopLogging } from './logging'
+import { startLogging, stopLogging, log, logId } from './logging'
+import { loadDesktopConfig, diagnostics, compact } from './config'
 import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu } from 'electron'
@@ -10,10 +11,22 @@ import { bindProjects } from './ipc/projects'
 import { bindAi } from './ipc/ai'
 import { windowHandlers } from './ipc/handlers'
 
-if (!app.isPackaged && process.env.AIDESK_ELECTRON_PROFILE)
-  app.setPath('userData', process.env.AIDESK_ELECTRON_PROFILE)
-const { client, runtimeBin } = createRuntime()
-startLogging(client.dataDir)
+const config = loadDesktopConfig(
+  {
+    packaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath
+  },
+  process.env
+)
+const { profile, renderer } = config.desktop
+if (profile.value) app.setPath('userData', profile.value)
+const runtimeBin = config.host.runtimeBin.value
+const client = createRuntime(config)
+startLogging(client.dataDir, config.logging.level.value)
+const summary = diagnostics(config, app.getPath('userData'), logId)
+log('desktop.config_loaded', summary)
+if (['info', 'debug', 'trace'].includes(config.logging.level.value)) console.info(compact(summary))
 let draining = false
 app.on('will-quit', (event) => {
   if (draining) return
@@ -51,8 +64,7 @@ function createWindow() {
   const restrict = bindTerminal(win, account.remoteFor)
   bindProjects(register, client, account.projectRoute)
   bindAi(register, client, account.projectRoute, win)
-  const url = process.env.ELECTRON_RENDERER_URL
-  if (!app.isPackaged && url) void win.loadURL(url)
+  if (renderer.value) void win.loadURL(renderer.value)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 

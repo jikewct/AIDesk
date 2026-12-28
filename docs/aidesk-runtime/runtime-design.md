@@ -108,6 +108,7 @@ flowchart LR
 
 | 入口 | 输入 | 输出 |
 | --- | --- | --- |
+| `config()` → `runtime.config` | 无 | 本机 Host 启动配置快照，含绝对数据目录，仅供本地查询 |
 | `info()` → `runtime.info` | 无 | `{ api_version, runtime_version, server_origin, endpoint_id, methods, heartbeat }` |
 | `status()` → `runtime.status` | 无 | [RuntimeStatus](#events)，只读内存 |
 | `identity()` → `device.identity` | 无 | `LocalDeviceInfo`，只含路径和公钥标识 |

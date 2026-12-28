@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { tsImport } from 'tsx/esm/api'
 import { AIDeskClient } from '@aidesk/runtime-sdk'
 
+const { logLevel } = await tsImport('../src/main/config.ts', import.meta.url)
 const { DesktopLog } = await tsImport('../src/main/logging.ts', import.meta.url)
 const desktop = fileURLToPath(new URL('../', import.meta.url))
 const vite = join(
@@ -39,6 +40,7 @@ function stopUI(ui) {
 }
 
 export async function runDev(env, restart, uiArgs = [vite, 'dev', '--watch']) {
+  const level = logLevel(env.RUST_LOG)
   const executable = env.AIDESK_RUNTIME_BIN
   const client = new AIDeskClient({
     dataDir: env.AIDESK_DATA_DIR,
@@ -93,7 +95,7 @@ export async function runDev(env, restart, uiArgs = [vite, 'dev', '--watch']) {
     }
     console.log(event, fields)
     // Log only before UI startup and after UI exit, never hold its file across rotation.
-    const log = new DesktopLog(dataDir)
+    const log = new DesktopLog(dataDir, undefined, level)
     log.write(event, fields, event === 'runtime.crashed' ? 'ERROR' : 'INFO')
     await log.close()
   }

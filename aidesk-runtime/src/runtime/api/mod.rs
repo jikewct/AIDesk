@@ -10,6 +10,7 @@ mod history;
 pub(super) mod project;
 pub(crate) use super::ApiError;
 pub(crate) struct RuntimeApi {
+    startup_config: Option<Value>,
     pub(crate) cursors: history::Cursors,
     pub node: std::sync::Weak<aidesk_rc::RcService>,
     pub stop_requested: Arc<tokio::sync::Notify>,
@@ -20,20 +21,29 @@ pub(crate) struct RuntimeApi {
 impl RuntimeApi {
     #[cfg(test)]
     pub(crate) fn new(devices: Arc<Devices>) -> Self {
-        Self::with_node(devices, Default::default())
+        Self::with_node(
+            devices,
+            Default::default(),
+            crate::AgentConfig::load().unwrap(),
+            None,
+        )
     }
     pub(crate) fn with_node(
         devices: Arc<Devices>,
         node: std::sync::Weak<aidesk_rc::RcService>,
+        agent: crate::AgentConfig,
+        startup_config: Option<Value>,
     ) -> Self {
         let path = devices.identity().key_path.with_file_name("projects.db");
         let projects = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(path)));
-        let account_codex = std::env::var("AIDESK_ALLOW_ACCOUNT_CODEX").as_deref() == Ok("1");
+        let account_codex = agent.account_codex.unwrap_or(false);
         let access_node = node.clone();
         Self {
+            startup_config,
             ai: Arc::new(crate::ai_service::AIService::new(
                 Arc::new(super::sessions::ProjectSessions(projects.clone())),
                 projects.history(),
+                agent.launchers,
                 move |remote| {
                     use aidesk_agent::provider::Access;
                     // Recheck live membership even on an already authorized stream.
@@ -74,6 +84,7 @@ pub(crate) const METHODS: &[&str] = &[
     "project.session.rename",
     "project.session.remove",
     "runtime.info",
+    "runtime.config",
     "runtime.status",
     "runtime.stop",
     "device.identity",
@@ -218,12 +229,22 @@ impl RuntimeApi {
                     node_running: self.node.upgrade().is_some_and(|rc| !rc.is_closed()),
                 }))
             }
+            "runtime.config" => {
+                device::validate_empty(value)?;
+                self.startup_config.clone().ok_or_else(|| {
+                    ApiError::new(
+                        "method_not_found",
+                        "This Host has no startup configuration snapshot",
+                    )
+                })
+            }
             "runtime.info" => {
                 device::validate_empty(value)?;
                 Ok(json!({
                     "api_version": VERSION, "runtime_version": env!("CARGO_PKG_VERSION"),
                     "server_origin": self.devices.origin, "endpoint_id": self.devices.identity().endpoint_id,
-                    "methods": METHODS, "heartbeat": self.devices.heartbeat_status(),
+                    "methods": METHODS.iter().copied().filter(|m| *m != "runtime.config" || self.startup_config.is_some()).collect::<Vec<_>>(),
+                    "heartbeat": self.devices.heartbeat_status(),
                 }))
             }
             "runtime.stop" => {

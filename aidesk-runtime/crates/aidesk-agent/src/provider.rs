@@ -80,135 +80,146 @@ fn account_access_only_relaxes_codex() {
     }
 }
 
-pub fn resolve(kind: Provider, access: Access) -> Result<PathBuf> {
-    let name = match kind {
-        Provider::Codex => "codex",
-        Provider::ClaudeCode => "claude",
-    };
-    let unavailable = || error("provider_unavailable");
-    let configured = |raw: std::ffi::OsString| {
-        let path = PathBuf::from(raw);
-        executable(&path).then_some(path).ok_or_else(unavailable)
-    };
-    let name_upper = name.to_uppercase();
-    if access != Access::Local {
-        // Never silently bypass a configured launcher, even if its path is invalid.
-        if let Some(raw) = env::var_os(format!("AIDESK_REMOTE_{name_upper}_BIN")) {
-            return configured(raw);
-        }
-    }
-    if !access.permits_local(kind) {
-        return Err(error("forbidden"));
-    }
-    if let Some(raw) = env::var_os(format!("AIDESK_{name_upper}_BIN")) {
-        return configured(raw);
-    }
-    for dir in
-        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute())
-    {
-        let path = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
-        if executable(&path) {
-            return Ok(path);
-        }
-        #[cfg(windows)]
-        if kind == Provider::ClaudeCode {
-            let arch = if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "x64"
-            };
-            for base in [
-                "node_modules/@anthropic-ai/claude-code/node_modules",
-                "node_modules",
-            ] {
-                let native = dir
-                    .join(base)
-                    .join(format!("@anthropic-ai/claude-code-win32-{arch}/claude.exe"));
-                if executable(&native) {
-                    return Ok(native);
-                }
-            }
-        }
-        #[cfg(windows)]
-        if kind == Provider::Codex {
-            let (arch, package) = if cfg!(target_arch = "aarch64") {
-                ("aarch64", "arm64")
-            } else {
-                ("x86_64", "x64")
-            };
-            for base in ["node_modules/@openai/codex/node_modules", "node_modules"] {
-                let native=dir.join(format!("{base}/@openai/codex-win32-{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe"));
-                if executable(&native) {
-                    return Ok(native);
-                }
-            }
-        }
-    }
-    Err(unavailable())
+/// Capture paths once. Executability and live peer permissions are checked on every use.
+pub struct Launchers {
+    pub codex: Option<PathBuf>,
+    pub claude: Option<PathBuf>,
+    pub remote_codex: Option<PathBuf>,
+    pub remote_claude: Option<PathBuf>,
+    pub search: Vec<PathBuf>,
 }
-async fn probe(provider: Provider, access: Access) -> ProviderInfo {
-    let start = std::time::Instant::now();
-    let path = resolve(provider, access).ok();
-    let mut info = ProviderInfo {
-        provider,
-        installed: path.is_some(),
-        version: None,
-        auth_state: "unknown".into(),
-        capabilities: vec![],
-    };
-    if let Some(path) = path {
-        let mut cmd = process::command(&path);
-        cmd.arg("--version").stdin(Stdio::null());
-        if let Ok(mut child) = cmd.spawn()
-            && let Ok(_group) = process::Group::attach(&child)
+impl Launchers {
+    pub fn resolve(&self, kind: Provider, access: Access) -> Result<PathBuf> {
+        let name = match kind {
+            Provider::Codex => "codex",
+            Provider::ClaudeCode => "claude",
+        };
+        let unavailable = || error("provider_unavailable");
+        let configured = |path: &PathBuf| {
+            executable(path)
+                .then(|| path.clone())
+                .ok_or_else(unavailable)
+        };
+        let (local, remote) = match kind {
+            Provider::Codex => (&self.codex, &self.remote_codex),
+            Provider::ClaudeCode => (&self.claude, &self.remote_claude),
+        };
+        if access != Access::Local
+            && let Some(path) = remote
         {
-            let probe = async {
-                use tokio::io::AsyncReadExt;
-                let mut out = String::new();
-                child
-                    .stdout
-                    .take()?
-                    .take(1024)
-                    .read_to_string(&mut out)
-                    .await
-                    .ok()?;
-                if !child.wait().await.ok()?.success() {
-                    return None;
+            return configured(path);
+        }
+        if !access.permits_local(kind) {
+            return Err(error("forbidden"));
+        }
+        if let Some(path) = local {
+            return configured(path);
+        }
+        for dir in &self.search {
+            let path = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            if executable(&path) {
+                return Ok(path);
+            }
+            #[cfg(windows)]
+            if kind == Provider::ClaudeCode {
+                let arch = if cfg!(target_arch = "aarch64") {
+                    "arm64"
+                } else {
+                    "x64"
+                };
+                for base in [
+                    "node_modules/@anthropic-ai/claude-code/node_modules",
+                    "node_modules",
+                ] {
+                    let native = dir
+                        .join(base)
+                        .join(format!("@anthropic-ai/claude-code-win32-{arch}/claude.exe"));
+                    if executable(&native) {
+                        return Ok(native);
+                    }
                 }
-                let line = out.lines().next()?;
-                line.split_whitespace()
-                    .find(|s| s.starts_with(|c: char| c.is_ascii_digit()) && s.len() < 64)
-                    .map(str::to_owned)
-            };
-            info.version = timeout(Duration::from_secs(5), probe).await.ok().flatten();
-            if info.version.is_some() {
-                info.capabilities = vec![
-                    "stream".into(),
-                    "resume".into(),
-                    "cancel".into(),
-                    "models".into(),
-                ];
-                if provider == Provider::Codex || claude_code::efforts(&path).await.is_some() {
-                    info.capabilities.push("reasoning_effort".into());
+            }
+            #[cfg(windows)]
+            if kind == Provider::Codex {
+                let (arch, package) = if cfg!(target_arch = "aarch64") {
+                    ("aarch64", "arm64")
+                } else {
+                    ("x86_64", "x64")
+                };
+                for base in ["node_modules/@openai/codex/node_modules", "node_modules"] {
+                    let native=dir.join(format!("{base}/@openai/codex-win32-{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe"));
+                    if executable(&native) {
+                        return Ok(native);
+                    }
                 }
             }
         }
+        Err(unavailable())
     }
-    tracing::info!(
-        provider = provider.name(),
-        installed = info.installed,
-        version_detected = info.version.is_some(),
-        duration_ms = start.elapsed().as_millis() as u64,
-        "provider.probed"
-    );
-    info
-}
-pub async fn providers(access: Access) -> Vec<ProviderInfo> {
-    let (a, b) = tokio::join!(
-        probe(Provider::Codex, access),
-        probe(Provider::ClaudeCode, access)
-    );
-    vec![a, b]
+    async fn probe(&self, provider: Provider, access: Access) -> ProviderInfo {
+        let start = std::time::Instant::now();
+        let path = self.resolve(provider, access).ok();
+        let mut info = ProviderInfo {
+            provider,
+            installed: path.is_some(),
+            version: None,
+            auth_state: "unknown".into(),
+            capabilities: vec![],
+        };
+        if let Some(path) = path {
+            let mut cmd = process::command(&path);
+            cmd.arg("--version").stdin(Stdio::null());
+            if let Ok(mut child) = cmd.spawn()
+                && let Ok(_group) = process::Group::attach(&child)
+            {
+                let probe = async {
+                    use tokio::io::AsyncReadExt;
+                    let mut out = String::new();
+                    child
+                        .stdout
+                        .take()?
+                        .take(1024)
+                        .read_to_string(&mut out)
+                        .await
+                        .ok()?;
+                    if !child.wait().await.ok()?.success() {
+                        return None;
+                    }
+                    let line = out.lines().next()?;
+                    line.split_whitespace()
+                        .find(|s| s.starts_with(|c: char| c.is_ascii_digit()) && s.len() < 64)
+                        .map(str::to_owned)
+                };
+                info.version = timeout(Duration::from_secs(5), probe).await.ok().flatten();
+                if info.version.is_some() {
+                    info.capabilities = vec![
+                        "stream".into(),
+                        "resume".into(),
+                        "cancel".into(),
+                        "models".into(),
+                    ];
+                    if provider == Provider::Codex || claude_code::efforts(&path).await.is_some() {
+                        info.capabilities.push("reasoning_effort".into());
+                    }
+                }
+            }
+        }
+        tracing::info!(
+            provider = provider.name(),
+            installed = info.installed,
+            version_detected = info.version.is_some(),
+            duration_ms = start.elapsed().as_millis() as u64,
+            "provider.probed"
+        );
+        info
+    }
+    pub async fn providers(&self, access: Access) -> Vec<ProviderInfo> {
+        let (a, b) = tokio::join!(
+            self.probe(Provider::Codex, access),
+            self.probe(Provider::ClaudeCode, access)
+        );
+        vec![a, b]
+    }
 }
 
 pub(super) struct Stream {

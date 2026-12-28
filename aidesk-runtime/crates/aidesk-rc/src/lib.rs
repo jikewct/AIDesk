@@ -43,6 +43,14 @@ impl RcService {
 
     /// Explicitly trusted endpoint IDs are persisted by rc as auto-accept devices.
     pub async fn start_with_allowed(identity: &NodeIdentity, allowed: &[String]) -> Result<Self> {
+        Self::start_with_relay(identity, allowed, None).await
+    }
+
+    pub async fn start_with_relay(
+        identity: &NodeIdentity,
+        allowed: &[String],
+        relay: Option<embedded::RelayOptions>,
+    ) -> Result<Self> {
         let key_path = identity.key_path.clone();
         // Node can create missing keys; AIDesk must only use the prepared identity.
         let endpoint_id = tokio::task::spawn_blocking(move || {
@@ -72,7 +80,9 @@ impl RcService {
             .iter()
             .map(|id| id.parse())
             .collect::<Result<_, _>>()?;
-        let node = Node::start(options).await.context("start AIDesk node")?;
+        let node = Node::start_with_relay(options, relay)
+            .await
+            .context("start AIDesk node")?;
         if node.id().to_string() != identity.endpoint_id {
             node.stop().await;
             anyhow::bail!("node identity does not match the local device identity");

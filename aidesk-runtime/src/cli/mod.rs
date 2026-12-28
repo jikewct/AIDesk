@@ -1,9 +1,8 @@
-use aidesk_device::{
-    AuthClient, ClientConfig, DeviceService, FileSessionStore, KeyringSessionStore, SessionStore,
-};
+use crate::config::{HostArgs, RuntimeConfig, SessionBackend};
+use aidesk_device::{DeviceService, FileSessionStore, KeyringSessionStore, SessionStore};
 use aidesk_runtime::{Host, RuntimeClient};
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use remote::Remote;
 use std::{path::PathBuf, sync::Arc};
 
@@ -24,7 +23,7 @@ struct Cli {
     #[arg(
         long,
         env = "AIDESK_SERVER_URL",
-        default_value = "http://127.0.0.1:8080"
+        default_value = crate::config::DEFAULT_SERVER, global = true
     )]
     server: String,
     /// Disable proxy environment variables when starting a host.
@@ -37,10 +36,12 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum SessionBackend {
-    File,
-    Keyring,
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Query the running local Host's startup snapshot without launching it.
+    Show,
+    /// Preview the next Host startup without creating files or contacting a server.
+    Preview(HostArgs),
 }
 
 #[derive(Subcommand)]
@@ -64,23 +65,10 @@ enum Command {
     /// Initialize or show this Runtime's persistent device identity (no login required).
     Identity,
     /// Run the node. Verified same-account devices automatically receive full access.
-    Host {
-        /// Reserve stdin for the development supervisor and report readiness on stdout.
-        #[arg(long, hide = true)]
-        managed: bool,
-        /// Store sessions as plaintext under data-dir or use the OS keyring.
-        #[arg(long, value_enum, default_value = "file")]
-        session_store: SessionBackend,
-        /// Persistently authorize this controller endpoint ID (repeatable).
-        #[arg(long)]
-        allow: Vec<String>,
-        /// Grant this endpoint access to all projects and AI session summaries for this run (repeatable).
-        #[arg(long)]
-        allow_projects: Vec<String>,
-        /// Grant this endpoint AI transcript and turn access (also requires --allow-projects).
-        #[arg(long)]
-        allow_ai: Vec<String>,
-    },
+    Host(HostArgs),
+    /// Inspect resolved startup settings.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Check the local Host over IPC without contacting the account server.
     HostStatus,
     /// Read the last known node, account and heartbeat state.
@@ -133,7 +121,20 @@ enum Command {
 }
 
 pub(crate) fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let load = |args: &HostArgs| {
+        RuntimeConfig::load(
+            &matches,
+            &cli.server,
+            cli.data_dir.as_deref(),
+            cli.no_proxy,
+            args,
+        )
+    };
+    if let Command::Config(ConfigCommand::Preview(args)) = &cli.command {
+        return print_json(load(args)?.local_snapshot());
+    }
     #[cfg(feature = "desktop")]
     if matches!(
         &cli.command,
@@ -168,26 +169,29 @@ pub(crate) fn run() -> Result<()> {
             }
         }
         Command::Remote(command) => exit_command(command.run(cli.data_dir.as_deref(), runtime)),
+        Command::Config(ConfigCommand::Show) => {
+            anyhow::ensure!(
+                !cli.no_proxy
+                    && matches.value_source("server")
+                        != Some(clap::parser::ValueSource::CommandLine),
+                "Use 'config preview' to inspect startup overrides"
+            );
+            runtime.block_on(async {
+                use anyhow::Context;
+                let client = RuntimeClient::connect(cli.data_dir.as_deref()).await
+                    .context("Cannot attach to the running Host. Use 'config preview' to inspect startup settings")?;
+                let snapshot = client.config().await.map_err(|error| {
+                    if error.downcast_ref::<aidesk_runtime::RemoteError>().is_some_and(|e| e.code == "method_not_found") {
+                        error.context("Host does not expose runtime.config. Restart with an updated Runtime Host")
+                    } else { error }
+                })?;
+                print_json(snapshot)
+            })
+        }
         Command::HostStop => runtime.block_on(stop_host(cli.data_dir)),
-        Command::Host {
-            managed,
-            allow,
-            allow_projects,
-            allow_ai,
-            session_store,
-        } => {
-            let run = move || {
-                runtime.block_on(run_host(
-                    cli.server,
-                    cli.no_proxy,
-                    cli.data_dir,
-                    allow,
-                    allow_projects,
-                    allow_ai,
-                    session_store,
-                    managed,
-                ))
-            };
+        Command::Host(ref args) => {
+            let config = load(args)?;
+            let run = move || runtime.block_on(run_host(config));
             #[cfg(feature = "desktop")]
             return aidesk_rc::host_process(run);
             #[cfg(not(feature = "desktop"))]
@@ -213,39 +217,48 @@ fn exit_command(result: Result<i32>) -> ! {
     }))
 }
 
-async fn run_host(
-    server: String,
-    no_proxy: bool,
-    data_dir: Option<PathBuf>,
-    allow: Vec<String>,
-    allow_projects: Vec<String>,
-    allow_ai: Vec<String>,
-    session_store: SessionBackend,
-    managed: bool,
-) -> Result<()> {
-    let dir = aidesk_device::resolve_data_dir(data_dir.as_deref())?;
-    let _guard = crate::logging::init(&dir);
+async fn run_host(config: RuntimeConfig) -> Result<()> {
+    let snapshot = config.local_snapshot();
+    let summary = config.log_snapshot(&snapshot);
+    let console = crate::config::compact(&summary);
+    let _guard = crate::logging::init(
+        &config.dir.value,
+        config.stderr.value,
+        &config.filter.value,
+        summary,
+    );
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         ai_protocol = 2,
         pid = std::process::id(),
         "host.starting"
     );
-    let mut stage = "client";
+    tracing::info!(name: "config.loaded", "{console}");
+    if !config.stderr.value && _guard.is_some() {
+        eprintln!("{console}");
+    }
+    let mut stage = "identity";
     let result = async {
-        let mut config = ClientConfig::new(server);
-        config.use_proxy_env = !no_proxy;
-        let client = AuthClient::new(config)?;
-        let store: Arc<dyn SessionStore> = match session_store {
-            SessionBackend::File => Arc::new(FileSessionStore::new(&dir)),
+        let store: Arc<dyn SessionStore> = match config.session_store.value {
+            SessionBackend::File => Arc::new(FileSessionStore::new(&config.dir.value)),
             SessionBackend::Keyring => Arc::new(KeyringSessionStore),
         };
-        stage = "identity";
-        let service = DeviceService::with_data_dir(client, store, dir).await?;
+        let service =
+            DeviceService::with_data_dir(config.client.value, store, config.dir.value).await?;
         stage = "shutdown_signal";
         let shutdown = host_shutdown_signal()?;
         stage = "node";
-        let host = Host::start_with_ai(service, &allow, &allow_projects, &allow_ai).await?;
+        let host = Host::start_configured(
+            service,
+            &config.allow,
+            &config.allow_projects,
+            &config.allow_ai,
+            Some(config.relay.value),
+            config.agent,
+            Some(snapshot),
+        )
+        .await?;
+        let managed = config.managed.value;
         stage = "running";
         let (parent, closed) = tokio::sync::oneshot::channel();
         if managed {

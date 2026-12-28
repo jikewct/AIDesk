@@ -6,6 +6,7 @@
     "server_origin": "http://localhost",
     "methods": [
       "runtime.info",
+      "runtime.config",
       "device.identity",
       "project.open",
       "project.get",
@@ -16,6 +17,20 @@
       "device_code": null,
       "last_success_at": null,
       "error": null
+    }
+  },
+  "config": {
+    "request": { "version": 1, "id": "cfg", "method": "runtime.config", "params": {} },
+    "response": {
+      "version": 1,
+      "id": "cfg",
+      "result": {
+        "host": {
+          "data_dir": { "value": "/example/aidesk", "from": "cli" },
+          "managed": { "value": true, "from": "cli" }
+        },
+        "network": { "relay_urls": { "value": ["https://relay.example.com:7843"], "from": "local" } }
+      }
     }
   },
   "open": {
