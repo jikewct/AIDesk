@@ -27,6 +27,7 @@ function watch<T>(
   }
 }
 const desktop: Desktop = {
+  openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
     open: (owner) => ipcRenderer.invoke('viewer:open', owner),
     subscribe(callback) {

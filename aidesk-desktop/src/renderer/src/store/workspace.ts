@@ -1,3 +1,4 @@
+import type { AIProvider } from '@aidesk/runtime-sdk'
 import { ordered, asTask, loadProjects, projectError } from './projects'
 import type { ProjectOwner } from '../../../shared/api'
 import { create } from 'zustand'
@@ -25,6 +26,8 @@ export type Tab = {
   kind: 'terminal' | 'ai' | 'file'
   filePath?: string
   sessionId?: string
+  provider?: AIProvider
+  initialModel?: string
   cwd?: string
   title: string
   ended?: boolean
@@ -88,7 +91,7 @@ interface State extends AccountSnapshot {
   refresh: (restore?: boolean, background?: boolean) => Promise<void>
   create: (taskId: string) => void
   openFile: (taskId: string, relativePath: string, title: string) => void
-  createChat: (taskId: string, sessionId?: string, title?: string) => void
+  createChat: (taskId: string, sessionId?: string, title?: string, preset?: { provider: AIProvider; model?: string }) => void
   renameTab: (id: string, title: string) => void
   close: (id: string) => void
   ended: (id: string) => void
@@ -372,7 +375,7 @@ export const useDesk = create<State>((set, get) => ({
     }
     set({ tabs: [...tabs, tab], activeByTask: { ...activeByTask, [taskId]: tab.id } })
   },
-  createChat(taskId, sessionId, title) {
+  createChat(taskId, sessionId, title, preset) {
     const { tasks, tabs, activeByTask } = get()
     const task = tasks.find((t) => t.id === taskId)
     if (!task?.cwd) return
@@ -392,6 +395,8 @@ export const useDesk = create<State>((set, get) => ({
       taskId,
       cwd: task.cwd,
       kind: 'ai',
+      provider: preset?.provider,
+      initialModel: preset?.model,
       sessionId,
       title: title || 'AI 对话'
     }

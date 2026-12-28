@@ -132,7 +132,7 @@ JSONL 事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会
 | `turn.started` | 实际模型和推理强度（若可取得） |
 | `assistant.delta` | 合并后的短文本片段，最多等待 24 毫秒合并同一条消息的相邻片段 |
 | `assistant.replace` | 用提供方最终文本校正同一条消息。日志中的 `item_key` 只在本轮生效，对外使用稳定的 `item_id` |
-| `tool.started` / `tool.finished` | 工具名称和开始或结束标记，避免记录原始参数和敏感输出 |
+| `tool.started` / `tool.finished` | 工具名称和开始或结束标记。Codex 的 webSearch 额外保存最多 8 条搜索词（每条最多 512 个字符，跳过含 URL 协议分隔符的词）或网页操作类型，按会话详情权限读取。不会保存完整工具参数或网页正文 |
 | `turn.completed` | 可用时记录用量。`usage.scope` 为 `thread` 时表示 Codex 线程累计，为 `turn` 时表示 Claude Code 本轮，正文不重复写入 |
 | `turn.failed` / `turn.cancelled` / `turn.interrupted` | 稳定错误码或结束原因，保留已生成内容 |
 

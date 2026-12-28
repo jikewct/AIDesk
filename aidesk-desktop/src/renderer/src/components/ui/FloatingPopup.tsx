@@ -15,7 +15,7 @@ export function FloatingPopup({
 }: {
   anchor: HTMLElement | null
   point?: { x: number; y: number }
-  placement?: 'bottom-end' | 'top-start'
+  placement?: 'bottom-end' | 'top-start' | 'bottom-start'
   width?: number
   label: string
   role?: 'menu' | 'dialog'
@@ -33,14 +33,14 @@ export function FloatingPopup({
     const rect = anchor?.getBoundingClientRect(),
       box = popup.getBoundingClientRect()
     let left =
-      point?.x ?? (placement === 'top-start' ? (rect?.left ?? 8) : (rect?.right ?? 8) - box.width)
+      point?.x ?? (placement !== 'bottom-end' ? (rect?.left ?? 8) : (rect?.right ?? 8) - box.width)
     let top =
       point?.y ??
       (placement === 'top-start' ? (rect?.top ?? 8) - box.height - 6 : (rect?.bottom ?? 8) + 6)
     if (!point && rect) {
       if (placement === 'top-start' && top < 8) top = rect.bottom + 6
       if (
-        placement === 'bottom-end' &&
+        placement !== 'top-start' &&
         top + box.height > window.innerHeight - 8 &&
         rect.top >= box.height + 8
       )
@@ -95,7 +95,8 @@ export function FloatingPopup({
           close.current()
           anchor?.focus({ preventScroll: true })
         }
-        if (role !== 'menu') return
+        if (role !== 'menu' || event.nativeEvent.isComposing) return
+        if (event.target instanceof HTMLInputElement && ['Home', 'End'].includes(event.key)) return
         const items = [
           ...(ref.current?.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not(:disabled)') ??
             [])

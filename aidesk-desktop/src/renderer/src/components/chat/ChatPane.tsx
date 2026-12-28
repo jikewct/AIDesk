@@ -1,13 +1,15 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { IDockviewPanelProps } from 'dockview-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { MarkdownMessage } from './MarkdownMessage'
 import {
   ArrowUp,
   Check,
   ChevronDown,
   Copy,
   MessageSquare,
+  Monitor,
+  Folder,
+  Globe,
   RefreshCw,
   Square,
   Terminal
@@ -60,6 +62,17 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
       anchor.current = undefined
     }
   }, [runtime.paging])
+  // 图片和高亮异步加载会改变消息高度，仅在用户仍跟随末尾时补齐滚动。
+  useEffect(() => {
+    const node = scroll.current
+    const messages = node?.querySelector('.chat-messages')
+    if (!visible || !node || !messages) return
+    const observer = new ResizeObserver(() => {
+      if (follow.current) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(messages)
+    return () => observer.disconnect()
+  }, [visible])
   useEffect(() => {
     if (follow.current && visible) scroll.current?.scrollTo({ top: scroll.current.scrollHeight })
   }, [session, visible])
@@ -134,46 +147,17 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
                 </button>
               )}
               {item.kind === 'tool' ? (
-                <details className={'chat-tool ' + item.state} key={item.id}>
-                  <summary>
-                    <Terminal />
-                    <span>{item.title}</span>
-                    <small>
-                      {item.state === 'running'
-                        ? '执行中'
-                        : item.state === 'failed'
-                          ? '失败'
-                          : item.state === 'interrupted'
-                            ? '已停止'
-                            : '完成'}
-                    </small>
-                    <ChevronDown />
-                  </summary>
-                  {item.text && <pre>{item.text}</pre>}
-                </details>
+                <ToolActivity item={item} expand={runtime.expand} />
               ) : (
                 <article className={'chat-message chat-' + item.kind} key={item.id}>
                   {item.kind === 'assistant' ? (
-                    <div className="chat-markdown">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          a: ({ children, href }) => (
-                            <span className="chat-link" title={href}>
-                              {children}
-                            </span>
-                          )
-                        }}
-                      >
-                        {item.text || (working ? '…' : '')}
-                      </ReactMarkdown>
-                    </div>
+                    <MarkdownMessage text={item.text || (working ? '…' : '')} />
                   ) : (
                     <div className="user-message-text">{item.text}</div>
                   )}
                 </article>
               )}
-              {item.detail && (
+              {item.kind !== 'tool' && item.detail && (
                 <button
                   className="chat-more"
                   onClick={() => void runtime.expand(item.id, item.revision)}
@@ -276,11 +260,91 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
           </div>
         </div>
         <div className="chat-project" title={tab.cwd}>
-          <span>{runtime.device?.name}</span>
-          <span>{tab.cwd}</span>
+          <button
+            title="查看设备项目"
+            onClick={() => useDesk.getState().select({ machineId: tab.machineId })}
+          >
+            <Monitor />
+            {runtime.device?.name}
+          </button>
+          <span>
+            <Folder />
+            {tab.cwd}
+          </span>
           <small>Enter 发送 · Shift+Enter 换行</small>
         </div>
       </div>
     </div>
+  )
+}
+
+type Chat = ReturnType<typeof useRuntimeChat>
+
+function ToolActivity({
+  item,
+  expand
+}: {
+  item: Chat['view']['items'][number]
+  expand: Chat['expand']
+}) {
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+  // 工具从执行中转为完成时修订号可能改变，展开状态下读取最新详情。
+  const read = useRef(expand)
+  read.current = expand
+  useEffect(() => {
+    if (!open || !item.detail) return
+    let live = true
+    setLoading(true)
+    void read.current(item.id, item.revision).finally(() => {
+      if (live) setLoading(false)
+    })
+    return () => {
+      live = false
+    }
+  }, [open, item.id, item.revision, item.detail])
+  const running = item.state === 'running'
+  return (
+    <details
+      className={'chat-tool ' + item.state}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        {item.webSearch ? <Globe /> : <Terminal />}
+        <span>{item.title}</span>
+        <small>
+          {running
+            ? '执行中'
+            : item.state === 'failed'
+              ? '失败'
+              : item.state === 'interrupted'
+                ? '已停止'
+                : '完成'}
+        </small>
+        <ChevronDown />
+      </summary>
+      {open && (
+        <div className="tool-body">
+          <small>
+            {item.webSearch ? '网页搜索' : '工具调用'} · {new Date(item.createdAt).toLocaleString()}
+          </small>
+          {item.text ? (
+            <pre>{item.text}</pre>
+          ) : (
+            <p>
+              {item.detail
+                ? loading
+                  ? '正在读取详情…'
+                  : '未能读取详情，请收起后重试。'
+                : running
+                  ? '正在执行，等待详情…'
+                  : item.webSearch
+                    ? '本次搜索未记录搜索词。'
+                    : '本次调用未记录详情。'}
+            </p>
+          )}
+        </div>
+      )}
+    </details>
   )
 }

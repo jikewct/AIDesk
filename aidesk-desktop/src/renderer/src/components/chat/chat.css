@@ -197,10 +197,20 @@
 .chat-tool.failed small {
   color: #b65c5c;
 }
-.chat-tool pre {
+.chat-tool[open] summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.chat-tool .tool-body {
   border-top: 1px solid #eee;
-  padding: 11px;
-  margin: 0;
+  padding: 10px 12px;
+  background: #fafafa;
+}
+.tool-body p, .chat-tool pre {
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
+}
+.chat-tool pre {
+  color: #414141;
   max-height: 320px;
   overflow: auto;
   white-space: pre-wrap;

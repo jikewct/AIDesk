@@ -2,7 +2,7 @@ import { startLogging, stopLogging, log, logId } from './logging'
 import { loadDesktopConfig, diagnostics, compact } from './config'
 import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
-import { app, BrowserWindow, Menu } from 'electron'
+import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
 import { createRuntime } from './runtime/client'
@@ -58,6 +58,13 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
+  // 只允许会话链接交给系统浏览器，窗口内仍禁止导航和弹窗。
+  register('window:open-web-link', async (href: string) => {
+    if (typeof href !== 'string' || !/^https?:\/\//i.test(href)) throw Error('不支持的链接')
+    const url = new URL(href)
+    if (url.username || url.password) throw Error('不支持带凭据的链接')
+    await shell.openExternal(url.href)
+  })
   const account = bindAccount(win, register, client, runtimeBin, (ids, changed) =>
     restrict(ids, changed)
   )

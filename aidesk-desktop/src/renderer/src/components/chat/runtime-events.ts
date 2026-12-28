@@ -89,6 +89,8 @@ export function render(view: View) {
         text: item.content.text ?? '',
         title: item.content.summary ?? item.content.name ?? item.type,
         state: item.state,
+        webSearch: item.type === 'web_search',
+        createdAt: item.created_at,
         earlier,
         detail: item.has_detail,
         revision: item.revision

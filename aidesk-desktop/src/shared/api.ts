@@ -54,6 +54,7 @@ export type OpenTerminalRequest = {
 export type ProjectOwner = { machineId: string; endpointId: string; scope?: string }
 export type ViewerUpdate = { id: string; state: import('@aidesk/runtime-sdk').ViewerState; error?: string }
 export interface Desktop {
+  openWebLink(url: string): Promise<void>
   viewer: {
     open(owner: ProjectOwner): Promise<void>
     subscribe(callback: (update: ViewerUpdate) => void): () => void

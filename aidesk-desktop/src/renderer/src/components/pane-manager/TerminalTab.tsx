@@ -1,3 +1,4 @@
+import { ProviderIcon } from '../chat/ProviderIcon'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { SquareTerminal, MessageSquare, FileCode2 } from 'lucide-react'
 import { TabCloseGlyph } from '../tab-bar/strip/TabCloseGlyph'
@@ -14,7 +15,17 @@ export function TerminalTab({ api }: IDockviewPanelHeaderProps) {
       title={(tab?.title ?? api.title) + (ended ? ' · 已结束' : '')}
       onClick={() => api.setActive()}
     >
-      {file ? <FileCode2 /> : chat ? <MessageSquare /> : <SquareTerminal />}
+      {file ? (
+        <FileCode2 />
+      ) : chat ? (
+        tab.provider ? (
+          <ProviderIcon provider={tab.provider} />
+        ) : (
+          <MessageSquare />
+        )
+      ) : (
+        <SquareTerminal />
+      )}
       <span className="aidesk-tab-title">{tab?.title ?? api.title}</span>
       {ended && <i className="tab-status" aria-label="已结束" />}
       <button

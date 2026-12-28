@@ -115,7 +115,7 @@ function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }
           className="aidesk-dockview"
           components={{ terminal: DockviewTerminalPane, ai: ChatPane, file: FilePreview }}
           defaultTabComponent={TerminalTab}
-          rightHeaderActionsComponent={GroupHeaderActions}
+          leftHeaderActionsComponent={GroupHeaderActions}
           watermarkComponent={Watermark}
           theme={themeLight}
           onReady={onReady}

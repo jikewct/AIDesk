@@ -106,15 +106,36 @@ async function main() {
     await page.locator('.project-session').filter({ hasText: '恢复后同步' }).waitFor()
     assert.equal(await page.getByText(/ai:subscribe|设备不可用或账号已切换/).count(), 0)
     await client.ai().session(session.id, first.id).update({ title: '会话重命名' })
+    const richReply = [
+      '回复 12', '', '```mermaid', 'flowchart LR', ' A[设备] --> B[项目]', '```',
+      '', '```ts', 'const count = 42', '```'
+    ].join('\n')
+    const replies = {
+      9: '[stablyai/orca](https://github.com/stablyai/orca) [危险链接](javascript:alert(1))',
+      10: '回复 10\n\n```mermaid\ninvalid diagram\n```',
+      11: '回复 11\n\n```mermaid\nflowchart LR\nA --> B',
+      12: richReply
+    }
     const records = []
     for (let n = 1; n <= 12; n++) {
       const turn_id = require('node:crypto').randomUUID()
       for (const type of ['turn.accepted', 'assistant.delta', 'turn.completed']) {
+        if (n === 9 && type === 'assistant.delta') {
+          for (const item_key of [1, 2]) {
+            for (const event of ['tool.started', 'tool.finished']) {
+              records.push(JSON.stringify({
+                v: 1, seq: records.length + 1, turn_id, ts: 500, type: event,
+                tool: 'webSearch', item_key,
+                text: item_key === 1 && event === 'tool.finished' ? 'Orca GitHub 搜索' : undefined
+              }))
+            }
+          }
+        }
         const text =
           type === 'turn.accepted'
             ? '问题 ' + n
             : type === 'assistant.delta'
-              ? '回复 ' + n
+              ? (replies[n] ?? '回复 ' + n)
               : undefined
         records.push(
           JSON.stringify({ v: 1, seq: records.length + 1, turn_id, ts: 500, type, text })
@@ -128,6 +149,40 @@ async function main() {
     await page.locator('.project-session').filter({ hasText: '会话重命名' }).click()
     const visible = page.locator('.ai-chat:visible')
     await visible.getByText('回复 12', { exact: true }).waitFor()
+    const searches = visible.locator('details.chat-tool')
+    await searches.first().locator('summary').click()
+    await searches.first().getByText('Orca GitHub 搜索').waitFor()
+    await searches.last().locator('summary').click()
+    await searches.last().getByText('本次搜索未记录搜索词。').waitFor()
+    // 截获系统浏览器调用，不访问站外地址。
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async (url) => { globalThis.openedWebLink = url }
+    })
+    await visible.getByRole('link', { name: 'stablyai/orca' }).click()
+    assert.equal(await app.evaluate(() => globalThis.openedWebLink), 'https://github.com/stablyai/orca')
+    assert.equal(await visible.getByRole('link', { name: '危险链接' }).count(), 0)
+    for (const url of ['file:///tmp/test', 'javascript:alert(1)', 'https://name:pass@example.com'])
+      await assert.rejects(page.evaluate((href) => window.desk.openWebLink(href), url))
+    const diagram = visible.getByTitle('放大图表')
+    await diagram.waitFor()
+    await diagram.locator('img').evaluate(img => img.decode())
+    await visible.locator('.hljs-keyword').filter({ hasText: 'const' }).waitFor()
+    await visible.getByText('无法绘制图表，已显示源码。').waitFor()
+    await visible.locator('pre').filter({ hasText: 'A --> B' }).waitFor()
+    await diagram.click()
+    await visible.getByTitle('放大', { exact: true }).click()
+    await visible.getByText('125%').waitFor()
+    await visible.getByTitle('关闭预览').click()
+    await diagram.locator('..').getByText('源码', { exact: true }).click()
+    await visible.locator('pre').filter({ hasText: '设备' }).waitFor()
+    await visible.getByText('图表', { exact: true }).click()
+    const plus = page.locator('.task-workspace:visible .new-tab-trigger')
+    assert.ok((await plus.boundingBox()).y < 36)
+    await plus.click()
+    const menu = page.getByRole('menu', { name: '新建标签页' })
+    await menu.getByRole('searchbox').fill('会话重命名')
+    await menu.getByRole('menuitem').filter({ hasText: '已打开' }).click()
+    await menu.waitFor({ state: 'hidden' })
     assert.equal(await visible.locator('.chat-user').count(), 10)
     await visible.getByText('加载更早的对话').click()
     await visible.getByText('问题 1', { exact: true }).waitFor()
@@ -164,6 +219,25 @@ async function main() {
     await row('外部重命名').waitFor()
     assert.equal((await api.list())[0].id, first.id)
     assert.deepEqual(await api.sessions.list(first.id), [])
+    // 只替换目录查询，验证显式选择不会被默认提供方覆盖，无需安装或调用真实模型。
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('ai:providers')
+      ipcMain.removeHandler('ai:models')
+      ipcMain.handle('ai:providers', () =>
+        ['codex', 'claude_code'].map((provider) => ({ provider, installed: true }))
+      )
+      ipcMain.handle('ai:models', (_event, _context, provider) => [
+        { id: provider + '-test', name: provider + ' test model', settings: {} }
+      ])
+    })
+    await row('外部重命名').click()
+    await plus.click()
+    await menu.getByRole('menuitem', { name: 'Claude Code' }).click()
+    await menu.getByText('claude_code test model').click()
+    await visible.getByLabel('给 Claude Code 发送消息').waitFor()
+    await visible.getByText('claude_code test model').waitFor()
+    await click('收起侧栏')
+    await click('展开侧栏')
     await app.close()
     app = undefined
     const logs = path.join(dataDir, 'logs')

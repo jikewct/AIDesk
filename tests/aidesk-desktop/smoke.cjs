@@ -303,12 +303,18 @@ async function main() {
       const position = () =>
         app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getPosition())
       const before = await position()
-      const area = await page.locator('.workspace-tab-drag-handle').boundingBox()
+      const area = await workspace.locator('.dv-void-container').first().boundingBox()
+      assert.ok(area.width > 50)
+      await page.evaluate(() => {
+        window.groupDrags = 0
+        document.addEventListener('dragstart', () => window.groupDrags++, true)
+      })
       await page.mouse.move(area.x + 20, area.y + 15)
       await page.mouse.down()
       await page.mouse.move(area.x + 80, area.y + 30)
       await page.mouse.up()
       assert.notDeepEqual(before, await position())
+      assert.equal(await page.evaluate(() => window.groupDrags), 0)
     }
 
     // Unreachable probes can still connect via relay. Task rename/search/delete.

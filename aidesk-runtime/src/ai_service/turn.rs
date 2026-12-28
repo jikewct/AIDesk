@@ -51,7 +51,9 @@ impl Task {
             }
             // Coalesce adjacent text fragments for at most 24ms. Never merge
             // across tool boundaries or delay the first lifecycle event.
-            if let Some(text) = &mut update.text {
+            if matches!(update.kind, "assistant.delta" | "assistant.replace")
+                && let Some(text) = &mut update.text
+            {
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(24);
                 while text.len() < 16384 {
                     let Ok(Some(next)) = tokio::time::timeout_at(deadline, rx.recv()).await else {

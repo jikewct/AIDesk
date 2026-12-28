@@ -168,3 +168,67 @@
   width: 14px;
   height: 14px;
 }
+.aidesk-dockview .dv-left-actions-container {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.aidesk-group-actions .new-tab-trigger svg {
+  width: 17px;
+  height: 17px;
+}
+.new-tab-menu.floating-popup {
+  max-height: min(440px, calc(100vh - 56px));
+}
+.new-tab-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px;
+  color: #888;
+  border-bottom: 1px solid #eee;
+  margin-bottom: 5px;
+}
+.new-tab-search input {
+  flex: 1;
+  font-size: 12px;
+  color: #333;
+  outline: none;
+}
+.new-tab-menu button span {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.new-tab-menu button small {
+  white-space: nowrap;
+}
+.new-tab-menu p {
+  padding: 0 9px;
+  overflow-wrap: anywhere;
+}
+.new-tab-menu:has(button:not(.menu-back)) .no-match {
+  display: none;
+}
+
+.aidesk-dockview .dv-void-container.dv-draggable {
+  -webkit-user-drag: none;
+  -webkit-app-region: drag;
+  cursor: default;
+}
+:root[data-manual-window-drag] .aidesk-dockview .dv-void-container {
+  -webkit-app-region: no-drag;
+}
+.new-tab-menu .provider-section {
+  border-top: 1px solid #eee;
+  margin-top: 5px;
+  padding-top: 5px;
+}
+.new-tab-menu .provider-section:empty {
+  display: none;
+}
+.new-tab-menu .provider-section [role='menuitem'] {
+  font-weight: 500;
+}

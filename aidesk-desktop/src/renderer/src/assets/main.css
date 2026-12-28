@@ -468,19 +468,50 @@ main {
   width: 13px;
   height: 13px;
 }
-.workspace-breadcrumb > svg {
-  width: 11px;
-  height: 11px;
-  color: #b8b8b8;
+/* 标签由 Dockview 管理，只在顶行两端叠放窗口工具。 */
+:root {
+  --window-inset: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+  );
 }
-.breadcrumb-task {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #515151;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+main {
+  position: relative;
+  --tools-width: calc(118px + var(--right-inset, 0px));
+}
+main:has(.bar.edge) {
+  --right-inset: var(--window-inset);
+}
+.bar.edge {
+  padding-right: calc(10px + var(--window-inset));
+}
+.bar.docked {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+  width: var(--tools-width);
+  padding-left: 0;
+  gap: 2px;
+}
+.bar.docked.collapsed > button:first-child {
+  position: absolute;
+  left: calc(var(--tools-width) - var(--workspace-width) + 86px);
+}
+main:has(.bar.docked) {
+  container-type: inline-size;
+}
+main:has(.bar.docked) .bar {
+  --workspace-width: 100cqw;
+}
+main:has(.bar.docked) .dv-tabs-and-actions-container {
+  padding-right: var(--tools-width);
+}
+main:has(.bar.docked.collapsed) .dv-tabs-and-actions-container {
+  padding-left: 120px;
+}
+.project-explorer .project-titlebar {
+  padding-right: calc(10px + var(--window-inset));
 }
 .workspace-tab-drag-handle {
   flex: 1 0 40px;

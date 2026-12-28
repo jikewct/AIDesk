@@ -18,8 +18,8 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const device = useDesk((s) => s.machines.find((m) => m.id === task?.machineId))
   const scope = useDesk((s) => (tab?.machineId === 'local' ? undefined : s.account?.scope))
   const [providers, setProviders] = useState<AIProviderInfo[]>([])
-  const [choice, choose] = useState<AIProvider>('codex')
-  const [model, setModel] = useState('')
+  const [choice, choose] = useState<AIProvider>(tab?.provider ?? 'codex')
+  const [model, setModel] = useState(tab?.initialModel ?? '')
   const [effort, setEffort] = useState('')
   const [models, setModels] = useState<AIModel[]>([])
   const [loadingModels, setLoadingModels] = useState(false)
@@ -40,12 +40,20 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const id = tab?.sessionId
   const opened = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!visible || !tab || !task?.projectId || !task.endpointId || opened.current === tab.id) return
+    if (!visible || !tab || !task?.projectId || !task.endpointId || opened.current === tab.id)
+      return
     opened.current = tab.id
     void window.desk.ai.opened({ ...aiContext(task, scope), sessionId: id }).catch(() => {})
   }, [visible, tab, task, scope, id])
   const key = 'aidesk-provider-' + task?.endpointId
   const provider = view.provider ?? choice
+  // 标签跟随当前会话的实际提供方，重新探测时保留新建菜单或输入框的选择。
+  useEffect(() => {
+    if (!tab || tab.provider === provider || (id ? !view.provider : probing)) return
+    useDesk.setState((state) => ({
+      tabs: state.tabs.map((t) => (t.id === tab.id ? { ...t, provider } : t))
+    }))
+  }, [tab?.id, tab?.provider, provider, probing, id, view.provider])
   const info = providers.find((p) => p.provider === provider)
   const remote = tab?.machineId !== 'local'
   const legacyHost = useDesk((s) => s.machines.find((m) => m.id === 'local')?.legacyAiHost)
@@ -66,6 +74,7 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
       .then((list) => {
         if (!live) return
         setProviders(list)
+        if (tab.provider) return
         const preferred = localStorage.getItem(key)
         choose(
           list.find((p) => p.installed && p.provider === preferred)?.provider ??

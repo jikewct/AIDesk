@@ -253,9 +253,10 @@ async fn consume(
                     tool @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch"
                     | "dynamicToolCall") => {
                         let key = item["id"].as_str().map(|id| io.key(id));
+                        let detail = web_search_detail(item);
                         io.emit(
                             if end { "tool.finished" } else { "tool.started" },
-                            None,
+                            detail.as_deref(),
                             Some(tool),
                             key,
                         )
@@ -275,5 +276,48 @@ async fn consume(
             "error" if p["willRetry"] != true => return Err(map_error(&p["error"], false)),
             _ => {}
         }
+    }
+}
+
+// 仅向会话详情写入有限的搜索词，不透传工具参数、网页内容或带凭据的 URL。
+fn web_search_detail(item: &Value) -> Option<String> {
+    if item["type"] != "webSearch" {
+        return None;
+    }
+    let action = &item["action"];
+    let mut queries = Vec::new();
+    for value in action["queries"].as_array().into_iter().flatten().chain([&action["query"], &item["query"]]) {
+        let Some(query) = value.as_str().map(str::trim).filter(|q| !q.is_empty()) else {
+            continue;
+        };
+        if query.contains("://") || queries.contains(&query) {
+            continue;
+        }
+        queries.push(query);
+        if queries.len() == 8 {
+            break;
+        }
+    }
+    if queries.is_empty() {
+        return match action["type"].as_str()? {
+            "openPage" | "open_page" => Some("打开网页".into()),
+            "findInPage" | "find_in_page" => Some("在网页中查找".into()),
+            _ => None,
+        };
+    }
+    Some(queries.into_iter().map(|q| q.chars().take(512).collect::<String>()).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_detail_keeps_only_bounded_queries() {
+        let item = json!({"type":"webSearch","query":"Orca","action":{"type":"search",
+            "queries":["Orca","GitHub","https://user:password@example.com"]},"result":"private"});
+        assert_eq!(web_search_detail(&item).as_deref(), Some("Orca\nGitHub"));
+        assert_eq!(web_search_detail(&json!({"type":"commandExecution","query":"private"})), None);
+        assert_eq!(web_search_detail(&json!({"type":"webSearch","query":"图".repeat(700)})).unwrap().chars().count(), 512);
     }
 }
