@@ -10,7 +10,7 @@ pub async fn service(path: &Path) -> Result<DeviceService> {
     )?;
     let mut config = ClientConfig::new("http://127.0.0.1:9");
     config.use_proxy_env = false;
-    Ok(DeviceService::with_data_dir(
+    Ok(DeviceService::initialize_from_data_dir(
         AuthClient::new(config)?,
         Arc::new(MemorySessionStore::default()),
         path,

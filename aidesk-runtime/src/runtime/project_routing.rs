@@ -25,19 +25,19 @@ impl RuntimeApi {
     ) -> Result<Value, ApiError> {
         let fields = params.as_object_mut().ok_or_else(invalid)?;
         let code = fields.remove("device_code");
-        let expected = fields.remove("expected_endpoint_id");
-        if code.is_none() && expected.is_some() {
+        let expected_endpoint_id = fields.remove("expected_endpoint_id");
+        if code.is_none() && expected_endpoint_id.is_some() {
             return Err(invalid());
         }
-        let body = json!({"method":method,"params":params});
-        let request = {
-            let op: Operation = serde_json::from_value(body).map_err(|_| invalid())?;
+        let request_body = json!({"method":method,"params":params});
+        let request_bytes = {
+            let project_operation: Operation = serde_json::from_value(request_body).map_err(|_| invalid())?;
             if code.is_none() {
-                return op
+                return project_operation
                     .authorize_and_execute_project_operation(self, Subject::Local)
                     .await;
             }
-            serde_json::to_vec(&op)
+            serde_json::to_vec(&project_operation)
         }
         .map_err(|_| invalid())?;
         let Some(code) = code else {
@@ -45,26 +45,26 @@ impl RuntimeApi {
         };
         let code = code.as_str().ok_or_else(invalid)?;
         validate_code(code)?;
-        let target = self.devices.resolve_endpoint(code.to_owned()).await?;
-        if let Some(expected) = expected
-            && expected.as_str().ok_or_else(invalid)? != target
+        let target_endpoint_id = self.device_manager.resolve_endpoint(code.to_owned()).await?;
+        if let Some(expected_endpoint_id) = expected_endpoint_id
+            && expected_endpoint_id.as_str().ok_or_else(invalid)? != target_endpoint_id
         {
             return Err(ApiError::new("conflict", "Device identity changed"));
         }
-        if target == self.devices.identity().endpoint_id {
+        if target_endpoint_id == self.device_manager.identity().endpoint_id {
             return Err(invalid());
         }
-        if request.len() > 64 * 1024 {
+        if request_bytes.len() > 64 * 1024 {
             return Err(invalid());
         }
-        let node = self.node.upgrade().ok_or_else(network)?;
-        tracing::debug!(device_id=%crate::log_id(&target),"project.remote_request");
-        let response = node
-            .request_project(&target, &request)
+        let rc_service = self.weak_rc_service.upgrade().ok_or_else(network)?;
+        tracing::debug!(device_id=%crate::log_id(&target_endpoint_id),"project.remote_request");
+        let response_bytes = rc_service
+            .send_remote_project_request(&target_endpoint_id, &request_bytes)
             .await
             .map_err(|_| network())?;
         // 远端只返回业务结果或错误码，由本机重建面向客户端的错误信息。
-        let reply: Value = serde_json::from_slice(&response).map_err(|_| protocol())?;
+        let reply: Value = serde_json::from_slice(&response_bytes).map_err(|_| protocol())?;
         match (
             reply.get("result"),
             reply.get("error").and_then(Value::as_str),
@@ -95,14 +95,14 @@ impl RuntimeApi {
 pub(super) async fn handle_remote_project_request(
     remote_project_api: super::host::RemoteProjectApi,
     remote_endpoint_id: String,
-    bytes: Vec<u8>,
+    request_bytes: Vec<u8>,
 ) -> Vec<u8> {
     // 持有读锁直到操作结束并生成应答，关闭流程取得写锁后会撤下入口。
     let project_api_guard = remote_project_api.read().await;
     let result = async {
-        let service = project_api_guard.as_ref().ok_or_else(network)?;
-        let op: Operation = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        op.authorize_and_execute_project_operation(service, Subject::Remote(&remote_endpoint_id))
+        let runtime_api = project_api_guard.as_ref().ok_or_else(network)?;
+        let project_operation: Operation = serde_json::from_slice(&request_bytes).map_err(|_| invalid())?;
+        project_operation.authorize_and_execute_project_operation(runtime_api, Subject::Remote(&remote_endpoint_id))
             .await
     }
     .await;
@@ -110,10 +110,10 @@ pub(super) async fn handle_remote_project_request(
         Ok(value) => json!({"result":value}),
         Err(error) => json!({"error":error.code}),
     };
-    let bytes = reply.to_string().into_bytes();
-    if bytes.len() > crate::runtime::transport::ipc::LIMIT {
+    let response_bytes = reply.to_string().into_bytes();
+    if response_bytes.len() > crate::runtime::transport::ipc::LIMIT {
         br#"{"error":"response_too_large"}"#.to_vec()
     } else {
-        bytes
+        response_bytes
     }
 }

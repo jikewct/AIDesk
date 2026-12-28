@@ -4,14 +4,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub struct ProjectClient<'a> {
-    client: &'a RuntimeClient,
+    runtime_client: &'a RuntimeClient,
     code: Option<&'a str>,
     expected: Option<&'a str>,
 }
 impl RuntimeClient {
     pub fn projects<'a>(&'a self, device_code: Option<&'a str>) -> ProjectClient<'a> {
         ProjectClient {
-            client: self,
+            runtime_client: self,
             code: device_code,
             expected: None,
         }
@@ -23,6 +23,7 @@ impl<'a> ProjectClient<'a> {
         self.expected = Some(id);
         self
     }
+    /// 把设备选择附到每次项目请求中，由本机 Host 解析目标并决定是否转发。
     async fn call<T: DeserializeOwned>(&self, method: &str, mut params: Value) -> Result<T> {
         if let Some(code) = self.code {
             params["device_code"] = json!(code);
@@ -30,7 +31,7 @@ impl<'a> ProjectClient<'a> {
         if let Some(id) = self.expected {
             params["expected_endpoint_id"] = json!(id);
         }
-        self.client.request(method, params).await
+        self.runtime_client.send_json_request(method, params).await
     }
     pub async fn open(&self, path: &str) -> Result<Project> {
         self.call("project.open", json!({"path":path})).await

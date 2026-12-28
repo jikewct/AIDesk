@@ -168,7 +168,7 @@ mod tests {
         let store = Arc::new(MemorySessionStore::default());
         let dir = tempfile::tempdir()?;
         let service =
-            DeviceService::with_data_dir(client.clone(), store.clone(), dir.path()).await?;
+            DeviceService::initialize_from_data_dir(client.clone(), store.clone(), dir.path()).await?;
         let identity = service.local_device_info();
         let device = |id: u8| {
             json!({
@@ -219,8 +219,8 @@ mod tests {
             json!({"user":user,"access_token":"a".repeat(64),"expires_at":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()+3600}),
         )?;
         store.save(client.server_origin(), &session)?;
-        let api = Arc::new(crate::device_service::Devices::new(service));
-        let ipc = crate::runtime::transport::ipc::Server::start(
+        let api = Arc::new(crate::device_service::Devices::initialize_from_device_service(service));
+        let ipc = crate::runtime::transport::ipc::LocalIpcServer::bind_and_start_listening(
             Arc::new(|_| anyhow::bail!("unexpected rc request")),
             &identity.key_path,
             identity.endpoint_id.clone(),
@@ -233,7 +233,7 @@ mod tests {
             device_code: Some("0000000001".into()),
             ..Default::default()
         });
-        let host = RuntimeClient::connect(Some(dir.path())).await?;
+        let host = RuntimeClient::connect_to_local_host(Some(dir.path())).await?;
         update(&state, &host).await;
         assert!(!state.read().unwrap().signed_out);
         assert_eq!(

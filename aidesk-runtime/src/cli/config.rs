@@ -6,7 +6,7 @@ use clap::{ArgMatches, parser::ValueSource};
 
 /// host 与 config preview 共用配置解析规则。
 pub(super) fn load_startup_config(cli: &Cli, matches: &ArgMatches, args: &HostArgs) -> Result<RuntimeConfig> {
-    RuntimeConfig::load(matches, &cli.server, cli.data_dir.as_deref(), cli.no_proxy, args)
+    RuntimeConfig::resolve_startup_config(matches, &cli.server, cli.data_dir.as_deref(), cli.no_proxy, args)
 }
 
 /// 离线预览下一次启动的配置，无需连接 Host。
@@ -17,11 +17,11 @@ pub(super) fn execute_preview(cli: &Cli, matches: &ArgMatches, args: &HostArgs) 
 /// 查询已运行 Host 的启动快照。先拒绝显式覆盖参数，避免混淆当前与下次启动配置。
 pub(super) async fn execute_show(cli: &Cli, matches: &ArgMatches) -> Result<()> {
     ensure!(!cli.no_proxy && matches.value_source("server") != Some(ValueSource::CommandLine), "Use 'config preview' to inspect startup overrides");
-    let client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref())
+    let runtime_client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref())
         .await
         .context("Cannot attach to the running Host. Use 'config preview' to inspect startup settings")?;
-    let snapshot = client.config().await.map_err(handle_config_query_error)?;
-    print_json(snapshot)
+    let startup_config_snapshot = runtime_client.config().await.map_err(handle_config_query_error)?;
+    print_json(startup_config_snapshot)
 }
 
 /// 旧版 Host 缺少配置查询方法时给出升级提示，其他错误保留原始上下文。

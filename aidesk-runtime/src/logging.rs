@@ -62,7 +62,7 @@ where
     }
 }
 
-pub fn init(
+pub fn initialize_runtime_logging(
     data: &Path,
     stderr: bool,
     filter: &str,

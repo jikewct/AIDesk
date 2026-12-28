@@ -1,4 +1,4 @@
-//! Bridge project occupancy and provider identity without linking the services.
+//! 通过会话租约协调项目占用和提供方身份绑定，避免两个服务直接依赖。
 use super::ApiError;
 use crate::{
     ai_service::Sessions,

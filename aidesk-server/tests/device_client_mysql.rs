@@ -65,8 +65,8 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         let bob_store = Arc::new(MemorySessionStore::default());
         let dir = tempfile::tempdir()?;
         let first_dir = dir.path().join("first");
-        let mut alice = DeviceService::with_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
-        let mut without_credentials = DeviceService::with_data_dir(client.clone(), Arc::new(UnavailableStore), &first_dir).await?;
+        let mut alice = DeviceService::initialize_from_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
+        let mut without_credentials = DeviceService::initialize_from_data_dir(client.clone(), Arc::new(UnavailableStore), &first_dir).await?;
         let independent = without_credentials.heartbeat().await?;
         // A fresh device obtains its code and maintains presence without any
         // account or credential-store entry. Enrollment does not bind it.
@@ -93,7 +93,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(renamed.name == "重命名电脑" && alice.list_devices().await?[0].name == renamed.name);
         ensure!(alice.device(&registered.device_code).await? == renamed);
 
-        let mut second = DeviceService::with_data_dir(client.clone(), alice_store.clone(), dir.path().join("second")).await?;
+        let mut second = DeviceService::initialize_from_data_dir(client.clone(), alice_store.clone(), dir.path().join("second")).await?;
         ensure!(second.restore_session().await?.is_some());
         let second_device = second.bind_device().await?;
         ensure!(second_device.endpoint_id != identity.endpoint_id);
@@ -106,7 +106,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         let online = alice.heartbeat().await?;
         ensure!(online.online && online.last_seen_at.is_some());
         ensure!(alice.list_devices().await?.iter().find(|d| d.device_code == registered.device_code).context("missing device")?.online);
-        let mut restored = DeviceService::with_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
+        let mut restored = DeviceService::initialize_from_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
         ensure!(restored.local_device_info() == identity);
         ensure!(restored.restore_session().await?.is_some());
         ensure!(restored.current_user() == Some(&user));
@@ -121,7 +121,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         alice.list_devices().await?;
         ensure!(alice.device(&registered.device_code).await?.online, "account logout incorrectly cleared device presence");
 
-        let mut bob = DeviceService::with_data_dir(client.clone(), bob_store.clone(), &first_dir).await?;
+        let mut bob = DeviceService::initialize_from_data_dir(client.clone(), bob_store.clone(), &first_dir).await?;
         let login = bob.login("bob", PASSWORD).await?;
         ensure!(matches!(login.binding, Err(Error::Api {status:409,..})));
         let bob_user = login.user;
@@ -141,7 +141,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
 
         sqlx::query("UPDATE sessions SET expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE user_id=?")
             .bind(user.id.parse::<u64>()?).execute(&pool).await?;
-        let mut expired = DeviceService::with_data_dir(client, alice_store.clone(), &first_dir).await?;
+        let mut expired = DeviceService::initialize_from_data_dir(client, alice_store.clone(), &first_dir).await?;
         ensure!(expired.restore_session().await?.is_none() && alice_store.load(&scope)?.is_none());
         ensure!(alice.list_devices().await.is_err_and(|error| error.is_unauthorized()));
         ensure!(std::fs::read(&key_path)? == key_bytes, "registration changed the Node key");

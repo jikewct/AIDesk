@@ -77,7 +77,7 @@ fn unsupported() -> ApiError {
 type Feed = (V, Option<watch::Receiver<()>>);
 impl RuntimeApi {
     /// 逐次检查方法、调用方和资源权限，再分别处理提供方、模型和会话请求。
-    pub(crate) async fn ai_request(
+    pub(crate) async fn handle_ai_request(
         self: &Arc<Self>,
         m: String,
         p: V,
@@ -102,14 +102,14 @@ impl RuntimeApi {
             .map(Resource::Session)
             .or_else(|| p["project_id"].as_str().map(Resource::Project))
             .unwrap_or(Resource::Global);
-        self.permissions.require(
+        self.permission_service.require(
             PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
         )?;
         if m.starts_with("ai.provider.") {
             let get = m.ends_with("get");
             fields(&p, if get { "provider refresh" } else { "refresh" })?;
             flag(&p, "refresh")?;
-            let mut list = json!(self.ai.providers(&peer).await);
+            let mut list = json!(self.ai_service.providers(&peer).await);
             for x in list.as_array_mut().ok_or_else(invalid)? {
                 x["id"] = x["provider"].clone();
                 x["name"] = json!(if x["id"] == "codex" {
@@ -145,7 +145,7 @@ impl RuntimeApi {
                 },
             )?;
             let mut list = json!(
-                self.ai
+                self.ai_service
                     .models(provider(&p["provider"])?, peer, flag(&p, "refresh")?)
                     .await?
             );
@@ -188,7 +188,7 @@ impl RuntimeApi {
         .map_err(|_| ai_service::error("provider_error"))?
     }
     fn summary(&self, s: &str, status: V) -> Result<V> {
-        let (row, kind, created) = self.projects.lookup(s)?;
+        let (row, kind, created) = self.project_service.lookup(s)?;
         Ok(Self::session_json(row, kind, created, status))
     }
     fn session_json(
@@ -218,7 +218,7 @@ impl RuntimeApi {
         let prefix = format!(
             "l.{}.",
             hash((
-                &self.devices.identity().endpoint_id,
+                &self.device_manager.identity().endpoint_id,
                 peer,
                 &project,
                 &keyword,
@@ -262,7 +262,7 @@ impl RuntimeApi {
             })
             .transpose()?;
         let mut sessions = vec![];
-        for summary in self.projects.summaries(
+        for summary in self.project_service.summaries(
             project.as_deref(),
             keyword.as_deref(),
             state.as_deref(),
@@ -307,14 +307,14 @@ impl RuntimeApi {
             if p.get("config").is_some() {
                 fields(c, "model reasoning_effort")?
             }
-            let config = self.ai.merge(
+            let config = self.ai_service.merge(
                 None,
                 Some(kind),
                 &peer,
                 opt(c, "model")?.map(Some),
                 opt(c, "reasoning_effort")?.map(Some),
             )?;
-            let row = self.projects.create_configured(
+            let row = self.project_service.create_configured(
                 string(&p["project_id"])?.into(),
                 opt(p, "title")?,
                 kind.name(),
@@ -340,7 +340,7 @@ impl RuntimeApi {
         };
         fields(p, &format!("project_id session_id {extra}"))?;
         let s = string(&p["session_id"])?;
-        let project = self.projects.lookup(s)?.0.project_id;
+        let project = self.project_service.lookup(s)?.0.project_id;
         if p.get("project_id").is_some_and(|x| x != &project) {
             return Err(missing());
         }
@@ -348,7 +348,7 @@ impl RuntimeApi {
         let session_id = s.to_owned();
         match action {
             "remove" => {
-                self.projects.remove_session(project_id, session_id)?;
+                self.project_service.remove_session(project_id, session_id)?;
                 return Ok((json!({"removed":true}), None));
             }
             "update" => {
@@ -364,7 +364,7 @@ impl RuntimeApi {
                 } else if title.is_none() {
                     return Err(invalid());
                 }
-                self.ai.handle(
+                self.ai_service.handle(
                     &Op::Configure {
                         project_id,
                         session_id,
@@ -400,9 +400,9 @@ impl RuntimeApi {
                         reasoning_effort: opt(c, "reasoning_effort")?,
                     }
                 };
-                let (result, _) = self.ai.handle(&op, peer, false)?;
+                let (result, _) = self.ai_service.handle(&op, peer, false)?;
                 let mut turn = self
-                    .projects
+                    .project_service
                     .history()
                     .read(s, |v| v.turn(v.number(&turn_id.to_string())?))?;
                 turn["provider"] = result["provider"].clone();
@@ -411,9 +411,9 @@ impl RuntimeApi {
             }
             _ => {}
         }
-        let scope = hash((&self.devices.identity().endpoint_id, &peer, s));
+        let scope = hash((&self.device_manager.identity().endpoint_id, &peer, s));
         for _ in 0..32 {
-            let (status, rx) = self.ai.handle(
+            let (status, rx) = self.ai_service.handle(
                 &Op::Status {
                     project_id: project.clone(),
                     session_id: s.into(),
@@ -425,7 +425,7 @@ impl RuntimeApi {
             if matches!(action, "get" | "update") {
                 return Ok((session, None));
             }
-            let answer = self.projects.history().read(s, |v| {
+            let answer = self.project_service.history().read(s, |v| {
                 if v.seq != session["last_seq"] {
                     return Ok(None);
                 }

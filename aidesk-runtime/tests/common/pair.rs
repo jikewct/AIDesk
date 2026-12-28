@@ -104,7 +104,7 @@ pub async fn controller_with_target(
     )?;
     let device = json!({"id":"2","device_code":CODE,"name":"Target","platform":std::env::consts::OS,
         "endpoint_id":target.endpoint_id,"runtime_version":"1","created_at":"now"});
-    let service = DeviceService::with_data_dir(client, store, path).await?;
+    let service = DeviceService::initialize_from_data_dir(client, store, path).await?;
     let mut local = device.clone();
     local["endpoint_id"] = json!(service.local_device_info().endpoint_id);
     local["device_code"] = json!("0123456788");

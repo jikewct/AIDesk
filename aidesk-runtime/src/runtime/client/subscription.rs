@@ -1,7 +1,7 @@
-//! A shared duplex connection per target. Only subscriptions are replayed.
+//! 按目标共享双向连接，重连时只恢复订阅。
 use crate::{
     AiStatus, RemoteError, RuntimeClient,
-    runtime::transport::ai_stream::{read, write},
+    runtime::transport::ai_stream::{read_ai_frame, write_ai_frame},
     runtime::transport::ipc,
 };
 use anyhow::{Context, Result, ensure};
@@ -37,17 +37,17 @@ impl Connections {
     }
     pub(super) async fn connect(
         &self,
-        client: &RuntimeClient,
+        runtime_client: &RuntimeClient,
         target: &Target,
     ) -> Result<Arc<Connection>> {
         let slot = self.slot(target);
         let mut guard = slot.lock().await;
-        if let Some(connection) = guard.upgrade().filter(|c| !c.out.is_closed()) {
+        if let Some(connection) = guard.upgrade().filter(|connection| !connection.outbound_tx.is_closed()) {
             return Ok(connection);
         }
-        let c = timeout(Duration::from_secs(35), Connection::open(client, target)).await??;
-        *guard = Arc::downgrade(&c);
-        Ok(c)
+        let connection = timeout(Duration::from_secs(35), Connection::connect_to_ai_stream(runtime_client, target)).await??;
+        *guard = Arc::downgrade(&connection);
+        Ok(connection)
     }
 }
 #[derive(Default)]
@@ -57,7 +57,7 @@ struct Routes {
 }
 pub(crate) struct Connection {
     endpoint: Option<String>,
-    out: mpsc::Sender<Value>,
+    outbound_tx: mpsc::Sender<Value>,
     routes: Arc<Mutex<Routes>>,
 }
 fn decode(frame: &Value) -> Result<Value> {
@@ -70,13 +70,14 @@ fn unsubscribe(id: &str) -> Value {
     json!({"type":"request","id":Uuid::new_v4(),"method":"ai.session.unsubscribe","params":{"subscription_id":id}})
 }
 impl Connection {
-    async fn open(client: &RuntimeClient, target: &Target) -> Result<Arc<Self>> {
-        let ipc = ipc::Client::discover(&client.identity().key_path)?;
+    /// 发送 ai.connect 握手，建立按请求和订阅标识分发响应与事件的读写任务。
+    async fn connect_to_ai_stream(runtime_client: &RuntimeClient, target: &Target) -> Result<Arc<Self>> {
+        let ipc_client = ipc::Client::load_connection_info_from_descriptor(&runtime_client.identity().key_path)?;
         ensure!(
-            ipc.endpoint_id() == client.identity().endpoint_id,
+            ipc_client.endpoint_id() == runtime_client.identity().endpoint_id,
             "Runtime identity changed"
         );
-        let mut tcp = ipc.stream().await?;
+        let mut ipc_stream = ipc_client.connect_authenticated_stream().await?;
         let mut params = json!({"protocol":2});
         if let Some(code) = &target.0 {
             params["device_code"] = json!(code)
@@ -85,13 +86,13 @@ impl Connection {
             params["expected_endpoint_id"] = json!(expected)
         }
         let connection_id = Uuid::new_v4().to_string();
-        write(
-            &mut tcp,
+        write_ai_frame(
+            &mut ipc_stream,
             &json!({"version":1,"id":connection_id,"method":"ai.connect","params":params}),
             65536,
         )
         .await?;
-        let hello = read(&mut tcp, ipc::LIMIT).await?;
+        let hello = read_ai_frame(&mut ipc_stream, ipc::LIMIT).await?;
         ensure!(
             hello["id"] == connection_id && decode(&hello)?["protocol"] == 2,
             "unsupported AI transport"
@@ -101,47 +102,50 @@ impl Connection {
             target.0.is_none() || endpoint.is_some(),
             "missing remote identity"
         );
-        let (out, mut rx) = mpsc::channel(64);
+        let (outbound_tx, mut outbound_rx) = mpsc::channel(64);
         let routes = Arc::new(Mutex::new(Routes::default()));
         let connection = Arc::new(Self {
             endpoint,
-            out,
+            outbound_tx,
             routes: routes.clone(),
         });
-        let weak = Arc::downgrade(&connection);
+        let weak_connection = Arc::downgrade(&connection);
         tokio::spawn(async move {
-            let (mut reader, mut writer) = tcp.into_split();
+            let (mut reader, mut writer) = ipc_stream.into_split();
             let send = async {
                 let mut tick = tokio::time::interval(Duration::from_secs(15));
                 loop {
                     let msg = tokio::select! {
                         _=tick.tick()=>json!({"type":"ping"}),
-                        msg=rx.recv()=>match msg{Some(m)=>m,None=>return Ok::<(),anyhow::Error>(())}
+                        msg=outbound_rx.recv()=>match msg{Some(m)=>m,None=>return Ok::<(),anyhow::Error>(())}
                     };
-                    write(&mut writer, &msg, 65536).await?;
+                    write_ai_frame(&mut writer, &msg, 65536).await?;
                 }
             };
             let receive = async {
-                while let Ok(Ok(msg)) =
-                    timeout(Duration::from_secs(45), read(&mut reader, ipc::LIMIT)).await
+                while let Ok(Ok(msg)) = timeout(
+                    Duration::from_secs(45),
+                    read_ai_frame(&mut reader, ipc::LIMIT),
+                )
+                .await
                 {
                     let mut routes = routes.lock().unwrap();
-                    if let Some(tx) = msg["id"].as_str().and_then(|id| routes.pending.remove(id)) {
-                        let _ = tx.send(msg);
+                    if let Some(response_tx) = msg["id"].as_str().and_then(|id| routes.pending.remove(id)) {
+                        let _ = response_tx.send(msg);
                     } else if let Some(id) = msg["subscription_id"].as_str().map(str::to_owned)
                         && let Some(feed) = routes.feeds.get(&id)
                         && feed.try_send(msg).is_err()
                     {
                         // A slow consumer resumes from its own processed cursor.
                         routes.feeds.remove(&id);
-                        if let Some(c) = weak.upgrade() {
-                            let _ = c.out.try_send(unsubscribe(&id));
+                        if let Some(connection) = weak_connection.upgrade() {
+                            let _ = connection.outbound_tx.try_send(unsubscribe(&id));
                         }
                     }
                 }
             };
             tokio::select! {_=send=>{},_=receive=>{}}
-            rx.close();
+            outbound_rx.close();
             *routes.lock().unwrap() = Routes::default();
         });
         Ok(connection)
@@ -152,14 +156,14 @@ impl Connection {
             serde_json::to_vec(&msg)?.len() <= 65536,
             "AI request too large"
         );
-        let (tx, rx) = oneshot::channel();
+        let (response_tx, response_rx) = oneshot::channel();
         {
             let mut routes = self.routes.lock().unwrap();
-            routes.pending.retain(|_, tx| !tx.is_closed());
-            routes.pending.insert(id.to_owned(), tx);
+            routes.pending.retain(|_, response_tx| !response_tx.is_closed());
+            routes.pending.insert(id.to_owned(), response_tx);
         }
-        self.out.send(msg).await.context("AI stream disconnected")?;
-        let reply = timeout(Duration::from_secs(60), rx).await??;
+        self.outbound_tx.send(msg).await.context("AI stream disconnected")?;
+        let reply = timeout(Duration::from_secs(60), response_rx).await??;
         decode(&reply)
     }
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -171,7 +175,7 @@ impl Connection {
 struct Feed {
     connection: Arc<Connection>,
     id: String,
-    rx: mpsc::Receiver<Value>,
+    event_rx: mpsc::Receiver<Value>,
 }
 impl Drop for Feed {
     fn drop(&mut self) {
@@ -186,7 +190,7 @@ impl Drop for Feed {
         {
             return;
         }
-        let _ = self.connection.out.try_send(unsubscribe(&self.id));
+        let _ = self.connection.outbound_tx.try_send(unsubscribe(&self.id));
     }
 }
 pub struct AiStreamEvent {
@@ -197,7 +201,7 @@ pub struct AiStreamEvent {
     pub cursor: String,
 }
 pub struct AiSubscription {
-    client: RuntimeClient,
+    runtime_client: RuntimeClient,
     target: Target,
     project: String,
     session: String,
@@ -207,15 +211,16 @@ pub struct AiSubscription {
     pinned: Option<String>,
 }
 impl AiSubscription {
-    pub(crate) async fn new(
-        client: RuntimeClient,
+    /// 建立会话订阅并接收初始快照，失败时不返回未就绪的订阅。
+    pub(crate) async fn subscribe_to_session(
+        runtime_client: RuntimeClient,
         target: Target,
         project: &str,
         session: &str,
         cursor: Option<String>,
     ) -> Result<Self> {
-        let mut sub = Self {
-            client,
+        let mut subscription = Self {
+            runtime_client,
             target,
             project: project.into(),
             session: session.into(),
@@ -224,14 +229,15 @@ impl AiSubscription {
             snapshot: None,
             pinned: None,
         };
-        sub.attach().await?;
-        Ok(sub)
+        subscription.attach_to_session_stream().await?;
+        Ok(subscription)
     }
-    async fn attach(&mut self) -> Result<()> {
+    /// 首次订阅和断线重连共用此入口，使用游标恢复事件。
+    async fn attach_to_session_stream(&mut self) -> Result<()> {
         let connection = self
-            .client
+            .runtime_client
             .connections
-            .connect(&self.client, &self.target)
+            .connect(&self.runtime_client, &self.target)
             .await?;
         if self.pinned.is_some() && self.pinned != connection.endpoint {
             return Err(RemoteError {
@@ -243,14 +249,14 @@ impl AiSubscription {
         }
         self.pinned = connection.endpoint.clone();
         let id = Uuid::new_v4().to_string();
-        let (tx, rx) = mpsc::channel(256);
+        let (event_tx, event_rx) = mpsc::channel(256);
         connection
             .routes
             .lock()
             .unwrap()
             .feeds
-            .insert(id.clone(), tx);
-        let feed = Feed { connection, id, rx };
+            .insert(id.clone(), event_tx);
+        let feed = Feed { connection, id, event_rx };
         let mut params = json!({"project_id":self.project,"session_id":self.session});
         if let Some(cursor) = &self.cursor {
             params["resume_cursor"] = json!(cursor)
@@ -263,13 +269,14 @@ impl AiSubscription {
         self.feed = Some(feed);
         Ok(())
     }
+    /// 读取订阅事件。断线后尝试恢复订阅，普通业务写入不会随连接重建而重放。
     pub async fn next(&mut self) -> Result<AiStreamEvent> {
         let mut delay = 1;
         loop {
             let frame = if let Some(msg) = self.snapshot.take() {
                 Some(msg)
             } else if let Some(feed) = &mut self.feed {
-                feed.rx.recv().await
+                feed.event_rx.recv().await
             } else {
                 None
             };
@@ -332,7 +339,7 @@ impl AiSubscription {
             }
             self.feed = None;
             tokio::time::sleep(Duration::from_secs(delay)).await;
-            if let Err(err) = self.attach().await {
+            if let Err(err) = self.attach_to_session_stream().await {
                 if err
                     .downcast_ref::<RemoteError>()
                     .is_some_and(|e| !matches!(e.code.as_str(), "network_error" | "busy"))

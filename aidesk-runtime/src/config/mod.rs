@@ -66,8 +66,8 @@ fn specified(is_set: bool, from: ConfigSource) -> ConfigSource {
 
 // Only serialize the redacted view below, never the live handles or raw paths.
 pub struct RuntimeConfig {
-    pub dir: ConfigValue<PathBuf>,
-    pub client: ConfigValue<AuthClient>,
+    pub data_dir: ConfigValue<PathBuf>,
+    pub auth_client: ConfigValue<AuthClient>,
     pub agent: AgentConfig,
     pub relay: ConfigValue<RelayOptions>,
     pub managed: ConfigValue<bool>,
@@ -105,20 +105,21 @@ fn path_id(path: &Path) -> String {
 }
 
 impl RuntimeConfig {
-    pub fn load(
+    /// 合并命令行、环境变量和默认值，校验启动配置并记录各项来源。
+    pub fn resolve_startup_config(
         matches: &ArgMatches,
         server: &str,
         data: Option<&Path>,
         no_proxy: bool,
         args: &HostArgs,
     ) -> Result<Self> {
-        let dir = std::path::absolute(aidesk_device::resolve_data_dir(data)?)?;
+        let data_dir = std::path::absolute(aidesk_device::resolve_data_dir(data)?)?;
         let mut http = ClientConfig::new(server.to_owned());
         http.use_proxy_env = !no_proxy;
         let timeout_secs = http.request_timeout.as_secs();
-        let client = AuthClient::new(http)?;
+        let auth_client = AuthClient::new(http)?;
         let stderr = flag("AIDESK_LOG_STDERR")?;
-        let agent = AgentConfig::load()?;
+        let agent = AgentConfig::load_from_environment()?;
         let (filter, filter_source) = match env::var("RUST_LOG") {
             Ok(value) => (value, Env),
             Err(env::VarError::NotPresent) => ("info".to_owned(), Builtin),
@@ -126,10 +127,10 @@ impl RuntimeConfig {
         };
         tracing_subscriber::EnvFilter::try_new(&filter)
             .map_err(|_| anyhow!("invalid RUST_LOG filter"))?;
-        let (relay, relay_source) = relay::load(&dir, args.relay.clone())?;
+        let (relay, relay_source) = relay::resolve_relay_config(&data_dir, args.relay.clone())?;
         Ok(Self {
-            dir: setting(dir, source(matches, "data_dir")),
-            client: setting(client, source(matches, "server")),
+            data_dir: setting(data_dir, source(matches, "data_dir")),
+            auth_client: setting(auth_client, source(matches, "server")),
             relay: setting(relay, relay_source),
             agent,
             managed: setting(args.managed, specified(args.managed, Cli)),
@@ -151,7 +152,7 @@ impl RuntimeConfig {
         host.remove("data_dir");
         host.insert(
             "data_dir_id".into(),
-            json!(self.dir.display(path_id(&self.dir.value))),
+            json!(self.data_dir.display(path_id(&self.data_dir.value))),
         );
         log
     }
@@ -190,14 +191,14 @@ impl RuntimeConfig {
         };
         json!({
             "host": {
-                "data_dir": self.dir.display(self.dir.value.to_string_lossy()),
+                "data_dir": self.data_dir.display(self.data_dir.value.to_string_lossy()),
                 "managed": self.managed,
                 "session_store": self.session_store.display(match self.session_store.value {
                     SessionBackend::File => "file", SessionBackend::Keyring => "keyring"
                 }),
             },
             "server": {
-                "url": self.client.display(self.client.value.server_origin()),
+                "url": self.auth_client.display(self.auth_client.value.server_origin()),
                 "timeout_secs": setting(self.timeout_secs,Builtin),
                 "proxy_env": self.proxy,
             },

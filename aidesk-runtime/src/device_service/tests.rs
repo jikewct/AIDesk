@@ -164,7 +164,7 @@ struct Fixture {
     api: Arc<Devices>,
     mock: Mock,
     store: Arc<MemorySessionStore>,
-    ipc: ipc::Server,
+    ipc: ipc::LocalIpcServer,
     http: JoinHandle<std::io::Result<()>>,
 }
 
@@ -180,7 +180,7 @@ impl Fixture {
         let mut config = ClientConfig::new(format!("http://{}", listener.local_addr()?));
         config.use_proxy_env = false;
         let service =
-            DeviceService::with_data_dir(AuthClient::new(config)?, store.clone(), dir.path())
+            DeviceService::initialize_from_data_dir(AuthClient::new(config)?, store.clone(), dir.path())
                 .await?;
         let identity = service.local_device_info();
         let mock = Mock {
@@ -233,8 +233,8 @@ impl Fixture {
             }))
             .with_state(mock.clone());
         let http = tokio::spawn(async move { axum::serve(listener, app).await });
-        let api = Arc::new(Devices::new(service));
-        let ipc = ipc::Server::start(
+        let api = Arc::new(Devices::initialize_from_device_service(service));
+        let ipc = ipc::LocalIpcServer::bind_and_start_listening(
             Arc::new(|line| Ok(format!("ok\t{line}"))),
             &identity.key_path,
             identity.endpoint_id,
@@ -242,7 +242,7 @@ impl Fixture {
                 api.clone(),
                 crate::runtime::initialize_permission_service(&api),
                 Default::default(),
-                crate::AgentConfig::load()?,
+                crate::AgentConfig::load_from_environment()?,
                 config_snapshot,
             )),
         )
@@ -554,7 +554,7 @@ async fn automatic_heartbeat_is_independent_of_binding_and_account_session() -> 
         f.mock.registrations.load(Ordering::SeqCst) == 1,
         "explicit unbinding was reversed"
     );
-    let service = f.api.service.lock().await;
+    let service = f.api.device_service.lock().await;
     ensure!(f.api.heartbeat_tick().await.unwrap_err().code == "busy");
     drop(service);
     f.mock.revoked.store(true, Ordering::SeqCst);
@@ -602,7 +602,7 @@ async fn automatic_heartbeat_retries_renews_and_stops_without_duplicate_writes()
     let f = Fixture::new().await?;
     f.login().await?;
     f.mock.unavailable.store(true, Ordering::SeqCst);
-    let worker = Heartbeat::start_with_timing(
+    let worker = Heartbeat::start_background_task_with_intervals(
         f.api.clone(),
         Duration::from_millis(30),
         Duration::from_millis(10),
@@ -655,9 +655,9 @@ async fn automatic_heartbeat_keeps_device_code_after_an_external_account_switch(
     f.mock.second_account.store(true, Ordering::SeqCst);
     let device = f.api.heartbeat_tick().await.unwrap();
     ensure!(device.device_code == CODE && device.online);
-    ensure!(f.api.service.lock().await.current_user().unwrap().username == "alice");
+    ensure!(f.api.device_service.lock().await.current_user().unwrap().username == "alice");
     f.api.refresh_account_peers().await;
-    ensure!(f.api.service.lock().await.current_user().unwrap().username == "bob");
+    ensure!(f.api.device_service.lock().await.current_user().unwrap().username == "bob");
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     Ok(())
 }
@@ -681,9 +681,9 @@ async fn first_start_enrolls_without_login_and_preserves_unbinding_across_restar
     let mut config = ClientConfig::new(&f.api.origin);
     config.use_proxy_env = false;
     let service =
-        DeviceService::with_data_dir(AuthClient::new(config)?, f.store.clone(), f.dir.path())
+        DeviceService::initialize_from_data_dir(AuthClient::new(config)?, f.store.clone(), f.dir.path())
             .await?;
-    let restarted = Devices::new(service);
+    let restarted = Devices::initialize_from_device_service(service);
     ensure!(restarted.heartbeat_tick().await.unwrap().device_code == CODE);
     restarted.refresh_account_peers().await;
     ensure!(!f.dir.path().join("registrations").exists());
@@ -772,7 +772,7 @@ async fn missing_device_reenrolls_with_the_original_key() -> Result<()> {
 
 #[tokio::test]
 async fn shared_sdk_contract() -> Result<()> {
-    use crate::runtime::transport::ai_stream::{read, write};
+    use crate::runtime::transport::ai_stream::{read_ai_frame, write_ai_frame};
 
     let cases: Value = serde_json::from_str(include_str!(
         "../../../docs/protocols/aidesk-runtime/ipc/v1.json"
@@ -819,14 +819,14 @@ async fn shared_sdk_contract() -> Result<()> {
         cases["missing"]["response"]
     );
 
-    let mut stream = ipc::Client::discover(&f.api.identity.key_path)?
-        .stream()
+    let mut stream = ipc::Client::load_connection_info_from_descriptor(&f.api.identity.key_path)?
+        .connect_authenticated_stream()
         .await?;
     let mut old = cases["connect"]["request"].clone();
     old["params"]["protocol"] = json!(1);
-    write(&mut stream, &old, 65536).await?;
+    write_ai_frame(&mut stream, &old, 65536).await?;
     assert_eq!(
-        read(&mut stream, ipc::LIMIT).await?["error"]["code"],
+        read_ai_frame(&mut stream, ipc::LIMIT).await?["error"]["code"],
         "unsupported_version"
     );
     assert!(
@@ -838,13 +838,13 @@ async fn shared_sdk_contract() -> Result<()> {
                 .as_str()
                 .is_some_and(|m| m.starts_with("ai.") && m != "ai.connect"))
     );
-    let mut stream = ipc::Client::discover(&f.api.identity.key_path)?
-        .stream()
+    let mut stream = ipc::Client::load_connection_info_from_descriptor(&f.api.identity.key_path)?
+        .connect_authenticated_stream()
         .await?;
-    write(&mut stream, &cases["connect"]["request"], 65536).await?;
+    write_ai_frame(&mut stream, &cases["connect"]["request"], 65536).await?;
     let mut expected = cases["connect"]["response"].clone();
     expected["result"]["endpoint_id"] = json!(f.mock.endpoint);
-    assert_eq!(read(&mut stream, ipc::LIMIT).await?, expected);
+    assert_eq!(read_ai_frame(&mut stream, ipc::LIMIT).await?, expected);
     drop(stream);
     f.ipc.stop().await;
     Ok(())

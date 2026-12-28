@@ -10,7 +10,7 @@ impl RuntimeClient {
         RemoteService {
             resolver: self,
             key: &self.identity().key_path,
-            request: self.node_request(),
+            request: self.create_rc_node_request_callback(),
         }
     }
 }

@@ -38,8 +38,8 @@ fn select(cli: Option<String>, env: Option<OsString>) -> Result<(RelayUrl, Confi
     Ok((url, source))
 }
 
-pub(super) fn load(
-    dir: &std::path::Path,
+pub(super) fn resolve_relay_config(
+    data_dir: &std::path::Path,
     cli: Option<String>,
 ) -> Result<(RelayOptions, ConfigSource)> {
     let (url, source) = select(cli, std::env::var_os("AIDESK_RELAY_URL"))?;
@@ -48,7 +48,7 @@ pub(super) fn load(
         Env => |e| report(e, Env),
         _ => |e| report(e, Builtin),
     };
-    let relay = RelayOptions::load(&dir.join("device.key"), url, source != Builtin, notify)?;
+    let relay = RelayOptions::load(&data_dir.join("device.key"), url, source != Builtin, notify)?;
     let source = if relay.saved() { Local } else { source };
     Ok((relay, source))
 }

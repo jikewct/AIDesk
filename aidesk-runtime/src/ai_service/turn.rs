@@ -1,4 +1,4 @@
-//! One accepted turn owns the lease and concurrency permit through final publication.
+//! 每个已受理轮次持有会话租约和并发名额，直到最终事件发布。
 use super::*;
 use tokio::sync::OwnedSemaphorePermit;
 use tracing::Instrument;
@@ -12,6 +12,7 @@ pub(super) struct Task {
     pub(super) _permit: OwnedSemaphorePermit,
 }
 impl Task {
+    /// 启动提供方任务，依次记录流式输出并通知订阅方，最终根据执行结果结束轮次。
     pub(super) async fn run(self, input: provider::Input) {
         let started = std::time::Instant::now();
         let mut first = true;

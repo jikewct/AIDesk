@@ -7,7 +7,13 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
+    /// 兼容原有的配置加载入口。
     pub fn load() -> anyhow::Result<Self> {
+        Self::load_from_environment()
+    }
+
+    /// 读取 Agent 可执行文件路径和账号访问配置。
+    pub fn load_from_environment() -> anyhow::Result<Self> {
         let account_codex = match env::var("AIDESK_ALLOW_ACCOUNT_CODEX").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),

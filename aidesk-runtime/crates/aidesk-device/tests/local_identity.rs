@@ -18,7 +18,7 @@ async fn device_service_initializes_offline_and_reuses_identity_after_logout_and
     let data_dir = root.path().join("runtime");
     let store = Arc::new(MemorySessionStore::default());
     let mut service =
-        DeviceService::with_data_dir(client("http://127.0.0.1:9")?, store.clone(), &data_dir)
+        DeviceService::initialize_from_data_dir(client("http://127.0.0.1:9")?, store.clone(), &data_dir)
             .await?;
     let first = service.local_device_info();
     ensure!(service.current_user().is_none());
@@ -36,15 +36,19 @@ async fn device_service_initializes_offline_and_reuses_identity_after_logout_and
     service.logout().await?;
     ensure!(service.local_device_info() == first);
     drop(service);
+    // 旧入口与新入口必须复用同一份本机身份。
+    let legacy = DeviceService::with_data_dir(client("http://127.0.0.1:9")?, store.clone(), &data_dir).await?;
+    ensure!(legacy.local_device_info() == first);
+    drop(legacy);
     let restarted =
-        DeviceService::with_data_dir(client("https://other-server.example")?, store, &data_dir)
+        DeviceService::initialize_from_data_dir(client("https://other-server.example")?, store, &data_dir)
             .await?;
     ensure!(restarted.local_device_info() == first);
     ensure!(
         fs::read(&first.key_path)? == original,
         "identity changed across logout or server change"
     );
-    let other = DeviceService::with_data_dir(
+    let other = DeviceService::initialize_from_data_dir(
         client("http://127.0.0.1:9")?,
         Arc::new(MemorySessionStore::default()),
         root.path().join("other"),

@@ -37,8 +37,8 @@ pub(super) const VIEW_UNAVAILABLE: &str = "view requires a desktop build: cargo 
 pub(super) fn execute_view(context: RemoteContext<'_>, args: ViewArgs) -> Result<i32> {
     #[cfg(feature = "desktop")]
     {
-        let (client, device) = context.resolve(&args.device_code)?;
-        args.open_viewer(client, &device.endpoint_id, &device.name)
+        let (runtime_client, remote_device) = context.resolve(&args.device_code)?;
+        args.open_viewer(runtime_client, &remote_device.endpoint_id, &remote_device.name)
     }
 
     #[cfg(not(feature = "desktop"))]
@@ -61,7 +61,7 @@ mod viewer {
 
     impl ViewArgs {
         /// 用目标名称、端点和本机身份构造 Viewer 参数，保留脚本及日志路径的原始编码。
-        pub(super) fn open_viewer(self, client: RuntimeClient, endpoint_id: &str, name: &str) -> Result<i32> {
+        pub(super) fn open_viewer(self, runtime_client: RuntimeClient, endpoint_id: &str, name: &str) -> Result<i32> {
             let options = aidesk_runtime::ViewOptions {
                 view_only: self.view_only,
                 addr: self.addr,
@@ -73,13 +73,13 @@ mod viewer {
                 ..Default::default()
             };
             let mut args = vec![std::ffi::OsString::from("view")];
-            args.extend(options.arguments(endpoint_id, name, &client.identity().key_path));
+            args.extend(options.arguments(endpoint_id, name, &runtime_client.identity().key_path));
             for (flag, path) in [("--csv", self.csv), ("--script", self.script)] {
                 if let Some(path) = path {
                     args.extend([flag.into(), path.into_os_string()]);
                 }
             }
-            client.view(aidesk_rc::EmbeddedView::try_parse_from(args)?)?;
+            runtime_client.view(aidesk_rc::EmbeddedView::try_parse_from(args)?)?;
             Ok(0)
         }
     }
@@ -103,11 +103,11 @@ mod viewer {
         let arguments = &arguments[usize::from(managed)..];
         let command = aidesk_rc::EmbeddedView::try_parse_from(std::iter::once(std::ffi::OsString::from("view")).chain(arguments.iter().cloned()))?;
         anyhow::ensure!(!managed || !command.uses_stdin(), "managed viewer reserves stdin for parent lifetime");
-        let client = RuntimeClient::connect_using_device_key_path(command.key()?.to_owned())?;
+        let runtime_client = RuntimeClient::connect_using_device_key_path(command.key()?.to_owned())?;
         if managed {
             aidesk_rc::embedded::watch_viewer_parent()?;
         }
-        client.view(command)?;
+        runtime_client.view(command)?;
         Ok(0)
     }
 

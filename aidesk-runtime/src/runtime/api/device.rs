@@ -1,4 +1,4 @@
-//! Versioned account/device requests on the Runtime's authenticated IPC.
+//! 将已通过本机鉴权的账号和设备请求转换为业务操作。
 use super::ApiError;
 use crate::device_service::Operation;
 use aidesk_device::Error;
@@ -82,6 +82,7 @@ pub(crate) fn validate_code(code: &str) -> std::result::Result<(), ApiError> {
 }
 
 impl Operation {
+    /// 按方法解析账号凭据、设备码或空参数，校验通过后才进入设备服务。
     pub(super) fn parse(method: &str, value: Value) -> std::result::Result<Self, ApiError> {
         let op = match method {
             "device.identity" => {

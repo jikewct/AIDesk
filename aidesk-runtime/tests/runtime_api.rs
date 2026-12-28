@@ -25,7 +25,7 @@ async fn cli_uses_host_configuration_and_shared_session_for_remote_targets() -> 
     config.use_proxy_env = false;
     let client = AuthClient::new(config)?;
     let store = Arc::new(MemorySessionStore::default());
-    let service = DeviceService::with_data_dir(client.clone(), store.clone(), dir.path()).await?;
+    let service = DeviceService::initialize_from_data_dir(client.clone(), store.clone(), dir.path()).await?;
     let user =
         json!({"id":"1","username":"alice","role":"user","status":"active","created_at":"now"});
     let device = json!({"id":"1","device_code":"0123456789","name":"Local","platform":"linux",

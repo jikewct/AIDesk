@@ -127,14 +127,14 @@ fn create_async_runtime() -> Result<Runtime> {
 
 /// 业务命令共用一次 Host 身份核验，登录与注册在连接成功后才读取密码。
 async fn execute_host_client_command(cli: Cli) -> Result<()> {
-    let client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref()).await?;
+    let runtime_client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref()).await?;
     match cli.command {
-        Command::Project(args) => project::execute_command(&client, args).await,
-        Command::Ai(args) => ai::execute_command(&client, args).await,
-        Command::Account(command) => account::execute_command(&client, command).await,
-        Command::Status => host::execute_runtime_status(&client).await,
-        Command::HostStatus => host::execute_host_status(&client).await,
-        Command::Device(command) => device::execute_command(&client, command).await,
+        Command::Project(args) => project::execute_command(&runtime_client, args).await,
+        Command::Ai(args) => ai::execute_command(&runtime_client, args).await,
+        Command::Account(command) => account::execute_command(&runtime_client, command).await,
+        Command::Status => host::execute_runtime_status(&runtime_client).await,
+        Command::HostStatus => host::execute_host_status(&runtime_client).await,
+        Command::Device(command) => device::execute_command(&runtime_client, command).await,
         _ => unreachable!("command already handled before Host client dispatch"),
     }
 }

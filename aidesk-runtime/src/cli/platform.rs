@@ -36,8 +36,8 @@ fn requires_desktop_bridge(command: &Command) -> bool {
 pub(super) fn execute_lobby(runtime: &Runtime, data_dir: Option<&Path>) -> Result<()> {
     #[cfg(feature = "desktop")]
     {
-        let client = runtime.block_on(super::RuntimeClient::connect_to_local_host(data_dir))?;
-        aidesk_runtime::lobby::run(runtime, client)
+        let runtime_client = runtime.block_on(super::RuntimeClient::connect_to_local_host(data_dir))?;
+        aidesk_runtime::lobby::run(runtime, runtime_client)
     }
 
     #[cfg(not(feature = "desktop"))]

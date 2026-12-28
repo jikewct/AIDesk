@@ -1,4 +1,4 @@
-//! Cursor domains are independent. Authorization is always checked before lookup.
+//! 不同查询范围的游标独立使用，先授权再查找历史记录。
 use super::{ApiError, ai::*};
 use aidesk_storage::history::View;
 use serde_json::{Value as V, json};
@@ -74,6 +74,7 @@ pub(super) fn detail(v: &View, p: &V) -> Result<V> {
     }
     Ok(json!({"item":item,"detail":detail}))
 }
+/// 从已鉴权的会话视图中按查询方向和游标截取历史窗口。
 pub(super) fn history(v: &View, p: &V, scope: &str, cursor: &str) -> Result<V> {
     let limit = num(p, "limit", 10, 1, 50)?;
     let il = num(p, "item_limit", 50, 1, 100)?;

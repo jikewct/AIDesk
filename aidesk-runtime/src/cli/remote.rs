@@ -28,10 +28,10 @@ pub(super) struct RemoteContext<'a> {
 impl RemoteContext<'_> {
     pub(super) fn resolve(self, code: &str) -> Result<(RuntimeClient, RemoteTarget)> {
         ensure!(code.len() == 10 && code.bytes().all(|b| b.is_ascii_digit()), "device code must contain exactly 10 digits");
-        let client = self.runtime.block_on(RuntimeClient::connect_to_local_host(self.data_dir))?;
-        let device = self.runtime.block_on(client.remote().resolve(code))?;
+        let runtime_client = self.runtime.block_on(RuntimeClient::connect_to_local_host(self.data_dir))?;
+        let remote_device = self.runtime.block_on(runtime_client.remote().resolve(code))?;
         drop(self.runtime);
-        Ok((client, device))
+        Ok((runtime_client, remote_device))
     }
 }
 

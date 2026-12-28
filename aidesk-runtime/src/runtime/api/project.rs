@@ -47,7 +47,7 @@ impl Operation {
     /// 本地与远端请求在此汇合。按操作确定权限和资源，授权通过后再进入阻塞线程访问存储。
     pub(crate) async fn authorize_and_execute_project_operation(
         self,
-        api: &RuntimeApi,
+        runtime_api: &RuntimeApi,
         subject: Subject<'_>,
     ) -> Result<Value, ApiError> {
         use Operation::*;
@@ -71,12 +71,12 @@ impl Operation {
                 (Permission::SessionDelete, Resource::Session(session_id))
             }
         };
-        api.permissions
+        runtime_api.permission_service
             .require(PermissionRequest::new(&subject, action).resource(resource))?;
-        let projects = api.projects.clone();
+        let project_service = runtime_api.project_service.clone();
         let span = tracing::Span::current();
         tokio::task::spawn_blocking(move || {
-            span.in_scope(|| self.execute_project_storage_operation(&projects))
+            span.in_scope(|| self.execute_project_storage_operation(&project_service))
         })
         .await
         .map_err(|_| {
@@ -89,36 +89,36 @@ impl Operation {
     /// 调用目标设备的项目服务，删除成功时按协议返回空值。
     fn execute_project_storage_operation(
         self,
-        service: &ProjectService,
+        project_service: &ProjectService,
     ) -> Result<Value, ApiError> {
         use Operation::*;
         Ok(match self {
-            Open { path } => json!(service.open(path)?),
-            List {} => json!(service.list()?),
-            Get { project_id } => json!(service.get(project_id)?),
-            Rename { project_id, name } => json!(service.rename(project_id, name)?),
+            Open { path } => json!(project_service.open(path)?),
+            List {} => json!(project_service.list()?),
+            Get { project_id } => json!(project_service.get(project_id)?),
+            Rename { project_id, name } => json!(project_service.rename(project_id, name)?),
             Remove { project_id } => {
-                service.remove(project_id)?;
+                project_service.remove(project_id)?;
                 Value::Null
             }
             CreateSession { project_id, title } => {
-                json!(service.create_session(project_id, title)?)
+                json!(project_service.create_session(project_id, title)?)
             }
-            ListSessions { project_id } => json!(service.list_sessions(project_id)?),
+            ListSessions { project_id } => json!(project_service.list_sessions(project_id)?),
             GetSession {
                 project_id,
                 session_id,
-            } => json!(service.get_session(project_id, session_id)?),
+            } => json!(project_service.get_session(project_id, session_id)?),
             RenameSession {
                 project_id,
                 session_id,
                 title,
-            } => json!(service.rename_session(project_id, session_id, title)?),
+            } => json!(project_service.rename_session(project_id, session_id, title)?),
             RemoveSession {
                 project_id,
                 session_id,
             } => {
-                service.remove_session(project_id, session_id)?;
+                project_service.remove_session(project_id, session_id)?;
                 Value::Null
             }
         })

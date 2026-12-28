@@ -9,7 +9,7 @@ pub use aidesk_types::{
     TokenUsage, Turn,
 };
 pub struct AiClient<'a> {
-    client: &'a RuntimeClient,
+    runtime_client: &'a RuntimeClient,
     code: Option<&'a str>,
     expected: Option<&'a str>,
 }
@@ -22,7 +22,7 @@ pub struct Chat<'a> {
 impl RuntimeClient {
     pub fn ai<'a>(&'a self, code: Option<&'a str>) -> AiClient<'a> {
         AiClient {
-            client: self,
+            runtime_client: self,
             code,
             expected: None,
         }
@@ -40,12 +40,13 @@ impl<'a> AiClient<'a> {
             session,
         }
     }
+    /// 按目标复用双向连接，通过请求 ID 区分并发调用的响应。
     async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
         let target = crate::runtime::client::subscription::Target::new(self.code, self.expected);
         let connection = self
-            .client
+            .runtime_client
             .connections
-            .connect(self.client, &target)
+            .connect(self.runtime_client, &target)
             .await?;
         Ok(serde_json::from_value(
             connection.call(method, params).await?,
@@ -65,8 +66,8 @@ impl<'a> AiClient<'a> {
 }
 impl Chat<'_> {
     pub async fn subscribe(&self, cursor: Option<String>) -> Result<crate::AiSubscription> {
-        crate::AiSubscription::new(
-            self.ai.client.clone(),
+        crate::AiSubscription::subscribe_to_session(
+            self.ai.runtime_client.clone(),
             crate::runtime::client::subscription::Target::new(self.ai.code, self.ai.expected),
             self.project,
             self.session,
@@ -74,6 +75,7 @@ impl Chat<'_> {
         )
         .await
     }
+    /// 为会话命令统一补齐项目和会话 ID，再复用目标设备的 AI 连接。
     async fn call<T: DeserializeOwned>(&self, method: &str, mut params: Value) -> Result<T> {
         params["project_id"] = json!(self.project);
         params["session_id"] = json!(self.session);

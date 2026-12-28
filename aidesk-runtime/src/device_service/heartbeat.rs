@@ -34,25 +34,26 @@ impl Default for Status {
 pub(crate) struct Heartbeat(Mutex<Option<(watch::Sender<bool>, JoinHandle<()>)>>);
 
 impl Heartbeat {
-    pub(crate) fn start(devices: Arc<Devices>) -> Self {
-        Self::start_with_timing(devices, PERIOD, RETRY)
+    /// 启动心跳循环，立即上报一次，后续根据上报结果选择正常间隔或退避重试。
+    pub(crate) fn start_background_task(device_manager: Arc<Devices>) -> Self {
+        Self::start_background_task_with_intervals(device_manager, PERIOD, RETRY)
     }
 
-    pub(super) fn start_with_timing(
-        devices: Arc<Devices>,
+    pub(super) fn start_background_task_with_intervals(
+        device_manager: Arc<Devices>,
         period: Duration,
         retry: Duration,
     ) -> Self {
-        devices.set_heartbeat_status(Status {
+        device_manager.set_heartbeat_status(Status {
             state: "starting".into(),
             ..Default::default()
         });
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let heartbeat_task = tokio::spawn(async move {
             let mut backoff = retry;
-            while !*stopped.borrow() {
-                let result = devices.heartbeat_tick().await;
-                let previous = devices.heartbeat_status();
+            while !*shutdown_rx.borrow() {
+                let result = device_manager.heartbeat_tick().await;
+                let previous = device_manager.heartbeat_status();
                 let mut status = Status {
                     last_success_at: previous.last_success_at,
                     // The service updates the device code under its own lock.
@@ -96,36 +97,36 @@ impl Heartbeat {
                         tracing::info!(state=%status.state, "device.heartbeat");
                     }
                 }
-                devices.set_heartbeat_status(status);
-                if *stopped.borrow() {
+                device_manager.set_heartbeat_status(status);
+                if *shutdown_rx.borrow() {
                     break;
                 }
                 tokio::select! {
-                    _ = stopped.changed() => break,
+                    _ = shutdown_rx.changed() => break,
                     _ = tokio::time::sleep(delay) => {},
                 }
             }
-            let mut status = devices.heartbeat_status();
+            let mut status = device_manager.heartbeat_status();
             status.state = "stopped".into();
             status.device_code = None;
-            devices.set_heartbeat_status(status);
+            device_manager.set_heartbeat_status(status);
         });
-        Self(Mutex::new(Some((stop, task))))
+        Self(Mutex::new(Some((shutdown_tx, heartbeat_task))))
     }
 
     pub(crate) async fn stop(&self) {
         let worker = self.0.lock().unwrap().take();
-        if let Some((stop, task)) = worker {
-            let _ = stop.send(true);
-            let _ = task.await;
+        if let Some((shutdown_tx, heartbeat_task)) = worker {
+            let _ = shutdown_tx.send(true);
+            let _ = heartbeat_task.await;
         }
     }
 }
 
 impl Drop for Heartbeat {
     fn drop(&mut self) {
-        if let Some((stop, _)) = self.0.lock().unwrap().take() {
-            let _ = stop.send(true);
+        if let Some((shutdown_tx, _)) = self.0.lock().unwrap().take() {
+            let _ = shutdown_tx.send(true);
         }
     }
 }

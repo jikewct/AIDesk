@@ -132,7 +132,7 @@ async fn service_restores_session_fetches_pages_and_clears_revoked_state() -> Re
         let store = Arc::new(MemorySessionStore::default());
         let client = server.client()?;
         let scope = client.server_origin().to_owned();
-        let mut service = DeviceService::with_data_dir(
+        let mut service = DeviceService::initialize_from_data_dir(
             client.clone(),
             store.clone(),
             tempfile::tempdir()?.path(),
@@ -146,7 +146,7 @@ async fn service_restores_session_fetches_pages_and_clears_revoked_state() -> Re
             Err(Error::AlreadyAuthenticated)
         ));
         let mut restored =
-            DeviceService::with_data_dir(client, store.clone(), tempfile::tempdir()?.path())
+            DeviceService::initialize_from_data_dir(client, store.clone(), tempfile::tempdir()?.path())
                 .await?;
         ensure!(
             restored.restore_session().await?.is_some()
@@ -197,7 +197,7 @@ async fn invalid_challenge_is_not_signed_or_submitted() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let key = dir.path().join("device.key");
         std::fs::write(&key, [7; 32])?;
-        let mut service = DeviceService::with_data_dir(
+        let mut service = DeviceService::initialize_from_data_dir(
             server.client()?,
             Arc::new(MemorySessionStore::default()),
             dir.path(),
@@ -299,7 +299,7 @@ async fn failed_credential_save_revokes_the_new_session() -> Result<()> {
         );
     let mut server = Server::start(app).await?;
     let result = async {
-        let mut service = DeviceService::with_data_dir(
+        let mut service = DeviceService::initialize_from_data_dir(
             server.client()?,
             Arc::new(FailingStore),
             tempfile::tempdir()?.path(),

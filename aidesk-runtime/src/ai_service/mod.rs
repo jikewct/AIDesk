@@ -177,14 +177,17 @@ impl AIService {
             shutdown: CancellationToken::new(),
         }
     }
-    pub(crate) async fn stopped(&self) {
+    /// 等待关闭请求，供 AI 流结束读写循环。
+    pub(crate) async fn wait_for_shutdown_request(&self) {
         self.shutdown.cancelled().await
     }
-    pub fn stop(&self) {
+    /// 仅发出取消信号，不等待正在执行的任务结束。
+    pub fn request_shutdown(&self) {
         self.shutdown.cancel();
     }
-    pub async fn drain(&self) {
-        self.stop();
+    /// 等待所有并发许可归还，再清理 Agent 进程池。
+    pub async fn shutdown_and_wait_for_completion(&self) {
+        self.request_shutdown();
         let _all = self.permits.acquire_many(CONCURRENCY).await;
         self.pool.drain().await;
     }
@@ -218,6 +221,7 @@ impl AIService {
         }
         result
     }
+    /// 在会话锁内处理配置、状态、取消和发送。发送只负责受理，推理交给后台任务。
     pub(crate) fn handle(
         self: &Arc<Self>,
         op: &Operation,
@@ -334,6 +338,7 @@ impl AIService {
                 }
                 validate_config(model.as_deref(), reasoning_effort.as_deref())?;
                 let mut file = file.ok_or_else(failed)?;
+                // 重复的轮次 ID 必须匹配原始输入和选项，匹配时返回已有状态，避免重复执行。
                 if let Some(old) = j.accepted(&mut file, *turn_id)? {
                     let original = old.overrides.unwrap_or(AiConfig {
                         model: old.model,
@@ -374,6 +379,7 @@ impl AIService {
                     .clone()
                     .try_acquire_owned()
                     .map_err(|_| busy())?;
+                // 先取得并发名额和会话租约，再记录受理事件。后台任务持有两者直到发布终态。
                 let lease = self.sessions.acquire_session(p, s, kind.name())?;
                 let mut accepted = event(j, *turn_id, "turn.accepted");
                 accepted.text = Some(text.clone());

@@ -27,7 +27,7 @@ pub use aidesk_rc::{
 pub use device_service::heartbeat::Status as HeartbeatStatus;
 pub use project_service::{AiSession, Project};
 pub use remote_service::*;
-pub use runtime::{Host, client::*};
+pub use runtime::{Host, HostStartupOptions, client::*};
 #[cfg(feature = "desktop")]
 pub mod lobby;
 

@@ -13,7 +13,7 @@ struct Snapshot {
 }
 
 pub(crate) struct Devices {
-    service: Mutex<DeviceService>,
+    device_service: Mutex<DeviceService>,
     requests: Mutex<()>,
     pub(crate) peers_changed: tokio::sync::Notify,
     identity: LocalDeviceInfo,
@@ -24,18 +24,19 @@ pub(crate) struct Devices {
 }
 
 impl Devices {
-    pub(crate) fn new(service: DeviceService) -> Self {
-        let identity = service.local_device_info();
-        let origin = service.server_origin().to_owned();
+    /// 从设备服务建立共享状态快照，后续账号操作与心跳共用该服务。
+    pub(crate) fn initialize_from_device_service(device_service: DeviceService) -> Self {
+        let identity = device_service.local_device_info();
+        let origin = device_service.server_origin().to_owned();
         Self {
             snapshot: std::sync::RwLock::new(Snapshot {
-                user: service.current_user().cloned(),
+                user: device_service.current_user().cloned(),
                 heartbeat: crate::HeartbeatStatus {
-                    device_code: service.local_device().map(|d| d.device_code.clone()),
+                    device_code: device_service.local_device().map(|d| d.device_code.clone()),
                     ..Default::default()
                 },
             }),
-            service: Mutex::new(service),
+            device_service: Mutex::new(device_service),
             requests: Mutex::new(()),
             peers_changed: tokio::sync::Notify::new(),
 
@@ -94,27 +95,27 @@ impl Devices {
                 ServiceError::new("busy", "Another account or device request is in progress")
             })?
         };
-        let mut service = self.service.lock().await;
+        let mut device_service = self.device_service.lock().await;
         match operation {
             Operation::DeviceCode => {
-                let code = service.get_device_code().await?;
+                let code = device_service.get_device_code().await?;
                 self.snapshot.write().unwrap().heartbeat.device_code = Some(code.clone());
                 Ok(json!({"device_code": code}))
             }
-            Operation::Heartbeat => Ok(json!(self.report_presence(&mut service).await?)),
-            Operation::Register(p) => Ok(json!(service.register(&p.username, &p.password).await?)),
+            Operation::Heartbeat => Ok(json!(self.report_presence(&mut device_service).await?)),
+            Operation::Register(p) => Ok(json!(device_service.register(&p.username, &p.password).await?)),
             _ => {
                 let may_enroll = matches!(operation, Operation::Login(_) | Operation::BindDevice);
                 let refresh = matches!(
                     operation,
                     Operation::List | Operation::Directory | Operation::Restore | Operation::Me
                 );
-                let result = self.account_request(&mut service, operation).await;
-                self.update_account(&service, may_enroll);
+                let result = self.account_request(&mut device_service, operation).await;
+                self.update_account(&device_service, may_enroll);
                 if may_enroll && result.is_ok() {
                     self.peers_changed.notify_one();
                 }
-                if service.current_user().is_none()
+                if device_service.current_user().is_none()
                     || (refresh && result.is_err())
                     || result
                         .as_ref()
@@ -130,13 +131,13 @@ impl Devices {
     /// 登录和登出直接处理凭据。其余操作先恢复或同步账号，会话切换时撤销旧成员。
     async fn account_request(
         &self,
-        service: &mut DeviceService,
+        device_service: &mut DeviceService,
         operation: Operation,
     ) -> std::result::Result<Value, ServiceError> {
-        let previous = service.current_user().map(|u| u.id.clone());
+        let previous = device_service.current_user().map(|u| u.id.clone());
         if let Operation::Login(p) = operation {
-            let result = service.login(&p.username, &p.password).await;
-            if previous.as_deref() != service.current_user().map(|u| u.id.as_str()) {
+            let result = device_service.login(&p.username, &p.password).await;
+            if previous.as_deref() != device_service.current_user().map(|u| u.id.as_str()) {
                 self.sync_account_peers(&[])?;
             }
             // 登录成功后绑定仍可能失败，分别返回账号信息与绑定结果。
@@ -148,13 +149,13 @@ impl Devices {
             }));
         }
         if matches!(operation, Operation::Logout) {
-            service.logout().await?;
+            device_service.logout().await?;
             return Ok(Value::Null);
         }
         let user = if matches!(operation, Operation::Restore | Operation::Me) {
-            service.restore_session().await?
+            device_service.restore_session().await?
         } else {
-            service.sync_session().await?
+            device_service.sync_session().await?
         };
         if previous.as_deref() != user.map(|u| u.id.as_str()) {
             self.sync_account_peers(&[])?;
@@ -163,23 +164,23 @@ impl Devices {
             Operation::Restore => Ok(json!({"authenticated": user.is_some(), "user": user})),
             _ if user.is_none() => Err(Error::NotAuthenticated.into()),
             Operation::Me => Ok(json!(user)),
-            Operation::BindDevice => Ok(json!(service.bind_device().await?)),
+            Operation::BindDevice => Ok(json!(device_service.bind_device().await?)),
             Operation::List | Operation::Directory => {
-                let devices = service.list_devices().await?;
+                let devices = device_service.list_devices().await?;
                 self.sync_directory_peers(&devices)?;
                 if matches!(operation, Operation::Directory) {
-                    Ok(json!({"user": service.current_user(), "devices": devices}))
+                    Ok(json!({"user": device_service.current_user(), "devices": devices}))
                 } else {
                     Ok(json!(devices))
                 }
             }
-            Operation::Get(p) => Ok(json!(service.device(&p.device_code).await?)),
+            Operation::Get(p) => Ok(json!(device_service.device(&p.device_code).await?)),
             Operation::Rename(p) => {
-                Ok(json!(service.rename_device(&p.device_code, &p.name).await?))
+                Ok(json!(device_service.rename_device(&p.device_code, &p.name).await?))
             }
             Operation::Unbind(p) => {
                 // 先清空成员再触发刷新，避免解绑后继续使用旧目录授权。
-                service.unbind_device(&p.device_code).await?;
+                device_service.unbind_device(&p.device_code).await?;
                 self.sync_account_peers(&[])?;
                 self.peers_changed.notify_one();
                 Ok(Value::Null)
@@ -204,40 +205,40 @@ impl Devices {
     pub(crate) async fn heartbeat_tick(
         &self,
     ) -> std::result::Result<aidesk_device::Device, ServiceError> {
-        let mut service = self.service.try_lock().map_err(|_| {
+        let mut device_service = self.device_service.try_lock().map_err(|_| {
             ServiceError::new("busy", "Another account or device request is in progress")
         })?;
-        self.report_presence(&mut service).await
+        self.report_presence(&mut device_service).await
     }
 
     async fn report_presence(
         &self,
-        service: &mut DeviceService,
+        device_service: &mut DeviceService,
     ) -> std::result::Result<aidesk_device::Device, ServiceError> {
-        let result = service.heartbeat().await;
+        let result = device_service.heartbeat().await;
         self.snapshot.write().unwrap().heartbeat.device_code =
-            service.local_device().map(|d| d.device_code.clone());
+            device_service.local_device().map(|d| d.device_code.clone());
         result.map_err(Into::into)
     }
 
-    fn update_account(&self, service: &DeviceService, may_enroll: bool) {
+    fn update_account(&self, device_service: &DeviceService, may_enroll: bool) {
         let mut state = self.snapshot.write().unwrap();
-        state.user = service.current_user().cloned();
+        state.user = device_service.current_user().cloned();
         // Directory reads and session changes do not own the device identity.
         if may_enroll {
-            state.heartbeat.device_code = service.local_device().map(|d| d.device_code.clone());
+            state.heartbeat.device_code = device_service.local_device().map(|d| d.device_code.clone());
         }
     }
 
     /// Revalidate remote-control membership even when the lobby is closed.
     /// 后台更新账号设备成员，供远端授权和节点会话管理使用。
     pub(crate) async fn refresh_account_peers(&self) {
-        let mut service = self.service.lock().await;
-        let devices = match service.sync_session().await {
-            Ok(Some(_)) => service.list_devices().await.ok(),
+        let mut device_service = self.device_service.lock().await;
+        let devices = match device_service.sync_session().await {
+            Ok(Some(_)) => device_service.list_devices().await.ok(),
             _ => None,
         };
-        self.update_account(&service, false);
+        self.update_account(&device_service, false);
         if let Err(e) = self.sync_directory_peers(devices.as_deref().unwrap_or_default()) {
             tracing::warn!(error_code = e.code, "device.peer_sync_failed");
         }

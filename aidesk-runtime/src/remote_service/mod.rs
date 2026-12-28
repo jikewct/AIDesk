@@ -1,4 +1,4 @@
-//! Account device codes are resolved afresh for each operation.
+//! 每次远控操作都重新解析账号设备码。
 use crate::{ExecResult, ShellKind};
 use anyhow::{Result, ensure};
 
@@ -48,6 +48,7 @@ impl RemoteService<'_> {
         Ok(device)
     }
 
+    /// 从当前账号目录读取设备并核对设备码，返回本次操作使用的端点和显示名称。
     pub async fn resolve(&self, device_code: &str) -> Result<RemoteTarget> {
         let device = self.device(device_code).await?;
         Ok(RemoteTarget {

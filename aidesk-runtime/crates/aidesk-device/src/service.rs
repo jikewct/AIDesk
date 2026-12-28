@@ -14,8 +14,8 @@ pub struct LoginResult {
 }
 
 pub struct DeviceService {
-    client: AuthClient,
-    store: Arc<dyn SessionStore>,
+    auth_client: AuthClient,
+    session_store: Arc<dyn SessionStore>,
     session: Option<Session>,
     identity: DeviceIdentity,
     key_path: PathBuf,
@@ -23,26 +23,43 @@ pub struct DeviceService {
 }
 
 impl DeviceService {
-    /// Load or create the local key without contacting the server.
-    pub async fn new(client: AuthClient, store: Arc<dyn SessionStore>) -> Result<Self, Error> {
-        Self::with_data_dir(client, store, default_data_dir()?).await
+    /// 兼容旧调用方，使用默认数据目录。
+    pub async fn new(auth_client: AuthClient, session_store: Arc<dyn SessionStore>) -> Result<Self, Error> {
+        Self::initialize_from_default_data_dir(auth_client, session_store).await
     }
 
-    /// Use a separate data directory for each local identity.
+    /// 从默认数据目录加载或创建设备身份。
+    pub async fn initialize_from_default_data_dir(
+        auth_client: AuthClient,
+        session_store: Arc<dyn SessionStore>,
+    ) -> Result<Self, Error> {
+        Self::initialize_from_data_dir(auth_client, session_store, default_data_dir()?).await
+    }
+
+    /// 兼容旧调用方，初始化逻辑统一由 initialize_from_data_dir 实现。
     pub async fn with_data_dir(
-        client: AuthClient,
-        store: Arc<dyn SessionStore>,
-        dir: impl Into<PathBuf>,
+        auth_client: AuthClient,
+        session_store: Arc<dyn SessionStore>,
+        data_dir: impl Into<PathBuf>,
+    ) -> Result<Self, Error> {
+        Self::initialize_from_data_dir(auth_client, session_store, data_dir).await
+    }
+
+    /// 在阻塞线程中加载或创建 device.key，不访问账号服务器，也不恢复登录会话。
+    pub async fn initialize_from_data_dir(
+        auth_client: AuthClient,
+        session_store: Arc<dyn SessionStore>,
+        data_dir: impl Into<PathBuf>,
     ) -> Result<Self, Error> {
         let key_path =
-            std::path::absolute(dir.into().join("device.key")).map_err(IdentityError::from)?;
+            std::path::absolute(data_dir.into().join("device.key")).map_err(IdentityError::from)?;
         let path = key_path.clone();
         let identity = tokio::task::spawn_blocking(move || DeviceIdentity::load_or_create(path))
             .await
             .map_err(|_| IdentityError::InitializationFailed)??;
         Ok(Self {
-            client,
-            store,
+            auth_client,
+            session_store,
             session: None,
             identity,
             key_path,
@@ -65,7 +82,7 @@ impl DeviceService {
 
     /// Return the server scope used for credentials.
     pub fn server_origin(&self) -> &str {
-        self.client.server_origin()
+        self.auth_client.server_origin()
     }
 
     /// Return the last confirmed local device, if enrolled.
@@ -93,7 +110,7 @@ impl DeviceService {
             return Ok(device.device_code.clone());
         }
         let mut device = self
-            .client
+            .auth_client
             .enroll_device(&self.identity, &Self::metadata(), None)
             .await?;
         device.is_current = true;
@@ -106,7 +123,7 @@ impl DeviceService {
     pub async fn heartbeat(&mut self) -> Result<Device, Error> {
         let start = std::time::Instant::now();
         let code = self.get_device_code().await?;
-        let mut result = self.client.device_heartbeat(&code, &self.identity).await;
+        let mut result = self.auth_client.device_heartbeat(&code, &self.identity).await;
         match &mut result {
             Ok(device) => {
                 device.is_current = true;
@@ -123,29 +140,29 @@ impl DeviceService {
         result
     }
 
-    async fn load(&self) -> Result<Option<Session>, Error> {
-        let store = self.store.clone();
-        let scope = self.client.server_origin().to_owned();
-        tokio::task::spawn_blocking(move || store.load(&scope))
+    async fn load_stored_session(&self) -> Result<Option<Session>, Error> {
+        let session_store = self.session_store.clone();
+        let scope = self.auth_client.server_origin().to_owned();
+        tokio::task::spawn_blocking(move || session_store.load(&scope))
             .await
             .map_err(|_| StorageError::Unavailable)?
             .map_err(Into::into)
     }
 
-    async fn save(&self, session: Session) -> Result<(), Error> {
-        let store = self.store.clone();
-        let scope = self.client.server_origin().to_owned();
-        tokio::task::spawn_blocking(move || store.save(&scope, &session))
+    async fn save_stored_session(&self, session: Session) -> Result<(), Error> {
+        let session_store = self.session_store.clone();
+        let scope = self.auth_client.server_origin().to_owned();
+        tokio::task::spawn_blocking(move || session_store.save(&scope, &session))
             .await
             .map_err(|_| StorageError::Unavailable)?
             .map_err(Into::into)
     }
 
-    async fn clear(&mut self) -> Result<(), Error> {
+    async fn clear_stored_session(&mut self) -> Result<(), Error> {
         self.session = None;
-        let store = self.store.clone();
-        let scope = self.client.server_origin().to_owned();
-        tokio::task::spawn_blocking(move || store.clear(&scope))
+        let session_store = self.session_store.clone();
+        let scope = self.auth_client.server_origin().to_owned();
+        tokio::task::spawn_blocking(move || session_store.clear(&scope))
             .await
             .map_err(|_| StorageError::Unavailable)?
             .map_err(Into::into)
@@ -153,7 +170,7 @@ impl DeviceService {
 
     async fn checked<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         if result.as_ref().is_err_and(|e| e.is_unauthorized()) {
-            self.clear().await?;
+            self.clear_stored_session().await?;
         }
         result
     }
@@ -164,7 +181,7 @@ impl DeviceService {
 
     /// Create an account without signing in.
     pub async fn register(&self, username: &str, password: &str) -> Result<User, Error> {
-        self.client.register_account(username, password).await
+        self.auth_client.register_account(username, password).await
     }
 
     /// Explicitly validate stored credentials without binding the device.
@@ -175,13 +192,13 @@ impl DeviceService {
 
     /// Only verify with the server when credentials change.
     pub async fn sync_session(&mut self) -> Result<Option<&User>, Error> {
-        let stored = self.load().await.inspect_err(|_| self.session = None)?;
+        let stored = self.load_stored_session().await.inspect_err(|_| self.session = None)?;
         let Some(mut session) = stored else {
             self.session = None;
             return Ok(None);
         };
         if !valid_token(&session.access_token) || session.expires_at <= now()? {
-            self.clear().await?;
+            self.clear_stored_session().await?;
             return Ok(None);
         }
         if self
@@ -192,7 +209,7 @@ impl DeviceService {
             return Ok(self.current_user());
         }
         self.session = None;
-        match self.client.me(&session).await {
+        match self.auth_client.me(&session).await {
             Ok(user) => {
                 validate_id(&user.id)?;
                 session.user = user;
@@ -200,7 +217,7 @@ impl DeviceService {
                 Ok(self.current_user())
             }
             Err(error) if error.is_unauthorized() => {
-                self.clear().await?;
+                self.clear_stored_session().await?;
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -212,10 +229,10 @@ impl DeviceService {
         if self.sync_session().await?.is_some() {
             return Err(Error::AlreadyAuthenticated);
         }
-        let session = self.client.login(username, password).await?;
+        let session = self.auth_client.login(username, password).await?;
         validate_id(&session.user.id)?;
-        if let Err(error) = self.save(session.clone()).await {
-            let _ = self.client.logout(&session).await;
+        if let Err(error) = self.save_stored_session(session.clone()).await {
+            let _ = self.auth_client.logout(&session).await;
             return Err(error);
         }
         let user = session.user.clone();
@@ -232,15 +249,15 @@ impl DeviceService {
         match self.sync_session().await {
             // Only an explicit logout discards an unreadable session. There is
             // no usable token to revoke in this case.
-            Err(Error::Storage(StorageError::InvalidData)) => return self.clear().await,
+            Err(Error::Storage(StorageError::InvalidData)) => return self.clear_stored_session().await,
             Err(error) => return Err(error),
             Ok(None) => return Ok(()),
             Ok(Some(_)) => {}
         }
-        let result = self.client.logout(&self.session()?).await;
+        let result = self.auth_client.logout(&self.session()?).await;
         match result {
-            Ok(()) => self.clear().await,
-            Err(error) if error.is_unauthorized() => self.clear().await,
+            Ok(()) => self.clear_stored_session().await,
+            Err(error) if error.is_unauthorized() => self.clear_stored_session().await,
             // Keep the token so a network failure can be retried for real revocation.
             Err(error) => Err(error),
         }
@@ -255,7 +272,7 @@ impl DeviceService {
             metadata.name.clone_from(&device.name);
         }
         let result = self
-            .client
+            .auth_client
             .enroll_device(&self.identity, &metadata, Some(&session))
             .await;
         let mut device = self.checked(result).await?;
@@ -273,7 +290,7 @@ impl DeviceService {
     /// Fetch all pages of the current account's devices without caching them.
     pub async fn list_devices(&mut self) -> Result<Vec<Device>, Error> {
         let session = self.session()?;
-        let result = self.client.list_devices(&session).await;
+        let result = self.auth_client.list_devices(&session).await;
         let mut devices = self.checked(result).await?;
         let endpoint = self.identity.endpoint_id();
         for device in &mut devices {
@@ -284,7 +301,7 @@ impl DeviceService {
 
     /// Look up a device in the signed-in account.
     pub async fn device(&mut self, code: &str) -> Result<Device, Error> {
-        let result = self.client.device(&self.session()?, code).await;
+        let result = self.auth_client.device(&self.session()?, code).await;
         let mut device = self.checked(result).await?;
         device.is_current = device.endpoint_id == self.identity.endpoint_id();
         Ok(device)
@@ -293,7 +310,7 @@ impl DeviceService {
     /// Rename an account device.
     pub async fn rename_device(&mut self, code: &str, name: &str) -> Result<Device, Error> {
         let result = self
-            .client
+            .auth_client
             .rename_device(&self.session()?, code, name)
             .await;
         let mut device = self.checked(result).await?;
@@ -306,7 +323,7 @@ impl DeviceService {
 
     /// Remove an account binding without changing device identity.
     pub async fn unbind_device(&mut self, code: &str) -> Result<(), Error> {
-        let result = self.client.unbind_device(&self.session()?, code).await;
+        let result = self.auth_client.unbind_device(&self.session()?, code).await;
         self.checked(result).await
     }
 }

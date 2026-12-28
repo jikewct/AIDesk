@@ -1,4 +1,4 @@
-//! Authenticated AI stream. After upgrade only typed AI operations can cross it.
+//! AI 握手与双向消息传输。升级后的连接只处理 AI 协议。
 use crate::{
     ai_service,
     runtime::api::{ApiError, RuntimeApi},
@@ -17,14 +17,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-pub(crate) async fn read(r: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Value> {
+pub(crate) async fn read_ai_frame(r: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Value> {
     let n = r.read_u32().await? as usize;
     ensure!(n > 0 && n <= max, "invalid frame length");
     let mut bytes = vec![0; n];
     r.read_exact(&mut bytes).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
-pub(crate) async fn write(
+pub(crate) async fn write_ai_frame(
     w: &mut (impl AsyncWrite + Unpin),
     value: &Value,
     max: usize,
@@ -38,7 +38,7 @@ pub(crate) async fn write(
     .await??;
     Ok(())
 }
-fn response(id: &str, r: Result<Value, ApiError>) -> Value {
+fn build_ai_response(id: &str, r: Result<Value, ApiError>) -> Value {
     match r {
         Ok(result) => json!({"type":"response","id":id,"result":result}),
         Err(error) => json!({"type":"response","id":id,"error":wire_error(error)}),
@@ -47,7 +47,7 @@ fn response(id: &str, r: Result<Value, ApiError>) -> Value {
 fn wire_error(e: ApiError) -> Value {
     json!({"code":e.code,"message":e.message,"retryable":matches!(e.code,"busy"|"network_error")})
 }
-fn features(params: &Value) -> Result<Vec<&'static str>, ApiError> {
+fn negotiate_ai_features(params: &Value) -> Result<Vec<&'static str>, ApiError> {
     if !params.as_object().is_some_and(|o| {
         o.keys().all(|k| {
             matches!(
@@ -77,107 +77,153 @@ fn features(params: &Value) -> Result<Vec<&'static str>, ApiError> {
     requested_protocol=hello["params"]["protocol"].as_u64(),
     remote=hello["params"].get("device_code").is_some()
 ))]
-pub(crate) async fn accept(
-    mut tcp: tokio::net::TcpStream,
-    api: Arc<RuntimeApi>,
+/// 校验本机握手和目标身份。本机请求直接进入消息循环，远端请求在握手成功后双向转发。
+pub(crate) async fn handle_local_ai_connection(
+    mut ipc_stream: tokio::net::TcpStream,
+    runtime_api: Arc<RuntimeApi>,
     hello: Value,
 ) -> Result<()> {
-    tcp.set_nodelay(true)?;
+    ipc_stream.set_nodelay(true)?;
     let id = hello["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
         .context("invalid id")?;
     let started = std::time::Instant::now();
-    let route = async {
-        let params = &hello["params"];
-        if hello["version"] != 1 || params["protocol"] != 2 {
-            return Err(ai_service::error("unsupported_version"));
-        }
-        let invalid = || ai_service::error("invalid_params");
-        let agreed=features(params)?;
-        let expected = params.get("expected_endpoint_id");
-        let Some(code) = params.get("device_code") else {
-            if expected.is_some() {
-                return Err(invalid());
-            }
-            return Ok(None);
-        };
-        let code = code.as_str().ok_or_else(invalid)?;
-        crate::runtime::api::device::validate_code(code)?;
-        let target = api.devices.resolve_endpoint(code.to_owned()).await?;
-        if expected.is_some_and(|v| v != &target) {
-            return Err(ApiError::new("conflict", "Device identity changed"));
-        }
-        if target == api.devices.identity().endpoint_id {
-            return Err(invalid());
-        }
-        let network = || ApiError::new("network_error", "Cannot open remote AI stream");
-        let node = api.node.upgrade().ok_or_else(network)?;
-        tracing::debug!(device_id=%crate::log_id(&target),"ai.dial");
-        let mut stream = node.open_ai_stream(&target).await.map_err(|_| network())?;
-        write(
-            &mut stream,
-            &json!({"version":1,"id":id,"method":"ai.connect","params":{"protocol":2,"features":agreed}}),
-            65536,
-        )
-        .await
-        .map_err(|_| network())?;
-        Ok(Some((stream, target)))
-    }
-    .await;
-    match route {
+    match resolve_ai_connection_route(&runtime_api, &hello, id).await {
         Err(e) => {
             tracing::warn!(
                 error_code = e.code,
                 duration_ms = started.elapsed().as_millis() as u64,
                 "ai.connect_failed"
             );
-            write(&mut tcp, &response(id, Err(e)), ipc::LIMIT).await
+            write_ai_frame(&mut ipc_stream, &build_ai_response(id, Err(e)), ipc::LIMIT).await
         }
-        Ok(Some((mut remote, target))) => {
-            // Pin the authenticated QUIC destination for subsequent reconnects.
-            let ack = timeout(Duration::from_secs(10), read(&mut remote, ipc::LIMIT)).await;
-            let duration_ms = started.elapsed().as_millis() as u64;
-            if !matches!(ack, Ok(Ok(_))) {
-                tracing::warn!(duration_ms,device_id=%crate::log_id(&target),timeout=ack.is_err(),"ai.handshake_failed");
-            }
-            let mut ack = ack??;
-            if let Some(error) = ack.get("error") {
-                let error_code = match error["code"].as_str() {
-                    Some("unsupported_version") => "unsupported_version",
-                    Some("forbidden") => "forbidden",
-                    _ => "remote_error",
-                };
-                tracing::warn!(duration_ms,device_id=%crate::log_id(&target),error_code,"ai.remote_rejected");
-            }
-            if ack["result"]["protocol"] == 2 {
-                tracing::info!(duration_ms,device_id=%crate::log_id(&target),protocol=2,"ai.remote_connected");
-                ack["result"]["endpoint_id"] = json!(target);
-            }
-            write(&mut tcp, &ack, ipc::LIMIT).await?;
-            if ack.get("error").is_some() {
-                remote.shutdown().await?;
-                return Ok(());
-            }
-            let result = tokio::io::copy_bidirectional(&mut tcp, &mut remote).await;
-            tracing::info!(
-                success = result.is_ok(),
-                duration_ms = started.elapsed().as_millis() as u64,
-                "ai.remote_closed"
-            );
-            result?;
-            Ok(())
+        Ok(Some((remote_ai_stream, target_endpoint_id))) => {
+            forward_ai_stream_to_remote_host(ipc_stream, remote_ai_stream, target_endpoint_id, started).await
         }
-        Ok(None) => run(Box::new(tcp), api, None, || true, id, &hello["params"]).await,
+        Ok(None) => serve_ai_session(Box::new(ipc_stream), runtime_api, None, id, &hello["params"]).await,
     }
 }
-pub(crate) async fn serve(
-    mut stream: aidesk_rc::AiStream,
-    api: Arc<RuntimeApi>,
-    remote: ai_service::Peer,
-    auth: impl Fn() -> bool + Send + Sync,
+
+/// 无设备码时返回本机路由。远端路由先校验预期身份，只把协商后的功能发给目标节点。
+async fn resolve_ai_connection_route(
+    runtime_api: &RuntimeApi,
+    hello: &Value,
+    id: &str,
+) -> Result<Option<(aidesk_rc::AiStream, String)>, ApiError> {
+    let params = &hello["params"];
+    if hello["version"] != 1 || params["protocol"] != 2 {
+        return Err(ai_service::error("unsupported_version"));
+    }
+    let invalid = || ai_service::error("invalid_params");
+    let agreed = negotiate_ai_features(params)?;
+    let expected = params.get("expected_endpoint_id");
+    let Some(code) = params.get("device_code") else {
+        if expected.is_some() {
+            return Err(invalid());
+        }
+        return Ok(None);
+    };
+    let code = code.as_str().ok_or_else(invalid)?;
+    crate::runtime::api::device::validate_code(code)?;
+    let target_endpoint_id = runtime_api
+        .device_manager
+        .resolve_endpoint(code.to_owned())
+        .await?;
+    if expected.is_some_and(|v| v != &target_endpoint_id) {
+        return Err(ApiError::new("conflict", "Device identity changed"));
+    }
+    if target_endpoint_id == runtime_api.device_manager.identity().endpoint_id {
+        return Err(invalid());
+    }
+    let network = || ApiError::new("network_error", "Cannot open remote AI stream");
+    let rc_service = runtime_api.weak_rc_service.upgrade().ok_or_else(network)?;
+    tracing::debug!(device_id=%crate::log_id(&target_endpoint_id),"ai.dial");
+    let mut ai_stream = rc_service
+        .open_remote_ai_stream(&target_endpoint_id)
+        .await
+        .map_err(|_| network())?;
+    let remote_hello = json!({
+        "version": 1,
+        "id": id,
+        "method": "ai.connect",
+        "params": {"protocol": 2, "features": agreed}
+    });
+    write_ai_frame(&mut ai_stream, &remote_hello, 65536)
+        .await
+        .map_err(|_| network())?;
+    Ok(Some((ai_stream, target_endpoint_id)))
+}
+
+/// 先把远端握手结果交给本地客户端。只有握手通过才开始透传后续帧。
+async fn forward_ai_stream_to_remote_host(
+    mut ipc_stream: tokio::net::TcpStream,
+    mut remote_ai_stream: aidesk_rc::AiStream,
+    target_endpoint_id: String,
+    started: std::time::Instant,
 ) -> Result<()> {
-    let hello = timeout(Duration::from_secs(10), read(&mut stream, 65536)).await??;
+    // 在握手结果中返回已认证的端点，供后续重连核对。
+    let ack = timeout(
+        Duration::from_secs(10),
+        read_ai_frame(&mut remote_ai_stream, ipc::LIMIT),
+    )
+    .await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if !matches!(ack, Ok(Ok(_))) {
+        tracing::warn!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),timeout=ack.is_err(),"ai.handshake_failed");
+    }
+    let mut ack = ack??;
+    if let Some(error) = ack.get("error") {
+        let error_code = match error["code"].as_str() {
+            Some("unsupported_version") => "unsupported_version",
+            Some("forbidden") => "forbidden",
+            _ => "remote_error",
+        };
+        tracing::warn!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),error_code,"ai.remote_rejected");
+    }
+    if ack["result"]["protocol"] == 2 {
+        tracing::info!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),protocol=2,"ai.remote_connected");
+        ack["result"]["endpoint_id"] = json!(target_endpoint_id);
+    }
+    write_ai_frame(&mut ipc_stream, &ack, ipc::LIMIT).await?;
+    if ack.get("error").is_some() {
+        remote_ai_stream.shutdown().await?;
+        return Ok(());
+    }
+    let result = tokio::io::copy_bidirectional(&mut ipc_stream, &mut remote_ai_stream).await;
+    tracing::info!(
+        success = result.is_ok(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "ai.remote_closed"
+    );
+    result?;
+    Ok(())
+}
+
+/// 节点回调只在 Host 仍存活时处理远端流，握手或会话异常只结束当前连接。
+pub(crate) async fn handle_remote_ai_stream(
+    ai_stream: aidesk_rc::AiStream,
+    runtime_api: Option<Arc<RuntimeApi>>,
+    remote_endpoint_id: String,
+) {
+    let Some(runtime_api) = runtime_api else {
+        return;
+    };
+    if serve_authenticated_remote_ai_stream(ai_stream, runtime_api, Arc::from(remote_endpoint_id))
+        .await
+        .is_err()
+    {
+        tracing::debug!("ai.peer_stream.closed");
+    }
+}
+
+/// 接收节点交付的远端流，校验协议后将连接认证的对端身份传入消息循环。
+async fn serve_authenticated_remote_ai_stream(
+    mut ai_stream: aidesk_rc::AiStream,
+    runtime_api: Arc<RuntimeApi>,
+    peer_endpoint_id: Arc<str>,
+) -> Result<()> {
+    let hello = timeout(Duration::from_secs(10), read_ai_frame(&mut ai_stream, 65536)).await??;
     let id = hello["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
@@ -188,53 +234,60 @@ pub(crate) async fn serve(
             supported_protocol = 2, "ai.invalid_handshake");
         anyhow::bail!("bad handshake");
     }
-    let span = tracing::info_span!("ai.peer",connection_id=%crate::log_id(id),device_id=remote.as_deref().map(crate::log_id));
-    run(stream, api, remote, auth, id, &hello["params"])
+    let span = tracing::info_span!("ai.peer",connection_id=%crate::log_id(id),device_id=%crate::log_id(&peer_endpoint_id));
+    serve_ai_session(ai_stream, runtime_api, Some(peer_endpoint_id), id, &hello["params"])
         .instrument(span)
         .await
 }
-type Out = mpsc::Sender<Value>;
-async fn push(out: &Out, msg: Value) -> Result<()> {
-    out.send(msg).await.map_err(|_| anyhow::anyhow!("closed"))
+type OutboundSender = mpsc::Sender<Value>;
+async fn push(outbound_tx: &OutboundSender, msg: Value) -> Result<()> {
+    outbound_tx.send(msg).await.map_err(|_| anyhow::anyhow!("closed"))
 }
 
-async fn run(
-    mut stream: aidesk_rc::AiStream,
-    api: Arc<RuntimeApi>,
-    remote: ai_service::Peer,
-    auth: impl Fn() -> bool + Send + Sync,
+/// 在同一连接上分派并发请求，统一写回响应和事件，连接结束时清理订阅。
+async fn serve_ai_session(
+    mut ai_stream: aidesk_rc::AiStream,
+    runtime_api: Arc<RuntimeApi>,
+    peer_endpoint_id: ai_service::Peer,
     id: &str,
     params: &Value,
 ) -> Result<()> {
+    use crate::permission_service::{Permission, PermissionRequest, Subject};
+    let subject = Subject::from_peer(peer_endpoint_id.as_deref());
+    let auth = || {
+        runtime_api
+            .permission_service
+            .check(PermissionRequest::new(&subject, Permission::AiHistory))
+    };
     if !auth() {
         tracing::warn!(error_code = "forbidden", "ai.access_denied");
-        write(
-            &mut stream,
-            &response(id, Err(ai_service::error("forbidden"))),
+        write_ai_frame(
+            &mut ai_stream,
+            &build_ai_response(id, Err(ai_service::error("forbidden"))),
             ipc::LIMIT,
         )
         .await?;
-        // Keep the QUIC connection alive until the proxy has received the denial.
-        stream.shutdown().await?;
-        let _ = timeout(Duration::from_secs(5), stream.read_u8()).await;
+        // 等代理收到拒绝响应后再释放 QUIC 连接。
+        ai_stream.shutdown().await?;
+        let _ = timeout(Duration::from_secs(5), ai_stream.read_u8()).await;
         return Ok(());
     }
-    let agreed = match features(params) {
+    let agreed = match negotiate_ai_features(params) {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error_code = e.code, "ai.features_rejected");
-            return write(&mut stream, &response(id, Err(e)), ipc::LIMIT).await;
+            return write_ai_frame(&mut ai_stream, &build_ai_response(id, Err(e)), ipc::LIMIT).await;
         }
     };
     let watch = agreed.contains(&"list_watch");
     tracing::info!(protocol = 2, list_watch = watch, "ai.connected");
-    write(
-        &mut stream,
-        &response(
+    write_ai_frame(
+        &mut ai_stream,
+        &build_ai_response(
             id,
             Ok(json!({
                 "protocol":2, "features":agreed,
-                "endpoint_id":api.devices.identity().endpoint_id,
+                "endpoint_id":runtime_api.device_manager.identity().endpoint_id,
                 "methods":crate::runtime::api::ai::METHODS,
                 "limits":{
                     "max_request_bytes":65536,"max_frame_bytes":ipc::LIMIT,
@@ -245,8 +298,8 @@ async fn run(
         ipc::LIMIT,
     )
     .await?;
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (out, mut outgoing) = mpsc::channel::<Value>(32);
+    let (mut reader, mut writer) = tokio::io::split(ai_stream);
+    let (outbound_tx, mut outbound_rx) = mpsc::channel::<Value>(32);
     let authorize = || -> Result<()> {
         if !auth() {
             tracing::warn!(error_code = "forbidden", "ai.access_revoked");
@@ -255,9 +308,9 @@ async fn run(
         Ok(())
     };
     let send = async {
-        while let Some(frame) = outgoing.recv().await {
+        while let Some(frame) = outbound_rx.recv().await {
             authorize()?;
-            write(&mut writer, &frame, ipc::LIMIT).await?;
+            write_ai_frame(&mut writer, &frame, ipc::LIMIT).await?;
         }
         Ok(())
     };
@@ -265,12 +318,13 @@ async fn run(
         let mut tasks = JoinSet::new();
         let mut subs = HashMap::<String, CancellationToken>::new();
         loop {
-            let frame = timeout(Duration::from_secs(45), read(&mut reader, 65536)).await??;
+            let frame =
+                timeout(Duration::from_secs(45), read_ai_frame(&mut reader, 65536)).await??;
             authorize()?;
             while tasks.try_join_next().is_some() {}
             subs.retain(|_, token| !token.is_cancelled());
             if frame["type"] == "ping" {
-                push(&out, json!({"type":"pong"})).await?;
+                push(&outbound_tx, json!({"type":"pong"})).await?;
                 continue;
             }
             if frame["type"] == "pong" {
@@ -287,7 +341,7 @@ async fn run(
             let invalid = || ai_service::error("invalid_params");
             if method == "ai.session.unsubscribe" {
                 if !params.as_object().is_some_and(|o| o.len() == 1) {
-                    push(&out, response(&id, Err(invalid()))).await?;
+                    push(&outbound_tx, build_ai_response(&id, Err(invalid()))).await?;
                     continue;
                 }
                 let ok = params["subscription_id"]
@@ -302,17 +356,17 @@ async fn run(
                         json!({"unsubscribed":removed.is_some()})
                     })
                     .ok_or_else(invalid);
-                push(&out, response(&id, ok)).await?;
+                push(&outbound_tx, build_ai_response(&id, ok)).await?;
                 continue;
             }
             if tasks.len() >= 64 {
                 tracing::warn!(error_code = "busy", "ai.request_limit");
-                push(&out, response(&id, Err(ai_service::error("busy")))).await?;
+                push(&outbound_tx, build_ai_response(&id, Err(ai_service::error("busy")))).await?;
                 continue;
             }
             let list = method == "ai.session.list" && params["watch"] == true;
             if list && !watch {
-                push(&out, response(&id, Err(invalid()))).await?;
+                push(&outbound_tx, build_ai_response(&id, Err(invalid()))).await?;
                 continue;
             }
             let follow = list || method == "ai.session.subscribe";
@@ -321,21 +375,29 @@ async fn run(
             if follow {
                 subs.insert(id.clone(), token.clone());
             }
-            let out = out.clone();
-            let api = api.clone();
-            let remote = remote.clone();
+            let outbound_tx = outbound_tx.clone();
+            let runtime_api = runtime_api.clone();
+            let peer_endpoint_id = peer_endpoint_id.clone();
             let method = method.to_owned();
-            let p = params.clone();
+            let params = params.clone();
             let safe_method = crate::runtime::api::ai::METHODS
                 .iter()
                 .find(|&&m| m == method)
                 .copied()
                 .unwrap_or("unknown");
             let span = tracing::info_span!("ai.request",request_id=%crate::log_id(&id),method=safe_method,
-                project_id=p["project_id"].as_str().map(crate::log_id),session_id=p["session_id"].as_str().map(crate::log_id));
+                project_id=params["project_id"].as_str().map(crate::log_id),session_id=params["session_id"].as_str().map(crate::log_id));
             tasks.spawn(
                 async move {
-                    let work = dispatch(api, remote, method, p, id, out, list);
+                    let work = dispatch_ai_stream_request(
+                        runtime_api,
+                        peer_endpoint_id,
+                        method,
+                        params,
+                        id,
+                        outbound_tx,
+                        list,
+                    );
                     tokio::select! {
                         _=token.cancelled()=>{},
                         _=work=>{},
@@ -347,7 +409,7 @@ async fn run(
         }
     };
     let (direction, result) = tokio::select! {
-        _=api.ai.stopped()=>("shutdown",Ok(())),
+        _=runtime_api.ai_service.wait_for_shutdown_request()=>("shutdown",Ok(())),
         r=send=>("send",r),
         r=receive=>("receive",r),
     };
@@ -355,15 +417,15 @@ async fn run(
     result
 }
 
-/// Resolve one request. Subscriptions keep their own cursor and cancellation
-/// token so a reset or a slow consumer never affects another view.
-async fn dispatch(
-    api: Arc<RuntimeApi>,
-    remote: ai_service::Peer,
+/// 各订阅独立维护游标和取消令牌，避免重置或慢速消费影响其他视图。
+/// 普通调用只回复一次。订阅先回复初始结果，再更新游标并持续推送变化。
+async fn dispatch_ai_stream_request(
+    runtime_api: Arc<RuntimeApi>,
+    peer_endpoint_id: ai_service::Peer,
     method: String,
-    p: Value,
+    params: Value,
     id: String,
-    out: Out,
+    outbound_tx: OutboundSender,
     list: bool,
 ) {
     let follow = list || method == "ai.session.subscribe";
@@ -372,8 +434,13 @@ async fn dispatch(
     let mut cursor = None;
     let mut last = Value::Null;
     loop {
-        let (mut value, rx) = match api
-            .ai_request(method.clone(), p.clone(), remote.clone(), cursor.clone())
+        let (mut value, session_change_rx) = match runtime_api
+            .handle_ai_request(
+                method.clone(),
+                params.clone(),
+                peer_endpoint_id.clone(),
+                cursor.clone(),
+            )
             .await
         {
             Ok(v) => v,
@@ -385,11 +452,11 @@ async fn dispatch(
                     "ai.request_failed"
                 );
                 if first {
-                    let _ = out.send(response(&id, Err(e))).await;
+                    let _ = outbound_tx.send(build_ai_response(&id, Err(e))).await;
                 } else {
                     let reason = e.code;
-                    let _=out.send(json!({"type":"event","subscription_id":id,"kind":"error","data":wire_error(e)})).await;
-                    let _=out.send(json!({"type":"event","subscription_id":id,"kind":"end","data":{"reason":reason}})).await;
+                    let _=outbound_tx.send(json!({"type":"event","subscription_id":id,"kind":"error","data":wire_error(e)})).await;
+                    let _=outbound_tx.send(json!({"type":"event","subscription_id":id,"kind":"end","data":{"reason":reason}})).await;
                 }
                 return;
             }
@@ -421,7 +488,7 @@ async fn dispatch(
                 if follow {
                     value["subscription_id"] = json!(id)
                 }
-                response(&id, Ok(value))
+                build_ai_response(&id, Ok(value))
             } else if list {
                 json!({"type":"event","kind":"list.snapshot","subscription_id":id,"data":value})
             } else {
@@ -429,7 +496,7 @@ async fn dispatch(
                 value["subscription_id"] = json!(id);
                 value
             };
-            if out.send(msg).await.is_err() {
+            if outbound_tx.send(msg).await.is_err() {
                 return;
             }
         }
@@ -441,8 +508,8 @@ async fn dispatch(
             continue;
         }
         first = false;
-        if let Some(mut rx) = rx {
-            let _ = timeout(Duration::from_secs(2), rx.changed()).await;
+        if let Some(mut session_change_rx) = session_change_rx {
+            let _ = timeout(Duration::from_secs(2), session_change_rx.changed()).await;
         } else {
             tokio::time::sleep(Duration::from_secs(1)).await
         }

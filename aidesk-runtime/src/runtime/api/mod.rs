@@ -13,42 +13,42 @@ pub(crate) use super::ApiError;
 pub(crate) struct RuntimeApi {
     startup_config: Option<Value>,
     pub(crate) cursors: history::Cursors,
-    pub node: std::sync::Weak<aidesk_rc::RcService>,
-    pub stop_requested: Arc<tokio::sync::Notify>,
-    pub ai: Arc<crate::ai_service::AIService>,
-    pub devices: Arc<Devices>,
-    pub permissions: Arc<PermissionService>,
-    pub projects: Arc<ProjectService>,
+    pub weak_rc_service: std::sync::Weak<aidesk_rc::RcService>,
+    pub shutdown_notification: Arc<tokio::sync::Notify>,
+    pub ai_service: Arc<crate::ai_service::AIService>,
+    pub device_manager: Arc<Devices>,
+    pub permission_service: Arc<PermissionService>,
+    pub project_service: Arc<ProjectService>,
 }
 impl RuntimeApi {
     #[cfg(test)]
-    pub(crate) fn new(devices: Arc<Devices>) -> Self {
+    pub(crate) fn new(device_manager: Arc<Devices>) -> Self {
         Self::initialize_with_rc_node(
-            devices.clone(),
-            super::initialize_permission_service(&devices),
+            device_manager.clone(),
+            super::initialize_permission_service(&device_manager),
             Default::default(),
-            crate::AgentConfig::load().unwrap(),
+            crate::AgentConfig::load_from_environment().unwrap(),
             None,
         )
     }
     pub(crate) fn initialize_with_rc_node(
-        devices: Arc<Devices>,
-        permissions: Arc<PermissionService>,
-        node: std::sync::Weak<aidesk_rc::RcService>,
-        agent: crate::AgentConfig,
+        device_manager: Arc<Devices>,
+        permission_service: Arc<PermissionService>,
+        weak_rc_service: std::sync::Weak<aidesk_rc::RcService>,
+        agent_config: crate::AgentConfig,
         startup_config: Option<Value>,
     ) -> Self {
-        let path = devices.identity().key_path.with_file_name("projects.db");
-        let projects = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(path)));
-        let account_codex = agent.account_codex.unwrap_or(false);
-        let access = permissions.clone();
+        let project_db_path = device_manager.identity().key_path.with_file_name("projects.db");
+        let project_service = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(project_db_path)));
+        let account_codex = agent_config.account_codex.unwrap_or(false);
+        let ai_permission_service = permission_service.clone();
         Self {
             startup_config,
-            permissions,
-            ai: Arc::new(crate::ai_service::AIService::new(
-                Arc::new(super::sessions::ProjectSessions(projects.clone())),
-                projects.history(),
-                agent.launchers,
+            permission_service,
+            ai_service: Arc::new(crate::ai_service::AIService::new(
+                Arc::new(super::sessions::ProjectSessions(project_service.clone())),
+                project_service.history(),
+                agent_config.launchers,
                 move |remote| {
                     use aidesk_agent::provider::Access;
                     // Recheck live membership even on an already authorized stream.
@@ -56,7 +56,7 @@ impl RuntimeApi {
                         None => Access::Local,
                         Some(peer)
                             if account_codex
-                                && access.check(PermissionRequest::new(
+                                && ai_permission_service.check(PermissionRequest::new(
                                     &Subject::Remote(peer),
                                     Permission::AiUseLocalIdentity,
                                 )) =>
@@ -68,10 +68,10 @@ impl RuntimeApi {
                 },
             )),
             cursors: Default::default(),
-            node,
-            stop_requested: Default::default(),
-            devices,
-            projects,
+            weak_rc_service,
+            shutdown_notification: Default::default(),
+            device_manager,
+            project_service,
         }
     }
 }
@@ -127,7 +127,7 @@ fn empty_params() -> Value {
 
 impl RuntimeApi {
     /// 解析普通 JSON 请求并校验 ID 和版本。项目在执行端授权，其余方法先检查本地权限。
-    pub(crate) async fn request(&self, text: &str) -> String {
+    pub(crate) async fn handle_local_json_request(&self, text: &str) -> String {
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(_) => {
@@ -186,7 +186,7 @@ impl RuntimeApi {
                 }
                 _ => Permission::DeviceRead,
             };
-            self.permissions
+            self.permission_service
                 .require(PermissionRequest::new(&Subject::Local, action))?;
             self.dispatch_runtime_and_device_request(&request.method, request.params)
                 .await
@@ -249,14 +249,14 @@ impl RuntimeApi {
         match method {
             "runtime.status" => {
                 device::validate_empty(value)?;
-                let (user, heartbeat) = self.devices.snapshot();
+                let (user, heartbeat) = self.device_manager.snapshot();
                 Ok(json!(crate::RuntimeStatus {
                     version: env!("CARGO_PKG_VERSION").into(),
-                    endpoint_id: self.devices.identity().endpoint_id.clone(),
+                    endpoint_id: self.device_manager.identity().endpoint_id.clone(),
                     device_code: heartbeat.device_code.clone(),
                     user,
                     heartbeat,
-                    node_running: self.node.upgrade().is_some_and(|rc| !rc.is_closed()),
+                    node_running: self.weak_rc_service.upgrade().is_some_and(|rc| !rc.is_closed()),
                 }))
             }
             "runtime.config" => {
@@ -272,19 +272,19 @@ impl RuntimeApi {
                 device::validate_empty(value)?;
                 Ok(json!({
                     "api_version": VERSION, "runtime_version": env!("CARGO_PKG_VERSION"),
-                    "server_origin": self.devices.origin, "endpoint_id": self.devices.identity().endpoint_id,
+                    "server_origin": self.device_manager.origin, "endpoint_id": self.device_manager.identity().endpoint_id,
                     "methods": METHODS.iter().copied().filter(|m| *m != "runtime.config" || self.startup_config.is_some()).collect::<Vec<_>>(),
-                    "heartbeat": self.devices.heartbeat_status(),
+                    "heartbeat": self.device_manager.heartbeat_status(),
                 }))
             }
             "runtime.stop" => {
                 device::validate_empty(value)?;
                 // 这里只通知主循环退出，IPC 会在关闭前完成本次应答和已受理的写入。
-                self.stop_requested.notify_one();
+                self.shutdown_notification.notify_one();
                 Ok(Value::Null)
             }
             _ => {
-                self.devices
+                self.device_manager
                     .execute(crate::device_service::Operation::parse(method, value)?)
                     .await
             }
