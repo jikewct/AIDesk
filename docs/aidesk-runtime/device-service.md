@@ -19,7 +19,7 @@ flowchart TD
     K --> H
     H --> L[立即上报心跳，成功后每 30 秒续期]
     E --> M[读取共享会话，有效时查询设备列表]
-    M --> N[更新远控节点的临时账号成员集合]
+    M --> N[更新 Devices 成员集合及 rc 节点发现信息]
 ```
 
 单独执行 `identity` 只初始化本地身份。CLI 和附着到已有 Host 的大厅共用 Host 的服务实例和心跳任务。
@@ -32,7 +32,7 @@ flowchart TD
 
 | 接口 | 输入 | 输出 | 处理流程 |
 | --- | --- | --- | --- |
-| `new` / `with_data_dir` | HTTP 客户端、会话存储，后者另传数据目录 | `DeviceService` | 加载或创建密钥，不访问网络 |
+| `initialize_from_default_data_dir` / `initialize_from_data_dir` | HTTP 客户端、会话存储，后者另传数据目录 | `DeviceService` | 加载或创建密钥，不访问网络 |
 | `local_device_info` | 无 | `LocalDeviceInfo` | 返回本机公钥标识和密钥路径 |
 | `get_device_code` | 无 | `String` | 复用本机设备码，首次调用时完成设备挑战 |
 | `local_device` | 无 | `Option<&Device>` | 返回最近确认的本机设备，尚未注册时为空 |
@@ -70,8 +70,8 @@ flowchart TD
 ### 在线状态与远控成员
 
 - Host 成功上报心跳后等待 30 秒再上报。服务端以最近 90 秒内是否收到有效心跳判断在线，单独注册不会使设备上线。
-- Host 启动时另行刷新账号成员，之后每 30 秒刷新一次。只有确认本机在账号设备列表中时，才把同账号其他设备的公钥标识交给远控节点。
-- 退出、解绑或后台无法验证成员关系时，清空临时成员集合。账号成员身份和在线状态都不能替代远控授权。
+- Devices 在 Host 启动时及每轮结束 30 秒后刷新成员。仅当目录含本机 endpoint 时，才记录同账号其他设备的 endpoint。PermissionService 每次通过 `Devices::is_account_peer` 读取最新结果。
+- 退出、换号、解绑、目录刷新失败或本机不在目录中时清空成员。绑定、解绑和登录成功后触发刷新。在线状态、旧配对和持久化自动接受记录均不能提供业务授权。
 
 ## 状态归属与异常处理
 

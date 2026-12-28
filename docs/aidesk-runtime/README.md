@@ -1,6 +1,6 @@
 # AIDesk Runtime 命令示例
 
-目前提供账号、设备管理、签名心跳 CLI，以及 `host`、`exec`、`shell`、`cp`、`desktop`、`view` 和 `lobby` 命令。
+Host、账号设备、项目、AI 和远控命令的执行路径见[总体架构与命令调用链](runtime-command-architecture.md)。
 以下命令从仓库根目录执行。
 
 后台 Host 日志目录、级别配置和跨端排查步骤见[结构化日志与调用追踪](logging.md)。
@@ -124,7 +124,7 @@ Windows PowerShell 示例
 | 账号服务 | `--server`、`AIDESK_SERVER_URL`、`http://127.0.0.1:8080`。HTTP 超时 15 秒，`--no-proxy` 禁用环境代理 |
 | 网络 | `--relay`、`AIDESK_RELAY_URL`、已有中继、内置中继。公共回退及首选策略见下文。Host 关闭局域网发现 |
 | 日志 | `RUST_LOG` 默认 `info`。出口由 `AIDESK_LOG_STDERR` 控制，默认 `0`，开发脚本设为 `1`。轮转上限 25 MiB，保留 7 天、最多 7 个归档 |
-| 会话存储和授权 | `--session-store` 默认 `file`，可选 `keyring`。显式授权 `--allow`、`--allow-projects`、`--allow-ai` 仅显示数量。AI 授权还需对应项目授权 |
+| 会话存储和授权 | `--session-store` 默认 `file`，可选 `keyring`。目标 Host 按[当前授权规则](permission-service.md)校验同账号成员。 |
 | Agent | 启动时记录 `AIDESK_CODEX_BIN`、`AIDESK_CLAUDE_BIN`、`AIDESK_REMOTE_CODEX_BIN`、`AIDESK_REMOTE_CLAUDE_BIN` 及 PATH 搜索目录。未指定本地程序时显示 `auto`，远程启动器未配置时显示 `unset` |
 | 账号访问 | `AIDESK_ALLOW_ACCOUNT_CODEX` 默认 `0`。开启后仍需实时校验同账号身份，已指定的远程启动器优先，启动器不可用时不会绕过它 |
 
@@ -242,7 +242,7 @@ adrt lobby
 其他账号设备即使离线也会显示设备卡片，卡片保留 10 位设备码和账号在线状态。
 设备心跳与远控连接状态分别显示；设备在线不代表已经取得连接路由或控制授权。
 开发期同账号设备自动互信。两端启动普通 `adrt host`，登录并绑定到同一账号即可。目标 Host 按连接认证的 endpoint_id 校验双方是否都在账号设备目录中。通过校验后，桌面、终端、命令、文件、远程管理、全部项目和 AI 会话（含正文、执行、取消）均免确认。系统权限、锁屏策略和会话占用检查继续生效。
-账号互信只保存在内存中。登录、绑定和解绑后触发刷新，平时每 30 秒刷新，也可在目标机执行 `adrt devices` 立即刷新。目标端退出登录、切换账号或后台刷新失败时清除自动授权，已有显式授权保持不变。控制端退出登录不等于解绑，移除丢失或不再信任的设备应从账号解绑。
+账号互信只保存在内存中。登录、绑定和解绑后触发刷新，平时每 30 秒刷新，也可在目标机执行 `adrt devices` 立即刷新。目标端退出登录、切换账号或后台刷新失败时清空成员，已保存的 rc 自动接受记录不能继续授权。控制端退出登录不等于解绑，移除丢失或不再信任的设备应从账号解绑。
 账号设备卡片提供复制设备码，尚未接入云端重命名、分组和解绑；本机设置页修改的仍是本地 rc 名称。
 遇到退出登录、会话撤销或刷新失败时会清除云端显示缓存，避免继续显示旧账号设备。
 
@@ -286,7 +286,7 @@ Host 在 `<data-dir>/projects.db` 中用 SQLite 保存项目和会话元数据�
 
 升级后首次调用项目接口会自动导入旧版 `projects.json`。导入成功后保留旧文件作为备份，后续只读写 SQLite 索引。旧版没有保存聊天正文，迁移时不会向旧项目目录批量写入空文件。
 
-同账号无需授权参数。需要显式授权时，控制端运行 `adrt identity` 查看自己的 `endpoint_id`。在目标机启动 Host 时用 `adrt host --allow-projects <控制端endpoint_id>` 授权该设备管理全部项目及会话摘要。可重复指定，该授权随 Host 退出失效。已有 `--allow` 不包含项目授权。控制端登录后可通过设备目录中的目标设备码调用。
+远程项目与会话摘要覆盖目标 Host 下全部项目。两端须绑定同一账号，目标 Host 须已登录并完成设备目录刷新。控制端通过设备码选择目标。
 
 ```bash
 adrt project --device 0123456789 open /srv/demo
@@ -326,17 +326,17 @@ Host 从绝对 PATH 目录查找本机 CLI，也可在启动前设置 `AIDESK_CO
 
 ### 远程访问
 
-同账号已自动获得 AI 权限。显式授权时，目标机使用 `adrt host --allow-projects <控制端endpoint_id> --allow-ai <同一endpoint_id>` 同时授权。授权覆盖该 Host 的全部项目、对话正文、发送和取消权限，随 Host 退出失效。控制端可执行 `adrt ai --device 0123456789 status <项目ID> <会话ID>`。恢复已保存的设备可加 `--expected-endpoint-id`。
+同账号已绑定设备可访问全部项目的对话正文、发送和取消操作。恢复已保存的设备可加 `--expected-endpoint-id`。例如 `adrt ai --device 0123456789 status <项目ID> <会话ID>`。
 
 远程发送默认关闭。使用隔离模式时，目标机管理员需为对应提供方配置 `AIDESK_REMOTE_CODEX_BIN` 或 `AIDESK_REMOTE_CLAUDE_BIN`，指向已隔离的可信启动程序。它需要接受与官方 CLI 一致的参数及标准输入输出协议，在传入的工作目录内只读执行，限制工作区外访问、命令、hooks 和外部工具，并为连续调用保留同一用户的原生上下文。Runtime 不提供或验证外部沙箱，不能用未隔离的普通 CLI 代替。未配置且未启用下述同账号模式时仍可授权查看历史，远程发送返回 `forbidden`。
 
-仅在信任账号下全部设备时，可在目标 Host 启动前设置 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 并重启。此时已验证的同账号设备可使用目标机用户的普通 Codex 和登录状态，仍采用只读沙箱，但缺少外部启动器的隔离。仅通过 `--allow-ai` 授权的设备和 Claude Code 不适用。若设置了 `AIDESK_REMOTE_CODEX_BIN`，则始终优先使用该启动器，路径无效也不会回退。取消同账号模式需移除开关并重启 Host。
+仅在信任账号下全部设备时，可在目标 Host 启动前设置 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 并重启。此时已验证的同账号设备可使用目标机用户的普通 Codex 和登录状态，仍采用只读沙箱，但缺少外部启动器的隔离。Claude Code 不适用。若设置了 `AIDESK_REMOTE_CODEX_BIN`，则始终优先使用该启动器，路径无效也不会回退。取消同账号模式需移除开关并重启 Host。
 
 详见 [AIService](ai-service.md) 和 [IPC 协议](../protocols/aidesk-runtime/ipc/README.md)。
 
 ## Rust 远控接口
 
-从 `RuntimeClient::connect` 连接本机 Host，再用 `client.remote()` 按设备码操作目标。下表中的方法都需要 `.await`，返回值省略了外层 `anyhow::Result`。
+从 `RuntimeClient::connect_to_local_host` 连接本机 Host，再用 `client.remote()` 按设备码操作目标。下表中的方法都需要 `.await`，返回值省略了外层 `anyhow::Result`。
 
 | 任务 | 调用 | 成功返回 |
 | --- | --- | --- |
@@ -372,7 +372,7 @@ use anyhow::{Result, ensure};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let client = RuntimeClient::connect(None).await?;
+    let client = RuntimeClient::connect_to_local_host(None).await?;
     let status = client.status().await?;
     ensure!(status.node_running, "本机节点未运行");
     ensure!(status.user.is_some(), "请在控制端登录");
@@ -555,11 +555,10 @@ adrt shell 0123456789
 ```
 
 `exec` 和 `shell` 会查询当前账号的设备码，转换为 endpoint ID，然后通过本地 Node
-建立连接。目标 Host 验证同账号成员后自动接受。`--allow` 沿用 rc 的持久化自动接受授权，
-后续省略参数不会撤销已有授权；本阶段尚未提供授权管理命令。
+建立连接。目标 Host 按已认证的设备身份验证同账号成员。旧配对记录可用于连接，不能授予操作权限。
 
 两端还需要可用的直连地址或 relay 路径；设备资料和设备心跳不保证远程连接可用。
-离线内网使用时，沿用已有 rc 的设备地址或 relay 配置。
+内网直连也要求目标端能定期核验账号设备目录。
 
 控制端所有命令必须使用同一个 `--data-dir`。本地 IPC 只监听回环地址，
 连接信息和随机凭据保存在该目录的 `node-ipc.json`（Unix 权限 0600），
@@ -576,17 +575,17 @@ adrt shell 0123456789
 `Connecting to ourself is not supported`。rc Node 不支持连接自身；
 同机测试需要使用不同数据目录，分别生成控制端和被控端身份。
 
-终端一启动控制端，记下 `identity` 返回的 `endpoint_id`。
+终端一启动控制端。
 
 ```bash
 adrt --data-dir ~/.aidesk-a identity
 adrt --data-dir ~/.aidesk-a host
 ```
 
-终端二用独立目录启动被控端，替换下面的控制端 ID。
+终端二用独立目录启动被控端。
 
 ```bash
-adrt --data-dir ~/.aidesk-b host --allow <controller_endpoint_id>
+adrt --data-dir ~/.aidesk-b host
 ```
 
 终端三让两个 Host 分别登录同一测试账号。使用 B 的设备码从 A 发起连接。已有有效会话时可跳过对应的登录命令。
@@ -631,7 +630,7 @@ adrt cp ./report.pdf '0123456789:D:\Documents\report.pdf'
 ```bash
 cargo build -p aidesk-runtime --features desktop --locked
 # 重新启动被控端 host
-adrt host --allow <controller_endpoint_id>
+adrt host
 ```
 
 macOS host 会请求屏幕录制和辅助功能权限，并在主线程运行 AppKit 事件循环。

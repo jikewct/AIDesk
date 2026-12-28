@@ -59,9 +59,9 @@ cargo run -p aidesk-runtime --locked -- logout
 
 示例设备码需要替换为注册接口返回的实际数字码。
 
-Runtime 启动时调用 `DeviceService::new(...).await`，首次创建、以后加载本机密钥；`identity` 命令可离线查看身份。
+Runtime 启动时调用 `DeviceService::initialize_from_data_dir(auth_client, session_store, data_dir).await`，首次创建设备密钥，以后从相同目录加载。初始化不访问账号服务器，也不恢复登录会话。`identity` 命令可离线查看身份。
 默认使用当前用户主目录下 `~/.aidesk/aidesk/device.key`，CLI 支持 `--data-dir` / AIDESK_DATA_DIR。
-库宿主可使用 `DeviceService::with_data_dir(client, store, path).await` 指定目录，测试应使用临时目录。
+库宿主可用 `DeviceService::initialize_from_default_data_dir(auth_client, session_store).await` 选择默认目录。旧入口 `new` 和 `with_data_dir` 保留兼容。测试应显式指定临时目录。
 `get_device_code()` 使用本机密钥获取设备码，进程内复用，不读取账号凭据。
 `heartbeat()` 在首次使用时自动获取设备码，未登录或解绑后仍可上报。Host 每 30 秒调度一次。
 `login()` 保存会话后尝试绑定本机。调用方读取 `LoginResult.binding` 判断绑定结果，失败可用 `bind_device()` 重试。
@@ -107,4 +107,4 @@ HTTP 测试覆盖会话恢复、分页、401 清理、挑战上下文检查、�
 自动测试使用内存存储或临时数据目录，不读写用户系统凭据。
 第四阶段的 [网页管理后台](../aidesk-server/admin.md) 已提供用户与设备列表。
 第五阶段已增加 `DeviceService::heartbeat` 和 Runtime `heartbeat` 命令，见 [使用说明](../aidesk-server/deployment.md#心跳使用)。
-远程连接授权仍由 rc 管理，账号设备关系不会自动授予控制权限。
+远程操作由目标 Runtime 的 PermissionService 校验。两端均在目标端当前账号设备目录中才授予远程访问权限。

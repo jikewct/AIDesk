@@ -1,60 +1,65 @@
 # Runtime 命令调用链与通信架构总结
 
-整理日期：2026-12-26。
+按 2026-12-28 工作区源码整理。命令从 [cli::run](../../aidesk-runtime/src/cli/mod.rs) 开始追踪，协议字段见 [Runtime IPC](../protocols/aidesk-runtime/ipc/README.md)。
 
-本文保存本次讨论确认的架构与调用路径，源码基线为主仓库 `d7f57ef`、
-`third_party/remote-control` 子模块 `5ef02dd`。工作区中正在进行的未提交改造不计入本总结；
-后续接口变化以源码及 [Runtime IPC 文档](../protocols/aidesk-runtime/ipc/README.md) 为准。
+**结构判断**　现有模块按生命周期、传输、业务分派和领域服务划分，建议保留。排查问题时先确定哪台设备执行操作，再选择对应的入口。账号与设备操作在本机 Host 执行，项目与 AI 可以交给目标 Host，远控数据由 rc 传输。
 
 ## 1. 角色与职责
 
 | 角色 | 职责 | 主要文件 / 接口 |
 | --- | --- | --- |
-| CLI | 解析命令、发现正在运行的 Runtime、提交请求、输出结果 | [CLI](../../aidesk-runtime/src/cli/mod.rs)、[RuntimeClient](../../aidesk-runtime/src/runtime/client/mod.rs)：`RuntimeClient::connect/request` |
-| Runtime / Host | 统一持有配置，装配 DeviceService、RcService，启动 IPC 和后台心跳，协调生命周期 | [host.rs](../../aidesk-runtime/src/runtime/host.rs)：`Host::start_with_ai/stop` |
-| IPC Server | 本地 token 鉴权、长度帧读写、JSON 与 rc 文本请求分流 | [ipc.rs](../../aidesk-runtime/src/runtime/transport/ipc.rs)：`Server::start`、`Client::request`、`request_allowed` |
+| CLI | 解析命令、发现正在运行的 Runtime、提交请求、输出结果 | [CLI](../../aidesk-runtime/src/cli/mod.rs)、[RuntimeClient](../../aidesk-runtime/src/runtime/client/mod.rs)：`RuntimeClient::connect_to_local_host/send_json_request` |
+| Runtime / Host | 统一持有配置，装配 DeviceService、RcService，启动 IPC 和后台心跳，协调生命周期 | [host.rs](../../aidesk-runtime/src/runtime/host.rs)：`Host::start_runtime_host/shutdown_runtime_host` |
+| IPC Server | 本地 token 鉴权、长度帧读写、JSON 与 rc 文本请求分流 | [ipc.rs](../../aidesk-runtime/src/runtime/transport/ipc.rs)：`LocalIpcServer::bind_and_start_listening`、`Client::request`、`is_allowed_rc_command` |
 | RuntimeApi | JSON 方法解析、参数校验、账号设备操作协调、诊断状态读取 | [请求分发](../../aidesk-runtime/src/runtime/api/mod.rs)、[设备管理](../../aidesk-runtime/src/device_service/mod.rs) |
 | DeviceService | 账号会话、本机身份、设备目录、注册、解绑与签名心跳 | [service.rs](../../aidesk-runtime/crates/aidesk-device/src/service.rs)：`DeviceService` |
 | AuthClient | 调用账号设备 HTTP API | [client.rs](../../aidesk-runtime/crates/aidesk-device/src/client.rs)：`AuthClient` |
-| RcService | 根据 Runtime 转交的身份启动和管理 rc Node，提供请求与账号节点同步回调 | [lib.rs](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs)：`RcService::start_with_allowed/request_handler/account_peer_sync` |
+| PermissionService | 按本机身份和当前账号设备关系决定访问权限 | [授权规则](permission-service.md) |
+| RcService | 启动和管理 rc Node，通过[适配器](../../aidesk-runtime/crates/aidesk-rc/src/authorization.rs)映射操作并调用统一校验函数 | [lib.rs](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs)：`RcService::start_with_authorization/request_handler/account_peer_sync` |
 | rc Node | 设备路由、身份凭证、授权、连接池、远控会话和状态 | [node/request.rs](../../third_party/remote-control/apps/remote-control/src/node/request.rs)：`Node::request`；[node/hosting.rs](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) |
-| CommandClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[embedded.rs](../../third_party/remote-control/apps/remote-control/src/embedded.rs) |
+| RuntimeClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[embedded.rs](../../third_party/remote-control/apps/remote-control/src/embedded.rs) |
 | DesktopHost | 用户桌面侧窗口、终端和会话回调桥接 | [desktop_bridge.rs](../../aidesk-runtime/src/cli/desktop_bridge.rs)：`viewer_command/open_terminal/session_event` |
 | aidesk-server | 提供账号、设备目录及在线记录 API，不转发终端或桌面数据 | [lib.rs](../../aidesk-server/src/lib.rs)、[devices.rs](../../aidesk-server/src/devices.rs) |
 
 Runtime 是宿主程序，Host 是其装配与生命周期对象。DeviceService、RuntimeApi、RcService、
 rc Node 属于同一 Host 进程内的逻辑模块，并非分别部署的 RPC 服务。
-CLI、Lobby、Viewer 按启动方式可位于其它进程；Lobby 也能创建自己的 Host。
+CLI 和 Lobby 通过 RuntimeClient 连接已有 Host。Viewer 窗口由桌面侧启动。Host 不负责创建用户窗口。
 
-RcService 不直接依赖 DeviceService。身份配置与同账号设备信息由 Runtime 转换、转交。
+| 业务模块 | 边界与源码 |
+| --- | --- |
+| [Devices](../../aidesk-runtime/src/device_service/mod.rs) | 串行协调账号操作、在线状态和成员快照，底层 DeviceService 负责凭据和设备 HTTP 调用 |
+| [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) | 管理项目与会话索引、占用状态。通过 [ProjectSessions](../../aidesk-runtime/src/runtime/sessions.rs) 向 AI 提供会话上下文和租约 |
+| [AIService](../../aidesk-runtime/src/ai_service/mod.rs) | 校验会话状态，受理轮次并调用提供方。[Task](../../aidesk-runtime/src/ai_service/turn.rs) 记录输出并发布终态 |
+| [RemoteService](../../aidesk-runtime/src/remote_service/mod.rs) | 客户端侧的设备解析和远控接口。CLI 解析目标后调用同步的 RuntimeClient 命令适配器 |
 
-## 2. 整体调用流程
+## 2. 总体架构与进程边界
 
 ```mermaid
 flowchart TD
-    CLI[CLI / Lobby] --> Client[RuntimeClient]
-    Client -->|本地 TCP：token + 长度帧| IPC
-    subgraph Runtime[Host / Runtime 进程]
-        IPC[同一个 IPC Server]
-        IPC -->|JSON v1| API[RuntimeApi]
-        API -->|Rust 调用| DS[DeviceService]
-        DS --> HTTP[AuthClient]
-        IPC -->|Tab 分隔文本| RC[RcService 请求回调]
-        RC --> Node[rc Node]
-        API -->|Runtime 转交 account peers| Node
-        HB[Heartbeat 后台任务] --> API
+    CLI[CLI / Lobby] --> C[RuntimeClient]
+    C -->|回环 TCP 与令牌| IPC
+    subgraph H[本机 Host]
+        IPC[IPC Server] -->|普通 JSON| API[RuntimeApi]
+        IPC -->|ai.connect| AI[AI 双向流]
+        IPC -->|rc 文本| N[rc Node]
+        API -->|账号与设备| D[Devices]
+        API -->|项目| R[项目路由]
+        R -->|本机| P[ProjectService]
+        R -->|远端单次请求| N
+        AI -->|本机| A[AI API 与 AIService]
+        AI -->|远端双向流| N
+        A -->|会话上下文和租约| P
+        HB[心跳与成员刷新] --> D
+        D -->|同步账号成员| N
+        ACL[PermissionService] -->|查询当前成员| D
     end
-    HTTP -->|HTTP 或 HTTPS / JSON| Server[aidesk-server]
-    CLI -->|设备码解析后调用| CC[CommandClient / rc embedded]
-    CC -->|rc 控制查询：同一 IPC| IPC
-    CC -->|独立本地 TCP 代理：exec / cp / Gui 优先| Node
-    Node -->|QUIC| Remote[远端 rc Node / 系统能力]
-    CC -->|独立 QUIC：shell / Viewer；其它命令回退路径| Remote
+    D -->|DeviceService / HTTP| S[账号设备服务器]
+    N -->|QUIC| Peer[目标设备节点]
+    CLI -->|远控命令| RC[rc embedded]
+    RC -->|控制查询| IPC
+    RC -->|本地 TCP 代理| N
+    RC -->|独立 QUIC| Peer
 ```
-
-账号设备业务命令先连接正在运行的 Host，使用 Host 的账号、服务器与代理配置，
-不自行新建 DeviceService。`identity` 仍可独立初始化本机身份；`host` 负责启动宿主。
-`lobby` 优先附着已有 Host，没有 Host 时创建自有 Host；附着时不创建第二个 DeviceService。
 
 ### 从 CLI 定位命令处理函数
 
@@ -80,9 +85,40 @@ flowchart TD
 | [host::run_host_for_platform](../../aidesk-runtime/src/cli/host.rs) | 通过 `aidesk_rc::host_process` 准备进程环境和事件循环 | 直接运行 Host |
 | [view::execute_view](../../aidesk-runtime/src/cli/view.rs) | 解析目标，释放 CLI 运行时后打开 Viewer | 直接调用时也返回构建提示 |
 
+### Host 启动顺序与处理入口
+
+从 [host::run_runtime_host_process](../../aidesk-runtime/src/cli/host.rs) 进入 [Host::start_runtime_host](../../aidesk-runtime/src/runtime/host.rs)。`RuntimeConfig::resolve_startup_config` 合并并校验启动配置。CLI 初始化日志，选定 `session_store`，调用 `DeviceService::initialize_from_data_dir` 加载或创建本机身份。注册退出信号后，CLI 将 `device_service` 和 `host_startup_options` 交给 Host。后者包含中继配置、Agent 配置和启动快照。嵌入方可用 `HostStartupOptions::load_defaults()?` 加载默认配置。旧启动接口保留兼容，显式授权列表仍须为空。
+
+```text
+Host::start_runtime_host
+├─ Devices::initialize_from_device_service → initialize_permission_service
+├─ start_remote_control_node → RcService::start_with_authorization
+│  └─ Node::start_with_policy → serve_endpoint
+├─ RuntimeApi::initialize_with_rc_node
+├─ register_remote_request_handlers → RcService::register_project_and_ai_handlers
+├─ Devices::set_peer_sync
+├─ start_local_ipc_server → LocalIpcServer::bind_and_start_listening
+├─ Heartbeat::start_background_task
+└─ start_account_peer_refresh_task
+```
+
+`device_manager` 包装 `device_service`，统一维护账号、设备和心跳状态。启动时注册远端回调，收到请求时从下表对应的处理函数继续追踪。
+
+| 请求来源 | 接收与分派 | 业务处理 |
+| --- | --- | --- |
+| [本机 IPC](../../aidesk-runtime/src/runtime/transport/ipc.rs) | `listen_for_local_ipc_connections` → `handle_local_ipc_connection` → `read_authenticated_ipc_request` → `dispatch_local_ipc_request` | JSON 调用 `handle_local_json_request`，AI 握手调用 `handle_local_ai_connection`，rc 文本调用 `handle_local_rc_command` |
+| [跨设备项目与 AI](../../aidesk-runtime/crates/aidesk-rc/src/project.rs) | rc 的 `accept_loop` 协商到 `aidesk/project/1` 后进入 `handle_application_quic_connection` | 首字节为零进入 `handle_remote_ai_stream`，否则还原 JSON 后进入 `handle_remote_project_request` |
+| [本机远控数据代理](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) | 首次收到 `term-proxy` 时才调用 `ensure_term_proxy` 创建监听器 | `term_proxy_loop` → `handle_term_proxy_conn` |
+
+**AI 订阅**　`AiSubscription::subscribe_to_session` 调用 `attach_to_session_stream`。同一目标优先复用连接。新建连接时，`Connection::connect_to_ai_stream` 先通过 `load_connection_info_from_descriptor` 读取本机 IPC 描述文件，再调用 `connect_authenticated_stream` 连接并发送令牌，最后发起 `ai.connect` 握手。断线重连时通过同一个订阅入口恢复游标。
+
+**关闭与回滚**　IPC 启动失败时先停止节点，再返回错误。正常运行时系统信号、托管父进程关闭标准输入和 `wait_for_shutdown_request` 共用 `Host::shutdown_runtime_host`。关闭时先通过 `AIService::request_shutdown` 发出取消信号并终止成员刷新，取得项目写锁后撤下远端项目入口。IPC、心跳与 `AIService::shutdown_and_wait_for_completion` 并行收尾，最后停止节点。
+
+**连接与授权**　[RuntimeClient::connect_using_device_key_path](../../aidesk-runtime/src/runtime/client/mod.rs) 读取描述文件，调用 `runtime.info` 和 `device.identity`，核对端点和密钥路径。远端身份来自经过认证的节点连接。项目、AI 和 rc 在执行端调用 [PermissionService](permission-service.md)，当前策略允许本机，远端按当前同账号成员判断。设备码只用于找到端点。
+
 ## 3. JSON IPC 和 Tab IPC 是同一个服务
 
-两者共用同一个 `ipc::Server`、监听地址和 token 鉴权，仅 payload 格式和分流目标不同。
+两者共用同一个 `ipc::LocalIpcServer`、监听地址和 token 鉴权，仅 payload 格式和分流目标不同。
 
 ```text
 客户端读取 node-ipc.json：address、token、endpoint_id
@@ -92,13 +128,14 @@ flowchart TD
 发送：token[32 字节] + request_len[u32 大端] + request[UTF-8]
     ↓
 去除前导空白后，以 { 开头？
-    ├─ 是 → RuntimeApi：JSON 方法
+    ├─ 是 → ai.connect → 升级为 AI 双向流
+    │       其他 JSON → RuntimeApi::handle_local_json_request
     └─ 否 → rc 命令白名单 → RcService → Node.request
     ↓
-接收：reply_len[u32 大端] + reply[UTF-8]
+普通请求接收：reply_len[u32 大端] + reply[UTF-8]
 ```
 
-每个连接处理一个请求和回复。请求上限 64 KiB，回复上限 4 MiB。
+普通连接处理一次请求和回复。AI 握手成功后复用连接，后续按请求 ID 和订阅 ID 分发。首帧请求上限 64 KiB，回复上限 4 MiB。
 这是自定义版本化协议，不是完整的 JSON-RPC 2.0。
 
 JSON 示例：
@@ -113,6 +150,22 @@ rc 文本请求如 `snapshot`、`dial\t<endpoint_id>`、`proof\t…`、`term-pro
 
 `term-proxy` 返回的本地代理地址是另一个 TCP 数据通道，不是第二套账号设备 IPC 服务。
 
+### **3. 哪些命令使用本地 TCP 代理**
+
+
+| **命令**            | **是否使用** | **远程通信方式**     |
+| ----------------- | -------- | -------------- |
+| `exec`            | 优先使用     | 池化 QUIC        |
+| `cp`              | 优先使用     | 池化 QUIC        |
+| `desktop windows` | 优先使用     | 池化 QUIC        |
+| `desktop shot`    | 优先使用     | 池化 QUIC        |
+| `desktop ui`      | 优先使用     | 池化 QUIC        |
+| `shell`           | 否        | 独立 QUIC        |
+| `view`            | 否        | 独立桌面 QUIC      |
+| `project`         | 否        | Runtime 项目请求转发 |
+| `ai`              | 否        | Runtime AI 双向流 |
+
+
 ## 4. 当前命令与接口映射
 
 以下 HTTP 路径统一省略 `/api/v1` 前缀。账号设备命令的公共链路为：
@@ -125,9 +178,12 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 | CLI 命令 | JSON 方法 / 适配入口 | 后续调用 |
 | --- | --- | --- |
-| `identity` | 不走 IPC；`DeviceService::new` | 读取或创建本机 `device.key`，返回身份 |
-| `host [--allow ID]` | `Host::start_with_allowed` | 初始化身份 → 启动 Node → 发布 IPC → 启动心跳 |
-| `lobby` | 附着或自建 Host；`device.directory` + rc 文本接口 | 账号目录刷新、rc 快照和操作 |
+| `identity` | 离线 `DeviceIdentity::load_or_create` | 读取或创建本机 `device.key`，返回身份 |
+| `host` | `Host::start_runtime_host` | 初始化身份和统一权限服务 → 启动 Node → 发布 IPC → 启动心跳及成员刷新 |
+| `config preview` / `config show` | 本地 `RuntimeConfig::resolve_startup_config` / `runtime.config` | 预览下次启动参数 / 读取当前 Host 启动快照 |
+| `host-status` / `status` | `runtime.info` / `runtime.status` | 查询版本与方法表 / 读取账号、节点和心跳快照 |
+| `host-stop` | `runtime.stop` | 通知主循环退出，等待 IPC 描述文件消失和身份锁释放，最多等待 30 秒 |
+| `lobby` | 连接已有 Host，`device.directory` + rc 文本接口 | 账号目录刷新、rc 快照和操作 |
 | `register-account --username …` | `auth.register` → `register` | `POST /auth/register` |
 | `login --username …` | `auth.login` → `login` | `POST /auth/login`，保存会话并尝试绑定本机 |
 | `me` | `auth.me` → 校验后读取当前账号 | `GET /auth/me` |
@@ -139,25 +195,69 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 | `rename-device <code> --name …` | `device.rename` → `rename_device` | `PATCH /devices/{code}` |
 | `unbind-device <code>` | `device.unbind` → `unbind_device` | `DELETE /devices/{code}/binding` |
 | `heartbeat` | `device.heartbeat` → `heartbeat` | 心跳挑战 → 签名 → 心跳提交；Host 每 30 秒另行自动上报 |
-| `exec <code> …` | 先 `device.get`，后 `CommandClient::exec` | `embedded::exec` → `rc/term/1`，优先 Node 连接池 |
-| `shell <code>` | 先 `device.get`，后 `CommandClient::shell` | `embedded::shell` → 独立 QUIC `rc/term/1` → 远端 PTY |
-| `cp <本地路径> <code:path>` 或反向 | 先 `device.get`，后 `CommandClient::copy` | `embedded::copy` → `rc/term/1` 的 Put/Get，优先连接池 |
-| `desktop windows <code>` | 先 `device.get`，后 `CommandClient::windows` | Gui 请求，经 `rc/term/1`，优先连接池 |
-| `desktop shot <code>` | 先 `device.get`，后 `CommandClient::shot` | Gui 截图请求，经 `rc/term/1`，优先连接池 |
-| `desktop ui <code> …` | 先 `device.get`，后 `CommandClient::ui` | 支持 tree、invoke、set-value、click、type、key、scroll、focus |
+| `exec <code> …` | 先 `device.get`，后 `RuntimeClient::exec` | `embedded::exec` → `rc/term/1`，优先 Node 连接池 |
+| `shell <code>` | 先 `device.get`，后 `RuntimeClient::shell` | `embedded::shell` → 独立 QUIC `rc/term/1` → 远端 PTY |
+| `cp <本地路径> <code:path>` 或反向 | 先 `device.get`，后 `RuntimeClient::copy` | `embedded::copy` → `rc/term/1` 的 Put/Get，优先连接池 |
+| `desktop windows <code>` | 先 `device.get`，后 `RuntimeClient::windows` | Gui 请求，经 `rc/term/1`，优先连接池 |
+| `desktop shot <code>` | 先 `device.get`，后 `RuntimeClient::shot` | Gui 截图请求，经 `rc/term/1`，优先连接池 |
+| `desktop ui <code> …` | 先 `device.get`，后 `RuntimeClient::ui` | 支持 tree、invoke、set-value、click、type、key、scroll、focus |
 | `view <code>` | 先 `device.get`，后 `EmbeddedView::run` | Viewer 独立 QUIC `rc/desktop/3` |
 
-`desktop` 是一个顶层命令，其下包含 windows、shot、ui；上述共 18 个公开顶层命令。
+[RemoteContext::resolve](../../aidesk-runtime/src/cli/remote.rs) 校验十位设备码，通过 `RuntimeClient::remote().resolve` 查询设备并核对返回的设备码，释放 CLI 的 Tokio 运行时后调用 rc。参数转换分别见 [终端](../../aidesk-runtime/src/cli/terminal.rs)、[文件](../../aidesk-runtime/src/cli/copy.rs)、[桌面](../../aidesk-runtime/src/cli/desktop.rs)、[Viewer](../../aidesk-runtime/src/cli/view.rs)。
 
-远控命令预处理见 [terminal.rs](../../aidesk-runtime/src/cli/terminal.rs)：
-`prepare` 通过 JSON IPC 将设备码解析为 endpoint_id，`run` 再分发到 rc 适配接口。
-桌面子命令见 [desktop.rs](../../aidesk-runtime/src/cli/desktop.rs)，
-文件路径转换见 [copy.rs](../../aidesk-runtime/src/cli/copy.rs)。
+### 项目与会话管理
 
-### JSON 方法完整清单（15 个）
+[项目 CLI](../../aidesk-runtime/src/cli/project.rs) → [ProjectClient::call](../../aidesk-runtime/src/runtime/client/project.rs) → 普通 JSON IPC → [route_project_request](../../aidesk-runtime/src/runtime/project_routing.rs)。
+
+| 命令 | 方法 | 执行端行为 |
+| --- | --- | --- |
+| `project open / list / get / rename / remove` | `project.open / list / get / rename / remove`（各方法均带 `project.` 前缀） | 在目标设备解释路径或按项目 ID 访问索引 |
+| `project session create / list / get / rename / remove` | `project.session.*` | 在所属项目下管理会话记录 |
+
+路由层先取出设备码和可选的预期端点，再解析为 [Operation](../../aidesk-runtime/src/runtime/api/project.rs)。未指定设备时以本机身份执行。指定 `--device` 时通过 Devices 查询端点，拒绝身份不匹配和指向本机的远端路由。节点只转发操作本身，目标端 `handle_remote_project_request` 使用连接身份调用同一个 `Operation::authorize_and_execute_project_operation`，检查权限后在阻塞线程访问 ProjectService。详见[项目服务](project-service.md)。
+
+### AI 命令与轮次生命周期
+
+[AI CLI](../../aidesk-runtime/src/cli/ai.rs) → [AiClient / Chat](../../aidesk-runtime/src/runtime/client/ai.rs) → [连接池](../../aidesk-runtime/src/runtime/client/subscription.rs) → [ai.connect](../../aidesk-runtime/src/runtime/transport/ai_stream.rs)。本机目标直接进入消息循环。远端目标在握手时解析设备码并检查预期端点，由本机代理双向流，目标 Host 对每次 [handle_ai_request](../../aidesk-runtime/src/runtime/api/ai.rs) 重新授权。
+
+| 命令 | 流内方法 | 执行过程 |
+| --- | --- | --- |
+| `ai providers` / `ai models` | `ai.provider.list` / `ai.model.list` | 在执行端检查提供方或查询模型，模型支持强制刷新 |
+| `ai configure` | `ai.session.update` | 合并配置补丁，区分保留、清空和设置 |
+| `ai send` | `ai.session.send` | 从参数或管道读取文本，携带轮次 ID 提交，返回受理结果 |
+| `ai status` / `ai history` | `ai.session.get` / `ai.session.history` | 读取会话状态和配置，或用 before 游标向前翻页 |
+| `ai cancel` | `ai.session.cancel` | 按轮次 ID 请求取消，最终状态由后台任务写回 |
+
+```mermaid
+sequenceDiagram
+    participant C as CLI
+    participant H as 目标 Host
+    participant A as AIService
+    participant T as 后台 Task
+    C->>H: ai.session.send
+    H->>A: 校验权限和会话归属后调用 handle
+    alt 已受理的轮次 ID
+        A-->>H: 返回原轮次状态或参数冲突
+    else 新轮次
+        A->>A: 校验提供方，取得并发名额和租约，记录受理事件
+        A->>T: 启动提供方任务
+        A-->>H: 返回受理结果
+    end
+    H-->>C: 返回轮次或错误
+    opt 新任务运行期间
+        T->>T: 记录增量输出和终态，通知订阅方
+        C->>H: status 或 history 查询结果
+    end
+```
+
+`send` 返回时推理可能仍在进行。连接中断后普通写请求不会自动重放。需要重试时可使用相同的 `--turn-id` 和原输入、选项。大厅等持续订阅的客户端可按游标恢复，详见 [AI 服务](ai-service.md)。
+
+### 运行状态、账号与设备的 JSON 方法
 
 | 方法 | params | 用途 |
 | --- | --- | --- |
+| `runtime.status` | `{}` | 读取本机状态快照 |
+| `runtime.stop` | `{}` | 请求 Host 有序退出 |
 | `runtime.config` | `{}` | 本机 Host 启动配置快照，供 `config show` 查询。离线 `config preview` 不调用 IPC |
 | `runtime.info` | `{}` | 本地版本、配置 origin、方法表、自动心跳状态 |
 | `device.identity` | `{}` | Host 本地身份，不返回私钥 |
@@ -196,6 +296,18 @@ Runtime 无需始终和账号下每台设备保持远控会话。平时节点保
 并维护心跳、发现等后台通信；曾使用的连接可能暂时保留在连接池中。
 “没有活跃远控会话”不等于“完全没有网络连接”。
 
+### embedded 如何借用 Node 的连接池
+
+[rc embedded](../../third_party/remote-control/apps/remote-control/src/embedded.rs) 是链接进调用进程的 Rust 接口，由 `aidesk_rc::embedded` 重新导出。后台 Host 中的 rc Node 则长期持有设备身份和连接池。短命的 CLI 进程无法直接使用另一个进程内的 QUIC 连接对象，因此 Node 提供只监听本机回环地址的 `term-proxy`，把一次本地 TCP 会话接到一个远端 QUIC 双向流。
+
+| 通道 | 建立方式 | 承载内容 |
+| --- | --- | --- |
+| Runtime IPC | Host 启动时发布 `node-ipc.json`，客户端通过 [create_rc_node_request_callback](../../aidesk-runtime/src/runtime/client/mod.rs) 回调访问 | 用 IPC 令牌请求 `term-proxy`，取得代理地址和独立的代理令牌 |
+| 本地代理 | [ensure_term_proxy](../../third_party/remote-control/apps/remote-control/src/node/request.rs) 首次绑定 `127.0.0.1:0`，系统分配端口。后续查询复用监听地址和令牌 | 每次操作新建 TCP 连接，依次写入 32 字节代理令牌、32 字节目标端点和一个 term OPEN 帧 |
+| 跨设备连接 | [handle_term_proxy_conn](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) 按目标取池中连接或新建连接，打开独立双向流 | Node 用自身设备身份发送 OPEN，之后双向搬运 term 帧。远端仍须检查权限 |
+
+例如，连续运行两次 `desktop shot`，两个 CLI 进程各自建立本地 TCP 连接，Node 可以在同一条 QUIC 连接上先后打开两个流。第一个 CLI 退出后，Node 仍可保留连接供第二次使用。代理只理解 rc 的 term 协议，不接受任意主机和端口。它也不负责[桌面窗口桥接](session-bridge.md)。
+
 ### desktop shot 的实际链路
 
 ```mermaid
@@ -226,22 +338,22 @@ sequenceDiagram
 它不是调用一个 `RcService.shot()` 方法。实际路径是：
 
 ```text
-DesktopCommand::run
-  → CommandClient::shot → embedded::shot
-  → term::cli::gui_call → connect_session
+desktop::execute_command → execute_shot → RemoteContext::resolve
+  → RuntimeClient::shot → embedded::shot
+  → term::cli::gui_call → open_session
   → try_connect_pooled → 本地 Node 代理
   → open_pooled_term_stream → 复用连接或 dial_fresh
   → 远端 serve_term → term::serve → serve_gui
 ```
 
-本地代理不可用、旧 Node 不支持代理或显式禁用连接池时，`connect_session` 可回退到客户端独立建立 QUIC。
-这不是任意远端授权或执行失败都自动重试的规则。
+本地代理不可用、旧 Node 不支持代理或显式禁用连接池时，`open_session` 可回退到客户端独立建立 QUIC。
+一旦代理返回错误，客户端会直接报错。Node 在写 OPEN 失败时会淘汰失效连接。GUI 操作本身包含在 OPEN 中，无法确定是否已送达时不会重发，以免重复点击或输入。其他类型可换连接重试一次 OPEN。
 交互 `shell` 当前直接走 `connect()`，不走上述池化入口。
 
 相关源码：
 
 - [term/cli.rs](../../third_party/remote-control/apps/remote-control/src/term/cli.rs)：`gui_call`、`shot`。
-- [term/client.rs](../../third_party/remote-control/apps/remote-control/src/term/client.rs)：`try_connect_pooled`、`connect_session`、`connect`。
+- [term/client.rs](../../third_party/remote-control/apps/remote-control/src/term/client.rs)：`try_connect_pooled`、`open_session`、`connect`。
 - [node/hosting.rs](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs)：`handle_term_proxy_conn`、`open_pooled_term_stream`、`serve_term`、`serve_desktop`。
 - [term/host.rs](../../third_party/remote-control/apps/remote-control/src/term/host.rs)：`serve_gui`、`serve_shell`、`serve_exec`、`serve_put`、`serve_get`。
 
@@ -268,13 +380,12 @@ Windows 保留进程内主 Viewer，其它桌面平台采用用户侧子进程�
 `session_event` 目前是进程内会话状态回调，不是统一的跨进程 JSON 事件订阅接口。
 详见 [桌面会话桥接](session-bridge.md)。
 
-## 7. 已完成的边界与后续方向
+## 7. 模块边界评估
 
-已完成：Runtime 拥有 IPC；RcService 与 DeviceService 解耦；账号设备命令与设备码解析统一经过 Runtime；
-附着 Lobby 复用 Host 服务；桌面窗口与终端使用宿主桥接。
-
-尚未统一：远控业务仍通过 CommandClient / embedded 和 rc 文本接口进入 Node，
-还没有完整的 `remote.*` JSON 任务 API、跨进程会话事件订阅和统一任务生命周期。
-未来 AIDesk UI 可以继续基于 Runtime 入口逐步收口；目前没有额外 SDK 的实现需求。
-
-本文是源码与讨论总结，不代表各平台所有窗口和双机远控功能均已完成实际验收。
+| 位置 | 判断与维护建议 |
+| --- | --- |
+| `runtime/host` 与各服务 | 生命周期集中在 Host，业务服务通过注入的接口协作。保持现有分层，避免在 CLI 重建设备服务 |
+| `cli::execute_host_client_command` | 账号、设备、项目、AI 和诊断共用已有 Host。远控命令另行管理终端和运行时 |
+| `runtime/project_routing.rs` 与 `transport/ai_stream.rs` | 都解析设备码、比对预期端点并拒绝回到本机。规则变化时须同步检查两处。适合提取共同的目标校验，单次项目请求和 AI 流仍分别管理连接 |
+| `runtime/api/ai.rs` 与 `ai_service` | API 同时处理字段校验、会话归属和响应组装。新增方法时可按请求类型拆分解析，轮次去重、并发限制和取消仍由 AIService 统一处理 |
+| `runtime/client/command.rs` 与 `remote_service` | 前者保留 CLI 标准输入输出和退出码，后者提供可编程调用。两者共用设备解析与 rc，避免在界面层复制传输逻辑 |

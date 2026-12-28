@@ -15,6 +15,27 @@
 状态通知在会话表锁外执行；终态由大厅会话拥有者在会话函数返回后发布。
 它是本进程的桌面集成通知，不是已经实现的跨进程 Runtime 事件订阅 API。
 
+## 回调如何接入
+
+[cli::run](../../aidesk-runtime/src/cli/mod.rs) 在桌面构建中通过 [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs)，在 `lobby`、`view` 和 `__rc-view` 入口调用 [desktop_bridge::install](../../aidesk-runtime/src/cli/desktop_bridge.rs)。它把实现了 `DesktopHost` 的 `RuntimeDesktop` 注册到 [rc 的进程内 OnceLock](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs)。每个进程只能安装一次。Viewer 子进程有独立的内存，因此也要安装，才能继续打开分屏或终端。
+
+这里的 `DesktopHost` 指桌面程序提供的回调接口，后台 `runtime::Host` 则拥有设备身份、IPC 和节点。rc 持有会话，AIDesk 决定如何调用本机应用。这样 rc 无需依赖 AIDesk 的命令行结构。调用回调本身不经过 TCP。
+
+### 从大厅打开 Viewer 子进程
+
+以 macOS 和 Linux 大厅为例，具体调用见 [lobby/backend.rs](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 和 [内部命令入口](../../aidesk-runtime/src/cli/view.rs)。
+
+1. 大厅准备目标端点和 Viewer 参数，rc 调用 `viewer_command`。AIDesk 检查首个参数为 `view`，把它映射为当前可执行文件的 `__rc-view` 子命令，逐项保留其余参数。
+2. 回调返回尚未启动的 Command。rc 补齐密钥路径、配置标准流、启动并跟踪子进程。会话证明经标准输入交付，状态由标准输出回传。
+3. 子进程通过 `RuntimeClient::connect_using_device_key_path` 核对本机 Host，使用已有端点打开 Viewer。托管模式保留标准输入以监听父进程生命周期。
+4. 大厅将子进程状态转成进程内的 `SessionEvent`。当前 AIDesk 实现只把目标和阶段写到标准错误。rc 在清理后报告终态，并负责异常退出时回收子进程。
+
+直接运行 `view <设备码>` 时，CLI 先解析设备码，再在当前进程启动 Viewer。只有需要另开窗口时才会用到 `viewer_command`。Windows 大厅的主 Viewer 也在进程内运行。
+
+### 从 Viewer 打开终端
+
+终端按钮 → `embedded::open_terminal` → `RuntimeDesktop::open_terminal` → `launch_terminal` → `__rc-shell --key <本机密钥路径> <目标端点>`。macOS 通过 AppleScript 调用 Terminal，Windows 优先启动 Windows Terminal，失败后创建新控制台，Linux 依次尝试可用的终端模拟器。新进程核验本机身份后调用 `RuntimeClient::shell`。桥接只负责打开本机终端，后续交互由 rc 使用独立 QUIC 连接传输，详见[远控数据通道](runtime-command-architecture.md#5-连接与会话管理与远控数据的区别)。
+
 ## 连接与窗口
 
 设备码仍经 RuntimeClient 请求本地 Runtime 解析。

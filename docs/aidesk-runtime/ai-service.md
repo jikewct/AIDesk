@@ -149,7 +149,7 @@ JSONL 事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会
 - 在同一会话锁下获取状态和变更通知接收器。订阅者根据独立游标按页读取已落盘事件，追平后等待通知。SDK 队列上限 256 帧，慢订阅者积压后独立补读。中断后以 1 至 30 秒退避重连，核对目标设备，按最后交付游标续订。不会自动重发业务请求。
 
 - 本机通过已认证的 Runtime IPC 调用。远程由本机 Host 核验设备码、目标 endpoint 和账号访问权限，目标 Host 再核验调用方身份。远程代码、原生 CLI、凭据和正文文件均留在目标设备，界面只接收授权返回的事件。
-- 开发期同账号已绑定设备自动获得全部 AI 权限，包括对话正文、发送和取消。对其他设备，现有 `--allow-projects` 只允许管理元数据。另提供本次 Host 有效的 `--allow-ai <控制端endpoint_id>`，要求同时拥有项目授权，额外允许查看对话、发送和取消。首版范围覆盖目标 Host 下全部项目，启动帮助必须明确告知。未授权时连历史正文也不可读取。
+- 目标 Host 使用 PermissionService 在握手、逐帧收发和请求执行前校验同账号身份。成员可访问全部会话正文、发送和取消操作。其他设备连历史正文也不可读取。撤权后拒绝新请求并在下一次收发时关闭流，已启动任务仍由目标 Host 管理。
 - 当前 rc 节点仅注册一个应用处理器。现有处理器区分项目与 AI 请求，保留旧项目报文格式，为 AI 增加带版本的明确操作白名单和错误响应。旧对端不支持时返回 `unsupported_version` 或可识别的能力缺失提示。拒绝嵌套路由、任意 IPC、外部 cwd、可执行路径、环境变量及原生恢复 ID。
 - 首版面向只读问答和代码审查。工具白名单不等于操作系统沙箱。远程启用前须验证工作区外读取、写入、命令执行、项目 hooks 和外部工具的隔离。默认情况下，目标机须显式配置 `AIDESK_REMOTE_CODEX_BIN` 或 `AIDESK_REMOTE_CLAUDE_BIN` 指向可信的隔离启动程序。未配置则返回 `forbidden`。例外是目标 Host 显式设置 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 后，已验证的同账号设备可以使用目标机的普通 Codex，缺少外部隔离。启动程序的隔离能力由部署方保证，详见 [Runtime 远程访问](README.md#远程访问)。编辑文件、运行命令以及逐次交互审批后续单独设计，禁止自动接受全部权限请求。
 
@@ -176,7 +176,7 @@ src/cli/ai.rs                       命令行入口
 src/runtime/client/ai.rs            RuntimeClient::ai 和会话句柄
 src/runtime/client/subscription.rs  客户端复用、心跳和断线补读
 src/runtime/transport/ai_stream.rs  持续连接、订阅和远程转发
-src/runtime/routing.rs              项目和 AI 设备寻址、转发和权限检查
+src/runtime/project_routing.rs      项目请求路由，AI 设备寻址由 ai_stream.rs 处理
 src/runtime/sessions.rs             会话上下文、占用租约和恢复标识适配
 src/ai_service/                     轮次调度、并发、模型缓存、取消与关停
 crates/aidesk-agent/src/            Provider 协议、进程池、模型探测和进程回收

@@ -76,11 +76,11 @@ flowchart TD
 | 建议接口 | 输入 | 成功输出 |
 | --- | --- | --- |
 | `identity` 命令 | `data_dir?: PathBuf` | `LocalDeviceInfo { endpoint_id, key_path }`，独立离线初始化 |
-| `Host::start` | `service: DeviceService, allowed: &[String]` | `Host`，持有 IPC、节点与任务句柄 |
-| `RuntimeClient::connect` | `data_dir?: Path` | 已校验的客户端，沿用 Host 的配置 |
+| `Host::start_runtime_host` | `device_service: DeviceService, options: HostStartupOptions` | `Host`，持有 IPC、节点与任务句柄 |
+| `RuntimeClient::connect_to_local_host` | `data_dir?: Path` | 已校验的客户端，沿用 Host 的配置 |
 | `lobby::run` | `runtime: &tokio::runtime::Runtime, client: RuntimeClient` | `()`，返回时只清理本地目录刷新、窗口和自有会话 |
 | `request_stop()` → `runtime.stop` | 无 | 确认收到请求，Host 随后清理资源 |
-| `Host::stop(self)` | Host 所有者调用 | `()`，释放本实例的发现文件和节点锁 |
+| `Host::shutdown_runtime_host(self)` | Host 所有者调用 | `()`，释放本实例的发现文件和节点锁 |
 
 **删掉的路径**：移除 `lobby::prepare` 的服务构造、`Lobby::new/attached` 双分支、`owned`、启动失败后二次附着和停止 Host 的逻辑。将 原 `lobby/node.rs` 剩余的 IPC 适配合回 [lobby.rs](../../aidesk-runtime/src/lobby/mod.rs)。大厅仍需要主线程事件循环和目录刷新执行器。保留 rc 自身的大厅单实例锁。配置参数 `--server`、`--no-proxy` 只配置新 Host，大厅仅用 `--data-dir` 定位实例。同步更新 README、IPC.md 与 CLI 帮助。
 
@@ -213,7 +213,7 @@ flowchart TD
     B -->|有效| C[拉取完整设备列表]
     D[前台列表或目录查询] --> C
     C --> E{包含本机 endpoint}
-    E -->|是| F[把其他 endpoint 交给 RcService]
+    E -->|是| F[Devices 保存其他 endpoint 并通知 rc]
     E -->|否| G[清空临时成员]
     B -->|无会话或核验失败| G
     C -->|后台失败| G
@@ -224,17 +224,24 @@ flowchart TD
 | 接口 | 输入 | 输出 |
 | --- | --- | --- |
 | 内部 `refresh_account_peers` | 无 | `()`，更新或清理临时成员 |
-| 内部 `sync_directory_peers` | `devices: &[Device]` | 交给 `AccountPeerSync` 的其他成员 endpoint 集合 |
+| 内部 `sync_directory_peers` | `devices: &[Device]` | 更新 Devices 成员及 rc 发现信息 |
 | 大厅 `load` | `RuntimeClient` | `LobbyDirectory`，含设备项和用户提示 |
 
-建议每轮只允许一次后台刷新，遇忙 5 秒后重试，连续一个刷新周期未能取得锁时清空临时成员。防止旧请求在换号后回填，沿用同一服务锁内读取与同步。大厅定时拉取目录。成员身份只用于识别，不能绕过远控确认或改写持久授权。
+设备操作和后台刷新共用服务锁，避免旧请求在换号后回填。成员集合使用独立读写锁，更新后释放锁再通知 rc，避免与节点授权回调相互等待。
+
+<a id="permission-service"></a>
+### 统一权限服务
+
+[PermissionService](../../aidesk-runtime/src/permission_service/mod.rs) 通过 `check` 和 `require` 执行[当前授权规则](permission-service.md)。Runtime 向它注入 `Devices::is_account_peer` 查询。权限服务只读取设备模块的最新内存集合，不请求网络，也不保存成员副本。
+
+[Host](../../aidesk-runtime/src/runtime/host.rs) 向 RcService 注入校验函数。[授权适配器](../../aidesk-runtime/crates/aidesk-rc/src/authorization.rs) 将 rc 操作转换为 `aidesk-types::Permission`。外部回调决定业务授权，rc 保留系统安全检查。项目与 AI 请求直接调用同一个权限服务。
 
 <a id="remote"></a>
 ## 7. 统一远控入口与授权
 
 [从连接 Host 到执行第一条命令](README.md#remote-start) · [交互终端](README.md#remote-shell) · [上传与下载](README.md#remote-copy) · [窗口、截图与控件](README.md#remote-desktop) · [Viewer 生命周期](README.md#remote-viewer)
 
-`runtime.remote()` 返回借用当前客户端的 `RemoteService`，无需启动节点或新进程。每次业务调用都按当前账号查询设备。CLI 的 exec、shell、cp、desktop、view 共用同一解析方法。已有配对、直连和授权逻辑继续由 rc 负责。
+`runtime.remote()` 返回借用当前客户端的 `RemoteService`，无需启动节点或新进程。每次业务调用都按当前账号查询设备。CLI 的 exec、shell、cp、desktop、view 共用同一解析方法。rc 负责配对和直连，目标 Host 的权限服务决定访问权限。
 
 ```mermaid
 flowchart TD
@@ -262,7 +269,7 @@ flowchart TD
 ```rust
 use aidesk_runtime::{ExecOptions, RuntimeClient};
 
-let runtime = RuntimeClient::connect(Some(data_dir)).await?;
+let runtime = RuntimeClient::connect_to_local_host(Some(data_dir)).await?;
 let status = runtime.status().await?;
 let remote = runtime.remote();
 let result = remote.exec("0123456789", "hostname", ExecOptions::default()).await?;
@@ -363,7 +370,7 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 这里有三种不同的通信。以点击大厅中某台设备为例：
 
-1. **同进程函数调用。** [main.rs](../../aidesk-runtime/src/main.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
+1. **同进程函数调用。** [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
 2. **本机 Host IPC。** rc 调用大厅传入的 `NodeRequest` 闭包。闭包内部通过本地 IPC 把节点请求交给已运行的 Host，例如 `dial-proof`。Host 返回路由和证明，实际是否允许控制仍由对端 rc 判断。这里没有创建窗口的要求。
 3. **子进程管道。** [非 Windows 大厅](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 确实会启动用户侧 Viewer。父进程用 stdin 传临时会话密钥与证明，用 stdout 接收状态，再在父进程内调用回调。管道也是进程间通信，但不经过 Host 的 JSON 接口。
 
@@ -519,7 +526,7 @@ flowchart TD
 ### 13.4 迁移前必须解决的四件事
 
 1. **设备身份与账号凭据。** 当前 DeviceService 同时使用设备私钥和用户凭据。系统模式须分离设备签名与账号会话，系统 Host 保管机器密钥，用户侧保管个人令牌。只为既有业务挑战提供受限签名，不开放通用签名。多用户设备首版限定一个明确的绑定所有者，退出或会话变化时清理相应临时成员。迁移前明确沿用哪一份密钥，不能因服务账号的主目录变化而默默生成新设备码。
-2. **客户端发现。** [RuntimeClient::from_key](../../aidesk-runtime/src/runtime/client/mod.rs) 目前校验本地密钥路径，[Viewer 子命令](../../aidesk-runtime/src/cli/view.rs) 也依赖该路径。系统模式改用受保护的实例标识和会话端点，拆开用户日志、设置目录和机器密钥路径。保留现有同用户 v1，跨用户服务另做版本协商，不能放宽密钥目录权限。
+2. **客户端发现。** [RuntimeClient::connect_using_device_key_path](../../aidesk-runtime/src/runtime/client/mod.rs) 目前校验本地密钥路径，[Viewer 子命令](../../aidesk-runtime/src/cli/view.rs) 也依赖该路径。系统模式改用受保护的实例标识和会话端点，拆开用户日志、设置目录和机器密钥路径。保留现有同用户 v1，跨用户服务另做版本协商，不能放宽密钥目录权限。
 3. **本机鉴权。** 当前回环 TCP 加发现文件 token 适用于现有信任边界。跨权限运行时建议使用 Windows 命名管道与 ACL、macOS XPC 或 Unix 域套接字及对端凭据校验。按调用者和登录会话限制方法，禁止直接跨权限透传旧 rc 文本命令。
 4. **执行权限。** 远端 exec、shell、文件读写、截图和输入必须在获授权的目标用户上下文执行。若 rc 仍在服务进程中直接执行这些操作，系统级部署应禁用相关能力。不能将 `admin` 标志解释成默认使用服务权限。
 
@@ -563,13 +570,16 @@ aidesk-runtime/
       api/              请求解析与响应适配
       client/           RuntimeClient 和客户端业务接口
       transport/        本地 IPC 和 AI 流
-      routing.rs        本地和远程请求路由
+      project_routing.rs  项目请求的本机执行与跨设备转发
       sessions.rs       会话上下文与租约适配
     device_service/     共享账号、心跳和成员同步
     project_service/    项目和会话管理、占用保护
     ai_service/         Agent 会话、轮次和模型缓存
     remote_service/     终端、传输和 Viewer 管理
-    cli/                命令解析、调用与输出
+    cli/                顶层命令分发，各业务模块提供具名处理函数
+      platform.rs       命令环境准备与大厅入口
+      host.rs           Host 进程启动、平台事件循环和关闭
+      view.rs           Viewer 启动与内部桌面命令
     lobby/              大厅和设备目录
   tests/
     common/mod.rs      双节点及生命周期测试共用的设备服务夹具
@@ -587,7 +597,7 @@ aidesk-runtime/
 | [大厅](../../aidesk-runtime/src/lobby/mod.rs)、[目录](../../aidesk-runtime/src/lobby/directory.rs)、[桌面桥接](../../aidesk-runtime/src/cli/desktop_bridge.rs) | 删除大厅自建节点成功的旧预期。用进程测试验证缺少 Host 和退出行为，私有目录转换与回调保留单测 | 无 Host 不创建身份，关闭大厅后 IPC 仍可用，窗口启动参数原样传递 |
 | [现有 tests](../../aidesk-runtime/tests) | 沿用三个 CLI 文件及默认、desktop 两套构建 | 缺 Host 不创建身份、不提示密码，内部命令隐藏 |
 
-集成测试和命令行均通过 `Host::start(service, allowed)` 启动节点。测试使用内存凭据、临时目录和本机 HTTP，避免触碰真实系统凭据。需要私有访问的单测可放在相应模块的 `tests.rs`。[双 Host 文件会话测试](../../aidesk-runtime/tests/remote_flow/file_sessions.rs) 连接独立的本地账号服务和 MySQL，验证跨目录隔离、重启、退出、撤销及远控。
+命令行通过 `Host::start_runtime_host(service, options)` 启动节点。集成测试同时覆盖新入口和兼容入口 `Host::start(service, &[])`。测试使用内存凭据、临时目录和本机 HTTP，避免触碰真实系统凭据。需要私有访问的单测可放在相应模块的 `tests.rs`。[双 Host 文件会话测试](../../aidesk-runtime/tests/remote_flow/file_sessions.rs) 连接独立的本地账号服务和 MySQL，验证跨目录隔离、重启、退出、撤销及远控。
 
 <a id="steps"></a>
 ## 15. 实施顺序与验收

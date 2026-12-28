@@ -1,5 +1,41 @@
 # Runtime 本地 IPC
 
+## Host 启动与监听入口
+
+[Host::start_runtime_host](../../../../aidesk-runtime/src/runtime/host.rs) 先启动节点，注册远端项目与 AI 处理函数，再调用 `start_local_ipc_server`。本地 IPC 就绪后才启动心跳和账号设备成员刷新。完整顺序见[架构与调用链](../../../aidesk-runtime/runtime-command-architecture.md)。
+
+| 入口 | 启动时机 | 接收和处理 |
+| --- | --- | --- |
+| [serve_endpoint](../../../../third_party/remote-control/apps/remote-control/src/node/lifecycle.rs) | 节点创建或重建 iroh 端点时 | `accept_loop` 接收跨设备 QUIC 连接，`network_loop` 观察地址变化，启用 LAN 时 `discovery::respond` 应答 UDP 查询 |
+| [LocalIpcServer::bind_and_start_listening](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) | Host 注册好远端回调后 | 绑定回环 TCP 并发布 `node-ipc.json`。由 `listen_for_local_ipc_connections` 接收连接，`handle_local_ipc_connection` 读首帧并鉴权 |
+| [ensure_term_proxy](../../../../third_party/remote-control/apps/remote-control/src/node/request.rs) | 首次收到 rc 文本命令 `term-proxy` 时 | 独立回环 TCP 通过 `term_proxy_loop` 和 `handle_term_proxy_conn` 复用节点远程连接池 |
+
+[dispatch_local_ipc_request](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) 根据首帧选择三个入口。
+
+- 普通 JSON 进入 `RuntimeApi::handle_local_json_request`。项目交给 `route_project_request`，其余交给 `dispatch_runtime_and_device_request`。
+- `ai.connect` 交给 `handle_local_ai_connection`。成功后连接升级为 AI 双向流。
+- 白名单内的 rc 文本交给 `handle_local_rc_command`，经 `RcService::request_handler` 调用 `Node::request`。
+
+## 本机和远端 AI 请求
+
+[register_project_and_ai_handlers](../../../../aidesk-runtime/crates/aidesk-rc/src/project.rs) 复用节点的 QUIC 端点。连接协商到 `aidesk/project/1` 时，`handle_application_quic_connection` 读取流的首字节。零表示 AI 双向流，其他值作为项目 JSON 的首字节保留。项目回调在读锁内执行，关闭时等待在途操作结束。AI 回调通过弱引用取得 RuntimeApi。
+
+以 `ai.provider.list` 为例，[AI 传输层](../../../../aidesk-runtime/src/runtime/transport/ai_stream.rs) 根据目标设备选择路径。连接握手成功后，客户端才发送查询帧。
+
+```text
+本机 CLI → 本机 IPC → handle_local_ai_connection
+  ├─ 本机目标 → serve_ai_session
+  └─ 远端目标 → open_remote_ai_stream → forward_ai_stream_to_remote_host
+                  ↓ QUIC
+              目标节点 → handle_application_quic_connection
+                  → handle_remote_ai_stream → serve_authenticated_remote_ai_stream
+                  → serve_ai_session
+```
+
+执行端的 `serve_ai_session` 按帧分派，查询经过 `dispatch_ai_stream_request` → `RuntimeApi::handle_ai_request` → `AIService::providers`。本机和远端请求均在实际执行的 Host 上检查权限。
+
+## 使用前提
+
 手动运行 `adrt host` 后提供本接口。账号、设备请求由 Runtime 的
 DeviceService 处理，远控请求仍交给 RcService；rc 不依赖这套账号协议。
 
@@ -57,38 +93,40 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 
 ## 方法
 
-| 方法 | params | result |
-| --- | --- | --- |
-| `runtime.status` | `{}` | 内存快照 `{ version, endpoint_id, device_code?, user?, heartbeat, node_running }`。版本为 Host 程序版本，未知设备码和用户为 null，不触发网络或读取凭据 |
-| `runtime.info` | `{}` | API 版本、Runtime 版本、账号服务 origin、endpoint ID、支持的方法列表 |
-| `runtime.config` | `{}` | 已认证的本机只读查询。返回 Host 启动快照，各组字段为 `{value, from}`。含真实绝对目录 `host.data_dir.value`，不含密钥、令牌或完整启动器路径。拒绝额外参数，不支持跨设备路由。先检查 `runtime.info.methods`，未提供快照的嵌入式 Host 不公布此方法 |
-| `runtime.stop` | `{}` | `null`，通知当前 Host 正常关闭，已受理的写入继续完成。仅在明确要求停止时调用 |
-| `device.identity` | `{}` | 本机 `endpoint_id`、`key_path`，不含私钥 |
-| `auth.register` | `username`, `password` | 用户资料；注册后不会自动登录 |
-| `auth.login` | `username`, `password` | 返回 `user`、`device_bound` 和可空的 `binding_error`，已有会话时要求先退出 |
-| `auth.restore` | `{}` | `{ "authenticated": true/false, "user": 用户资料或 null }` |
-| `auth.me` | `{}` | 经账号服务验证的当前用户资料 |
-| `auth.logout` | `{}` | `null`；撤销当前会话并清理本地凭据 |
-| `device.code` | `{}` | 无需登录，返回 `{ "device_code": "0123456789" }` |
-| `device.bind` | `{}` | 需要登录，绑定本机并返回设备资料 |
-| `device.list` | `{}` | 当前账号完整设备列表，自动获取所有分页，`is_current` 标识本机 |
-| `device.directory` | `{}` | `{ "user": 用户资料, "devices": 完整设备列表 }`，同一请求内读取，用于 lobby 账号设备目录 |
-| `device.get` | `device_code` | 设备资料 |
-| `device.rename` | `device_code`, `name` | 更新后的设备资料 |
-| `device.unbind` | `device_code` | `null`；解除账号绑定 |
-| `device.heartbeat` | `{}` | 使用本机身份签名发送一次心跳，返回设备资料 |
-| `device.heartbeat.status` | `{}` | 自动心跳的 `state`、`device_code`、`last_success_at`（Unix 秒或 null）、`error`（错误码或 null），无需登录 |
-| `project.open` | `path` | 新登记或已存在的项目 |
-| `project.list` | `{}` | 项目数组 |
-| `project.get` | `project_id` | 项目 |
-| `project.rename` | `project_id`, `name` | 更新后的项目 |
-| `project.remove` | `project_id` | `null`，隐藏项目 |
-| `project.session.create` | `project_id`, `title?` | AI 会话摘要 |
-| `project.session.list` | `project_id` | AI 会话摘要数组 |
-| `project.session.get` | `project_id`, `session_id` | AI 会话摘要 |
-| `project.session.rename` | `project_id`, `session_id`, `title` | 更新后的摘要 |
-| `project.session.remove` | `project_id`, `session_id` | `null`，隐藏会话 |
-| `ai.connect` | `protocol: 2`、可选路由和 features | 升级为 AI V2 双向连接 |
+
+| 方法                        | params                              | result                                                                                                                                                       |
+| ------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `runtime.status`          | `{}`                                | 内存快照 `{ version, endpoint_id, device_code?, user?, heartbeat, node_running }`。版本为 Host 程序版本，未知设备码和用户为 null，不触发网络或读取凭据                                        |
+| `runtime.info`            | `{}`                                | API 版本、Runtime 版本、账号服务 origin、endpoint ID、支持的方法列表                                                                                                            |
+| `runtime.config`          | `{}`                                | 已认证的本机只读查询。返回 Host 启动快照，各组字段为 `{value, from}`。含真实绝对目录 `host.data_dir.value`，不含密钥、令牌或完整启动器路径。拒绝额外参数，不支持跨设备路由。先检查 `runtime.info.methods`，未提供快照的嵌入式 Host 不公布此方法 |
+| `runtime.stop`            | `{}`                                | `null`，通知当前 Host 正常关闭，已受理的写入继续完成。仅在明确要求停止时调用                                                                                                                 |
+| `device.identity`         | `{}`                                | 本机 `endpoint_id`、`key_path`，不含私钥                                                                                                                             |
+| `auth.register`           | `username`, `password`              | 用户资料；注册后不会自动登录                                                                                                                                               |
+| `auth.login`              | `username`, `password`              | 返回 `user`、`device_bound` 和可空的 `binding_error`，已有会话时要求先退出                                                                                                     |
+| `auth.restore`            | `{}`                                | `{ "authenticated": true/false, "user": 用户资料或 null }`                                                                                                        |
+| `auth.me`                 | `{}`                                | 经账号服务验证的当前用户资料                                                                                                                                               |
+| `auth.logout`             | `{}`                                | `null`；撤销当前会话并清理本地凭据                                                                                                                                         |
+| `device.code`             | `{}`                                | 无需登录，返回 `{ "device_code": "0123456789" }`                                                                                                                    |
+| `device.bind`             | `{}`                                | 需要登录，绑定本机并返回设备资料                                                                                                                                             |
+| `device.list`             | `{}`                                | 当前账号完整设备列表，自动获取所有分页，`is_current` 标识本机                                                                                                                        |
+| `device.directory`        | `{}`                                | `{ "user": 用户资料, "devices": 完整设备列表 }`，同一请求内读取，用于 lobby 账号设备目录                                                                                                |
+| `device.get`              | `device_code`                       | 设备资料                                                                                                                                                         |
+| `device.rename`           | `device_code`, `name`               | 更新后的设备资料                                                                                                                                                     |
+| `device.unbind`           | `device_code`                       | `null`；解除账号绑定                                                                                                                                                |
+| `device.heartbeat`        | `{}`                                | 使用本机身份签名发送一次心跳，返回设备资料                                                                                                                                        |
+| `device.heartbeat.status` | `{}`                                | 自动心跳的 `state`、`device_code`、`last_success_at`（Unix 秒或 null）、`error`（错误码或 null），无需登录                                                                          |
+| `project.open`            | `path`                              | 新登记或已存在的项目                                                                                                                                                   |
+| `project.list`            | `{}`                                | 项目数组                                                                                                                                                         |
+| `project.get`             | `project_id`                        | 项目                                                                                                                                                           |
+| `project.rename`          | `project_id`, `name`                | 更新后的项目                                                                                                                                                       |
+| `project.remove`          | `project_id`                        | `null`，隐藏项目                                                                                                                                                  |
+| `project.session.create`  | `project_id`, `title?`              | AI 会话摘要                                                                                                                                                      |
+| `project.session.list`    | `project_id`                        | AI 会话摘要数组                                                                                                                                                    |
+| `project.session.get`     | `project_id`, `session_id`          | AI 会话摘要                                                                                                                                                      |
+| `project.session.rename`  | `project_id`, `session_id`, `title` | 更新后的摘要                                                                                                                                                       |
+| `project.session.remove`  | `project_id`, `session_id`          | `null`，隐藏会话                                                                                                                                                  |
+| `ai.connect`              | `protocol: 2`、可选路由和 features        | 升级为 AI V2 双向连接                                                                                                                                               |
+
 
 所有 `project.*` 方法默认操作本机，附加 `device_code` 字符串可指定远程设备。远程请求可附加 `expected_endpoint_id`，身份不符返回 `conflict`。路径由目标 Host 解析，必须为绝对目录路径。目录不可用或创建会话时无法写入项目的 `.ai/sessions` 目录返回 `path_unavailable`，SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
 
@@ -104,9 +142,9 @@ Host 每 30 秒独立刷新账号成员关系，恢复会话和心跳不会触�
 `busy`、`retrying`、`error`、`stopped`，不再以账号登录或绑定状态决定设备在线状态。
 `online` 表示最近一次自动心跳成功，设备当前在线状态应以服务端设备列表为准。
 `device_code` 和 `last_success_at` 在临时失败时保留，退出登录或解绑不会清空它们。
-账号成员关系、重命名和解绑均不修改 rc 的控制授权、信任列表或现有远控会话。
-有效会话且本机已绑定时，完整设备目录会同步为 RcService 的临时账号成员识别集合，
-用于节点互认、路由和正常的控制确认；不创建免确认授权。未认证或本机未绑定时清除此集合。
+目标 Host 从已认证连接取得调用方身份。PermissionService 允许本机和同账号已绑定设备访问，其他设备的项目与 AI 请求返回 `forbidden`。
+设备模块持有当前账号成员集合。退出、换号、解绑或目录刷新失败会清空该集合。旧配对和持久化自动接受记录不能授予权限。
+AI 长连接在收发时复查。此策略不改变本机 IPC Token、方法范围或 AI 启动器要求。
 
 ## 会话、并发与错误
 

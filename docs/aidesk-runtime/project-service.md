@@ -101,13 +101,13 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 现有 [IPC](../../aidesk-runtime/src/runtime/transport/ipc.rs) 仅监听本机回环地址。[设备服务](device-service.md) 可查询设备，[远控链路](runtime-command-architecture.md) 提供对端连接和授权。跨 Host 的项目请求使用 [rc 项目通道](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)。
 
 1. 本机 Host 每次通过 DeviceService 查询设备码，确认账号有权访问并取得 `endpoint_id`。恢复已保存的选择时用 `expect_endpoint` 传入 `expected_endpoint_id`，若目标变化，停止调用并提示重新选择。
-2. rc 通过 `aidesk/project/1` 协议协商项目请求与响应。目标 Host 校验对端身份和项目访问授权后才允许读取或修改，同账号已绑定设备自动获得全部项目、会话及 AI 权限。仅在线不授予权限。其他设备可由目标机在启动时通过 `host --allow-projects <控制端 endpoint_id>` 单独授予全部项目和会话摘要管理权限，Host 退出时失效。AI 执行另行授权。
+2. rc 通过 `aidesk/project/1` 协商请求与响应。目标 Host 从已认证连接取得 endpoint_id，通过 PermissionService 按操作和资源校验。只有本机和同账号已绑定设备可访问全部项目、会话摘要及 AI。配对或在线状态不授予权限。
 3. 仅传递表内操作及业务参数，接收端拒绝携带路由字段的请求，直接调用本机 ProjectService，禁止二次转发。不暴露本机 IPC token，不拼接远程 shell 命令。
 4. 授权拒绝返回 `forbidden`。连接失败或旧版对端无法协商项目协议时返回 `network_error`。不回退到本机，不把离线当作空列表。创建会话超时后先刷新列表，禁止自动重发。遵守 IPC 的 64 KiB 请求和 4 MiB 响应限制，列表超限返回 `response_too_large`，不截断。
 
 ## 代码入口与验收
 
-- [RuntimeApi](../../aidesk-runtime/src/runtime/api/mod.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/runtime/client/project.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/runtime/routing.rs) 校验设备后交给本机服务或远端 Host。
+- [RuntimeApi](../../aidesk-runtime/src/runtime/api/mod.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/runtime/client/project.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/runtime/project_routing.rs) 校验设备后交给本机服务或远端 Host。
 - [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) 负责项目与会话的生命周期和占用保护。[ProjectStore](../../aidesk-runtime/crates/aidesk-storage/src/lib.rs) 管理 SQLite 连接与索引读写。[本机集成测试](../../aidesk-runtime/tests/projects.rs) 覆盖并发打开、重启恢复、跨项目隔离和损坏文件保护。
-- [双 Host 测试](../../aidesk-runtime/tests/remote_flow.rs) 使用模拟账号目录和真实 rc 连接，验证目标身份、独立授权和两台设备的数据隔离。
+- [双 Host 测试](../../aidesk-runtime/tests/remote_flow.rs) 使用模拟账号目录和真实 rc 连接，验证目标身份、同账号授权、退出撤权和两台设备的数据隔离。
 - [AI 集成测试](../../aidesk-runtime/tests/ai_flow.rs) 验证原生会话恢复、运行中移除保护和取消。
