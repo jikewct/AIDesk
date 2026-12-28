@@ -33,7 +33,7 @@ if ($Action -eq 'start') {
 function Test-AIDeskHost {
     # A missing Host is expected on the first probe.
     $ErrorActionPreference = "Continue"
-    & $bin host-status *> $null
+    & $bin host-info *> $null
     return $LASTEXITCODE -eq 0
 }
 

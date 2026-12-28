@@ -96,7 +96,7 @@ Windows PowerShell 示例
 .\target\debug\aidesk-runtime.exe config preview --session-store keyring
 ```
 
-`show` 通过 `--data-dir`、`AIDESK_DATA_DIR` 或默认目录定位本机 Host，仅接受目录选择，不用查询进程的环境覆盖 Host。旧 Host 若不支持 `runtime.config`，请更新并重启。启动参数试算请用 `preview`。开发脚本和 SDK 可能把环境变量转为命令行参数，Host 会按收到的参数标记来源。
+`show` 通过 `--data-dir`、`AIDESK_DATA_DIR` 或默认目录定位本机 Host，仅接受目录选择，不用查询进程的环境覆盖 Host。启动参数试算请用 `preview`。开发脚本和 SDK 可能把环境变量转为命令行参数，Host 会按收到的参数标记来源。
 
 两个命令都在 `host.data_dir.value` 显示真实绝对路径。分享诊断输出前请检查路径中是否包含用户名。持久化日志及启动终端摘要使用 `host.data_dir_id`。设备授权、账号状态和实际中继连接仍会动态变化，`show` 保留启动时的值，当前网络路径请查 `relay.home_changed`。
 
@@ -180,7 +180,7 @@ AIDESK_RELAY_URL="https://relay.example.com:7843/" npm run dev
 
 ## 按数据目录启动和停止 Host 与大厅
 
-先在仓库根目录执行 `cargo build -p aidesk-runtime --features desktop --locked`。脚本使用 `target/debug` 下的桌面版本。启动时先用 `host-status` 验证本地 IPC，已有 Host 则直接复用，否则先启动 Host，等它就绪后再启动大厅。检查已有 Host 可离线完成，新启动 Host 需要连接设备注册服务。
+先在仓库根目录执行 `cargo build -p aidesk-runtime --features desktop --locked`。脚本使用 `target/debug` 下的桌面版本。启动时先用 `host-info` 验证本地 IPC，已有 Host 则直接复用，否则先启动 Host，等它就绪后再启动大厅。检查已有 Host 可离线完成，新启动 Host 需要连接设备注册服务。
 
 两个脚本都使用 `runtime [目录] [start|stop]`，目录在前，操作在后。省略目录时优先读取 `AIDESK_DATA_DIR`，未设置时使用 `~/.aidesk/aidesk`，省略操作时执行 `start`。单独传入 `stop` 会停止默认目录的 Host 与大厅。
 
@@ -209,17 +209,17 @@ Windows 使用 [PowerShell 脚本](../../aidesk-runtime/scripts/runtime.ps1)。
 也可以单独管理 Host，无需运行大厅或登录账号。
 
 ```bash
-adrt --data-dir "$HOME/.aidesk-test" host-status
+adrt --data-dir "$HOME/.aidesk-test" host-info
 # 查询本机节点、账号、设备码与心跳的内存快照
 adrt --data-dir "$HOME/.aidesk-test" status
 adrt --data-dir "$HOME/.aidesk-test" host-stop
 ```
 
-`host-stop` 等待 IPC 清理和节点锁释放，已停止时可重复执行。旧版 Host 不支持此命令，请在原终端按 Ctrl+C 停止并更新。脚本不安装系统服务，也不配置开机自启。
+`host-stop` 等待 IPC 清理和节点锁释放，已停止时可重复执行。脚本不安装系统服务，也不配置开机自启。
 
 ### Desktop 开发托管
 
-`npm run dev` 与 `npm run dev:isolated` 由[开发脚本](../../aidesk-desktop/scripts/dev.mjs)启动 `host --managed`。这是内部启动约定。Host 就绪后向 stdout 写入单独一行 `@host-ready`，其他输出可能先到达。stdin 仅用于检测父进程存活，管道 EOF 会触发正常关闭。脚本退出时优先通过已认证的 `runtime.stop` 请求停止，等待进程结束，超时 30 秒才强制结束本次子进程。普通 `host`、SDK 自动启动和大厅的生命周期不变。详见[开发命令](../aidesk-desktop/README.md#启动)。
+`npm run dev` 与 `npm run dev:isolated` 由[开发脚本](../../aidesk-desktop/scripts/dev.mjs)启动 `host --managed`。这是内部启动约定。托管模式保留 stdout 发送单行 `@host-ready`，RC 诊断转到 stderr。stdin 仅用于检测父进程存活，管道 EOF 会触发正常关闭。就绪通知或管道读取失败时，Host 清理资源并以错误退出。Host 进程最多等待异步清理 25 秒，超时可能中断在途操作。脚本退出时优先通过已认证的 `runtime.stop` 请求停止，等待进程结束，超时 30 秒才强制结束本次子进程。普通 `host`、SDK 自动启动和大厅的生命周期不变。详见[开发命令](../aidesk-desktop/README.md#启动)。
 
 ## 原生大厅
 
@@ -373,7 +373,7 @@ use anyhow::{Result, ensure};
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = RuntimeClient::connect_to_local_host(None).await?;
-    let status = client.status().await?;
+    let status = client.get_runtime_status().await?;
     ensure!(status.node_running, "本机节点未运行");
     ensure!(status.user.is_some(), "请在控制端登录");
 

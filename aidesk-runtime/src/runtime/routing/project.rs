@@ -1,6 +1,6 @@
+use super::{RequestTarget, resolve_request_target};
 use crate::{
     permission_service::Subject,
-    runtime::api::device::validate_code,
     runtime::api::project::Operation,
     runtime::api::{ApiError, RuntimeApi},
 };
@@ -24,36 +24,26 @@ impl RuntimeApi {
         mut params: Value,
     ) -> Result<Value, ApiError> {
         let fields = params.as_object_mut().ok_or_else(invalid)?;
-        let code = fields.remove("device_code");
+        let device_code = fields.remove("device_code");
         let expected_endpoint_id = fields.remove("expected_endpoint_id");
-        if code.is_none() && expected_endpoint_id.is_some() {
-            return Err(invalid());
-        }
-        let request_body = json!({"method":method,"params":params});
-        let request_bytes = {
-            let project_operation: Operation = serde_json::from_value(request_body).map_err(|_| invalid())?;
-            if code.is_none() {
-                return project_operation
-                    .authorize_and_execute_project_operation(self, Subject::Local)
-                    .await;
-            }
-            serde_json::to_vec(&project_operation)
-        }
-        .map_err(|_| invalid())?;
-        let Some(code) = code else {
-            return Err(invalid());
+        let operation: Operation = serde_json::from_value(json!({"method":method,"params":params}))
+            .map_err(|_| invalid())?;
+        let target = resolve_request_target(
+            &self.device_manager,
+            device_code.as_ref(),
+            expected_endpoint_id.as_ref(),
+        )
+        .await?;
+        let RequestTarget::Remote {
+            endpoint_id: target_endpoint_id,
+        } = target
+        else {
+            return operation
+                .authorize_and_execute_project_operation(self, Subject::Local)
+                .await;
         };
-        let code = code.as_str().ok_or_else(invalid)?;
-        validate_code(code)?;
-        let target_endpoint_id = self.device_manager.resolve_endpoint(code.to_owned()).await?;
-        if let Some(expected_endpoint_id) = expected_endpoint_id
-            && expected_endpoint_id.as_str().ok_or_else(invalid)? != target_endpoint_id
-        {
-            return Err(ApiError::new("conflict", "Device identity changed"));
-        }
-        if target_endpoint_id == self.device_manager.identity().endpoint_id {
-            return Err(invalid());
-        }
+        // 路由字段已剥离，远端收到的操作不能再次指定目标。
+        let request_bytes = serde_json::to_vec(&operation).map_err(|_| invalid())?;
         if request_bytes.len() > 64 * 1024 {
             return Err(invalid());
         }
@@ -92,8 +82,8 @@ impl RuntimeApi {
 }
 
 /// 用连接提供的对端身份执行项目操作。报文类型不包含二次转发、设备管理或终端命令。
-pub(super) async fn handle_remote_project_request(
-    remote_project_api: super::host::RemoteProjectApi,
+pub(in crate::runtime) async fn handle_remote_project_request(
+    remote_project_api: crate::runtime::host::RemoteProjectApi,
     remote_endpoint_id: String,
     request_bytes: Vec<u8>,
 ) -> Vec<u8> {
@@ -101,8 +91,13 @@ pub(super) async fn handle_remote_project_request(
     let project_api_guard = remote_project_api.read().await;
     let result = async {
         let runtime_api = project_api_guard.as_ref().ok_or_else(network)?;
-        let project_operation: Operation = serde_json::from_slice(&request_bytes).map_err(|_| invalid())?;
-        project_operation.authorize_and_execute_project_operation(runtime_api, Subject::Remote(&remote_endpoint_id))
+        let project_operation: Operation =
+            serde_json::from_slice(&request_bytes).map_err(|_| invalid())?;
+        project_operation
+            .authorize_and_execute_project_operation(
+                runtime_api,
+                Subject::Remote(&remote_endpoint_id),
+            )
             .await
     }
     .await;

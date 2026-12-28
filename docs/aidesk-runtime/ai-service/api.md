@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | `protocol` | `integer` | 固定为 2。外层 Runtime IPC version 仍为 1。 |
 | `device_code?` | `string` | 省略表示本机，远端为 10 位数字字符串。 |
-| `expected_endpoint_id?` | `string` | 仅远端可传。恢复已知设备时必须传上次确认的身份。 |
+| `expected_endpoint_id?` | `string` | 仅远端可传。恢复已知设备时必须传上次确认的身份。类型错误返回 `invalid_params`，身份不符返回 `conflict`。 |
 | `features?` | `string[]` | 客户端支持的特性，缺省仅 snapshot、batch、reset。显式提供时必须含三项基础能力。 |
 
 **返回值**　`{protocol, endpoint_id, methods, features, limits}`。methods 是本连接允许调用的业务方法名数组，features 为协商结果，limits 为请求、帧、轮次页、列表页、轮内消息页及详情分段上限。握手成功后才能发送业务请求。

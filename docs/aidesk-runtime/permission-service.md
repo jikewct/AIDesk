@@ -24,6 +24,14 @@
 - 项目和会话操作在访问存储前校验。AI 在握手、收发帧和执行业务请求时复查。撤权后，已有订阅在下一次收发时断开。已启动的 AI 任务由目标 Host 管理。
 - rc 对复用连接上的新操作重新校验。成员移除时清理相应的托管会话和文件连接。已执行的命令、文件写入等不会回滚。
 
+## 方法权限与执行位置
+
+[api/methods.rs](../../aidesk-runtime/src/runtime/api/methods.rs) 同时声明方法名和权限。`runtime.info` 公布 IPC 方法，`ai.connect` 的应答公布流内方法。未登记的方法分别返回 `method_not_found` 和 `unsupported_method`，不会自动获得读取权限。
+
+- 账号、设备和诊断请求在本机执行。项目请求在执行端根据反序列化后的操作确定方法及文件、项目或会话资源，再检查权限。
+- AI 握手和收发帧检查 `ai.connect` 权限，业务请求另按具体方法和资源授权。取消订阅由连接直接处理，删除订阅前检查 `ai.session.unsubscribe` 权限。
+- [目标解析](../../aidesk-runtime/src/runtime/routing/target.rs) 只决定请求发往哪里。目标 Host 使用连接认证的身份检查实时成员关系，客户端提供的端点不能作为授权依据。
+
 ## 权限服务与远控适配
 
 [PermissionService](../../aidesk-runtime/src/permission_service/mod.rs) 接收包含 `Subject`、`Permission` 和 `Resource` 的请求。`check(request)` 返回布尔值，`require(request)` 拒绝时返回 `PermissionError::Forbidden`。[policy.rs](../../aidesk-runtime/src/permission_service/policy.rs) 集中定义当前规则。[共享枚举](../../aidesk-runtime/crates/aidesk-types/src/lib.rs) 由原权限模块重新导出，便于将来按操作和资源细分。
@@ -40,10 +48,10 @@ Host 启动时向 [aidesk-rc](../../aidesk-runtime/crates/aidesk-rc/src/authoriz
 | `FileWrite` | `FileWrite` | 向目标机上传、接收文件 |
 | `Admin` | `RuntimeManage` | rc 远程管理 |
 
-rc 在启动监听前安装可选回调。注入后，回调允许即可通过业务授权，拒绝时直接结束，不能再尝试旧授权或人工确认。节点的成员同步只用于发现、路由和撤权清理。回调可能在节点锁内执行，不能访问网络或回调节点。独立运行的 rc 未注入回调时沿用其原生授权流程。
+AIDesk 通过 `RcService::start_with_authorization` 在节点开始监听前安装授权回调。注入后，回调允许即可通过业务授权，拒绝时直接结束，不能再尝试旧授权或人工确认。节点的成员同步只用于发现、路由和撤权清理。回调可能在节点锁内执行，不能访问网络或回调节点。独立运行的 rc 未注入回调时沿用其原生授权流程。
 
-## 独立限制与兼容性
+## 访问限制与启动配置
 
 - 允许业务操作后仍要通过系统权限、锁屏策略、会话占用、文件路径等检查。设备已获授权也可能因缺少路由或平台能力而无法执行。
 - 远程 AI 默认需要可信的隔离启动器。只有显式开启 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 且再次通过同账号校验，才可使用目标机普通 Codex 身份。已配置的远程启动器优先，启动失败不回退。Claude Code 不适用该例外，详见[远程访问](README.md#远程访问)。
-- Host 构造函数签名、SDK 和 IPC 报文保持不变。旧授权列表必须传空切片。CLI 已移除 `--allow`、`--allow-projects` 和 `--allow-ai`。`runtime.config` 保留三项计数字段，值固定为 0。
+- `Host::start_runtime_host` 只接收设备服务和启动选项。Rust API 与 CLI 均不接受显式授权列表。`runtime.config` 的 `security` 组只报告 `account_codex`。

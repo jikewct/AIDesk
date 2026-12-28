@@ -52,7 +52,7 @@ impl Drop for Directory {
 async fn load(state: &RwLock<LobbyDirectory>, client: &RuntimeClient) -> Result<LobbyDirectory> {
     let endpoint_id = &client.identity().endpoint_id;
     // Publish the local identity before waiting on the account server.
-    let status = client.status().await?;
+    let status = client.get_runtime_status().await?;
     let local_code = status.device_code;
     {
         let mut snapshot = state.write().unwrap();
@@ -276,7 +276,7 @@ mod tests {
         );
         assert!(!state.read().unwrap().refreshing);
         // Unavailable hosts also clear the previously displayed account.
-        ipc.stop().await;
+        ipc.stop().await?;
         update(&state, &host).await;
         assert!(state.read().unwrap().devices.is_empty());
         assert!(state.read().unwrap().message.contains("host"));

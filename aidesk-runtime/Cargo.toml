@@ -38,3 +38,9 @@ axum = "0.8"
 [[test]]
 name = "ai_flow"
 harness = false
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["stdio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

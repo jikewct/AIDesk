@@ -65,7 +65,7 @@ enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Check the local Host over IPC without contacting the account server.
-    HostStatus,
+    HostInfo,
     /// Read the last known node, account and heartbeat state.
     Status,
     /// Stop the Host for this data directory and wait for IPC cleanup.
@@ -133,7 +133,7 @@ async fn execute_host_client_command(cli: Cli) -> Result<()> {
         Command::Ai(args) => ai::execute_command(&runtime_client, args).await,
         Command::Account(command) => account::execute_command(&runtime_client, command).await,
         Command::Status => host::execute_runtime_status(&runtime_client).await,
-        Command::HostStatus => host::execute_host_status(&runtime_client).await,
+        Command::HostInfo => host::execute_host_info(&runtime_client).await,
         Command::Device(command) => device::execute_command(&runtime_client, command).await,
         _ => unreachable!("command already handled before Host client dispatch"),
     }

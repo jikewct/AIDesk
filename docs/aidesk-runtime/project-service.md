@@ -107,7 +107,7 @@ let remote = open_project(&client, Some("0123456789"), "/srv/demo").await?;
 
 ## 代码入口与验收
 
-- [RuntimeApi](../../aidesk-runtime/src/runtime/api/mod.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/runtime/client/project.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/runtime/project_routing.rs) 校验设备后交给本机服务或远端 Host。
+- [RuntimeApi](../../aidesk-runtime/src/runtime/api/mod.rs) 负责共用 JSON 协议。[ProjectClient](../../aidesk-runtime/src/runtime/client/project.rs) 对接 CLI 和大厅，[项目路由](../../aidesk-runtime/src/runtime/routing/project.rs) 调用[公共目标解析](../../aidesk-runtime/src/runtime/routing/target.rs)，再交给本机服务或远端 Host。
 - [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) 负责项目与会话的生命周期和占用保护。[ProjectStore](../../aidesk-runtime/crates/aidesk-storage/src/lib.rs) 管理 SQLite 连接与索引读写。[本机集成测试](../../aidesk-runtime/tests/projects.rs) 覆盖并发打开、重启恢复、跨项目隔离和损坏文件保护。
 - [双 Host 测试](../../aidesk-runtime/tests/remote_flow.rs) 使用模拟账号目录和真实 rc 连接，验证目标身份、同账号授权、退出撤权和两台设备的数据隔离。
 - [AI 集成测试](../../aidesk-runtime/tests/ai_flow.rs) 验证原生会话恢复、运行中移除保护和取消。

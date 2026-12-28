@@ -1,6 +1,6 @@
 use aidesk_rc::{NodeIdentity, RcService};
 use anyhow::{Result, ensure};
-use std::{fs, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 #[tokio::test]
@@ -12,14 +12,14 @@ async fn service_rejects_missing_corrupt_and_mismatched_identity_without_replaci
         key_path: dir.path().join("device.key"),
         endpoint_id: secret.public().to_string(),
     };
-    ensure!(RcService::start(&identity).await.is_err());
+    ensure!(RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false)).await.is_err());
     ensure!(!identity.key_path.exists());
     fs::write(&identity.key_path, b"broken")?;
-    ensure!(RcService::start(&identity).await.is_err());
+    ensure!(RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false)).await.is_err());
     ensure!(fs::read(&identity.key_path)? == b"broken");
     fs::write(&identity.key_path, secret.to_bytes())?;
     identity.endpoint_id = rc_ident::SecretKey::generate().public().to_string();
-    ensure!(RcService::start(&identity).await.is_err());
+    ensure!(RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false)).await.is_err());
     ensure!(fs::read(&identity.key_path)? == secret.to_bytes());
     Ok(())
 }
@@ -38,14 +38,14 @@ async fn service_uses_supplied_identity_rejects_duplicates_and_restarts() -> Res
     };
     fs::write(&identity.key_path, secret.to_bytes())?;
     let key = fs::read(&identity.key_path)?;
-    let rc = timeout(Duration::from_secs(15), RcService::start(&identity)).await??;
+    let rc = timeout(Duration::from_secs(15), RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false))).await??;
     let checks = async {
         ensure!(rc.endpoint_id() == identity.endpoint_id && !rc.is_closed());
         ensure!(
             !dir.path().join("node-ipc.json").exists(),
             "RcService must not start Runtime IPC"
         );
-        match timeout(Duration::from_secs(15), RcService::start(&identity)).await? {
+        match timeout(Duration::from_secs(15), RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false))).await? {
             Ok(duplicate) => {
                 duplicate.stop().await;
                 anyhow::bail!("duplicate identity was accepted");
@@ -63,7 +63,7 @@ async fn service_uses_supplied_identity_rejects_duplicates_and_restarts() -> Res
     checks?;
     ensure!(rc.is_closed());
 
-    let restarted = timeout(Duration::from_secs(15), RcService::start(&identity)).await??;
+    let restarted = timeout(Duration::from_secs(15), RcService::start_with_authorization(&identity, None, Arc::new(|_, _| false))).await??;
     let id = restarted.endpoint_id();
     timeout(Duration::from_secs(5), restarted.stop()).await?;
     ensure!(id == identity.endpoint_id && restarted.is_closed());
@@ -99,7 +99,7 @@ async fn per_run_relay_survives_settings_edits_without_replacing_saved_group() -
             relay.groups()[0][0].port(),
             Some(if override_saved { 8802 } else { 8801 })
         );
-        let service = RcService::start_with_relay(&identity, &[], Some(relay)).await?;
+        let service = RcService::start_with_authorization(&identity, Some(relay), Arc::new(|_, _| false)).await?;
         let result = service.request_handler()("set-name\trelay-test")?;
         service.stop().await;
         ensure!(result.starts_with("ok"));

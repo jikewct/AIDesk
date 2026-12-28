@@ -49,7 +49,7 @@ tail -F "$logs/desktop.log" "$logs/runtime.log"
 
 | 来源 | 事件 | 含义 |
 | --- | --- | --- |
-| Host | `config.loaded` | 启动时记录一次[生效配置和来源](README.md#启动配置与诊断)。通过 `config show` 查询运行中的 Host，通过 `config preview` 预览下次启动。两个命令返回真实的 `host.data_dir.value`，日志使用 `host.data_dir_id.value` 摘要，授权列表只保留数量，复杂过滤器以 `custom` 表示 |
+| Host | `config.loaded` | 启动时记录一次[生效配置和来源](README.md#启动配置与诊断)。通过 `config show` 查询运行中的 Host，通过 `config preview` 预览下次启动。两个命令返回真实的 `host.data_dir.value`，日志使用 `host.data_dir_id.value` 摘要，复杂过滤器以 `custom` 表示 |
 | Desktop | `desktop.config_loaded` | Electron 主进程启动时记录一次。检查 `host.managed.value`、`host.auto_start.value`、程序来源和数据目录摘要。主进程热重载会再次记录 |
 | Host | `relay.configured` | 每个候选地址一条。`source` 为 `cli`、`env`、`local` 或 `builtin`，`public_fallback` 表示是否允许公共回退。记录协议、主机、端口和格式有效的完整公开证书指纹 `rc-cert`。其余查询参数省略 |
 | Host | `relay.home_changed` | `relays` 为节点实际公布的 Home Relay，空值表示当前没有。选中地址不保证转发授权 |
@@ -88,7 +88,9 @@ JSON 顶层的 `level`、`timestamp` 和 `target` 表示级别、时间和模块
 
 | 现象 | 先查哪些事件 | 如何判断 |
 | --- | --- | --- |
-| Host 无法启动 | `host.starting`、`host.ready`、`host.failed`、`ipc.start_failed` | 检查版本、AI 协议和失败时的 `stage`。配置校验早于文件日志初始化。完全没有日志时先看启动终端、日志过滤级别和数据目录写权限 |
+| Host 运行中失去本机监听 | `ipc.accept_failed`、`ipc.listener_failed`、`host.failed` | 查看 `kind` 或 `panic`。CLI 清理后通过 `operation` 标明故障来源并以非零状态退出 |
+| Host 任务异常或关闭超时 | `host.failed`、`host.cleanup_failed` | 检查 `operation`。运行和清理同时失败时保留首次故障并额外记录清理失败 |
+| Host 无法启动 | `host.starting`、`host.ready`、`host.failed`、`ipc.start_failed` | 检查版本、AI 协议、失败操作 `operation` 和 I/O 错误类别 `io_kind`。配置校验早于文件日志初始化。完全没有日志时先看启动终端、日志过滤级别和数据目录写权限 |
 | 设备离线或设备列表失败 | `device.heartbeat`、`device.presence`、`ipc.failed` | 心跳状态变化记录错误码和重试间隔。目录中各设备的在线快照需开 debug，心跳成功不代表远端已授权 |
 | AI 握手失败 | `ai.connect_failed`、`ai.handshake_failed`、`ai.remote_rejected`、`ai.invalid_handshake` | 只有明确的协议拒绝或版本字段能证实不兼容。断流、超时、授权失败分开判断 |
 | 远端 AI 不可用 | `ai.remote_connected`、`ai.access_denied`、`ai.access_revoked`、`provider.probed` | 先核对握手和访问权限，再核对目标设备是否检测到提供方和版本 |

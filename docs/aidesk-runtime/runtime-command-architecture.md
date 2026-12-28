@@ -44,6 +44,9 @@ flowchart TD
         IPC -->|rc 文本| N[rc Node]
         API -->|账号与设备| D[Devices]
         API -->|项目| R[项目路由]
+        R -.-> T[resolve_request_target]
+        AI -.-> T
+        T -->|按设备码查询端点| D
         R -->|本机| P[ProjectService]
         R -->|远端单次请求| N
         AI -->|本机| A[AI API 与 AIService]
@@ -70,7 +73,7 @@ flowchart TD
 | 命令 | 处理入口 |
 | --- | --- |
 | `config preview`、`config show` | [config](../../aidesk-runtime/src/cli/config.rs) 的 `execute_preview` 复用启动参数解析，`execute_show` 拒绝启动覆盖参数后读取运行中的快照 |
-| `host`、`host-stop`、`host-status`、`status` | [host](../../aidesk-runtime/src/cli/host.rs) 的 `execute_start`、`execute_stop`、`execute_host_status`、`execute_runtime_status` |
+| `host`、`host-stop`、`host-info`、`status` | [host](../../aidesk-runtime/src/cli/host.rs) 的 `execute_start`、`execute_stop`、`execute_host_info`、`execute_runtime_status` |
 | 注册、登录、退出、当前账号 | [account](../../aidesk-runtime/src/cli/account.rs) 的 `execute_command` 分派到 `execute_register`、`execute_login`、`execute_logout`、`execute_me` |
 | `identity`、设备管理和心跳 | [device](../../aidesk-runtime/src/cli/device.rs) 的 `execute_identity` 离线运行，其余命令由 `device::execute_command` 分派并复用传入的客户端 |
 | `project`、`project session`、`ai` | [project](../../aidesk-runtime/src/cli/project.rs) 和 [ai](../../aidesk-runtime/src/cli/ai.rs) 各自从 `execute_command` 分派到具体子命令 |
@@ -87,7 +90,21 @@ flowchart TD
 
 ### Host 启动顺序与处理入口
 
-从 [host::run_runtime_host_process](../../aidesk-runtime/src/cli/host.rs) 进入 [Host::start_runtime_host](../../aidesk-runtime/src/runtime/host.rs)。`RuntimeConfig::resolve_startup_config` 合并并校验启动配置。CLI 初始化日志，选定 `session_store`，调用 `DeviceService::initialize_from_data_dir` 加载或创建本机身份。注册退出信号后，CLI 将 `device_service` 和 `host_startup_options` 交给 Host。后者包含中继配置、Agent 配置和启动快照。嵌入方可用 `HostStartupOptions::load_defaults()?` 加载默认配置。旧启动接口保留兼容，显式授权列表仍须为空。
+[cli/host.rs](../../aidesk-runtime/src/cli/host.rs) 管理进程生命周期，[runtime/host.rs](../../aidesk-runtime/src/runtime/host.rs) 装配和关闭服务。嵌入方可直接调用 `Host::start_runtime_host`，使用 `HostStartupOptions::load_defaults()?` 加载默认配置。授权由目标 Host 根据当前账号设备关系判断。
+
+```text
+execute_start → load_startup_config → 仅托管模式保留就绪管道 → run_host_for_platform
+└─ run_runtime_host_process
+   ├─ initialize_host_logging                  日志守卫保留到退出记录完成
+   ├─ start_and_run_runtime_host
+   │  ├─ register_host_shutdown_signals         注册系统信号
+   │  ├─ initialize_device_service              选择凭据存储，加载或创建设备身份
+   │  ├─ build_host_startup_options            中继、Agent 和启动快照
+   │  ├─ Host::start_runtime_host              见下方服务装配流程
+   │  ├─ supervise_runtime_host                监听父进程，检查退出事件，通知就绪并等待
+   │  └─ shutdown_host_with_deadline           统一等待 Host::shutdown_runtime_host
+   └─ log_host_exit_result
+```
 
 ```text
 Host::start_runtime_host
@@ -96,9 +113,10 @@ Host::start_runtime_host
 ├─ start_remote_control_node → RcService::start_with_authorization
 │  └─ Node::start_with_policy → serve_endpoint
 ├─ RuntimeApi::initialize_with_rc_node
-├─ register_remote_request_handlers → RcService::register_project_and_ai_handlers
-├─ Devices::set_peer_sync
-├─ start_local_ipc_server → LocalIpcServer::bind_and_start_listening
+├─ HostServices::start_request_listeners
+│  ├─ register_remote_request_handlers → RcService::register_project_and_ai_handlers
+│  ├─ Devices::set_peer_sync
+│  └─ start_local_ipc_server → LocalIpcServer::bind_and_start_listening
 ├─ Heartbeat::start_background_task
 └─ start_account_peer_refresh_task
 ```
@@ -113,7 +131,13 @@ Host::start_runtime_host
 
 **AI 订阅**　`AiSubscription::subscribe_to_session` 调用 `attach_to_session_stream`。同一目标优先复用连接。新建连接时，`Connection::connect_to_ai_stream` 先通过 `load_connection_info_from_descriptor` 读取本机 IPC 描述文件，再调用 `connect_authenticated_stream` 连接并发送令牌，最后发起 `ai.connect` 握手。断线重连时通过同一个订阅入口恢复游标。
 
-**关闭与回滚**　IPC 启动失败时先停止节点，再返回错误。正常运行时系统信号、托管父进程关闭标准输入和 `wait_for_shutdown_request` 共用 `Host::shutdown_runtime_host`。关闭时先通过 `AIService::request_shutdown` 发出取消信号并终止成员刷新，取得项目写锁后撤下远端项目入口。IPC、心跳与 `AIService::shutdown_and_wait_for_completion` 并行收尾，最后停止节点。
+**启动回滚**　节点取得身份锁后，`HostServices::start_request_listeners` 负责远端回调注册和 IPC 发布。任一步失败都会先撤下项目入口、等待在途请求和 AI 任务收尾，再解除成员同步、停止节点并返回原始错误。只有两个入口都就绪才启动心跳和成员刷新。
+
+**就绪握手**　托管模式在平台初始化前保留 stdout 管道，把 RC 诊断转到 stderr。`supervise_runtime_host` 仅在托管模式创建阻塞读取 stdin 的线程。通知前先检查已到达的退出事件。两类监听器已装配、心跳及成员刷新已启动后才发送 `@host-ready`，不等待第一次心跳成功。管道 EOF 触发正常关闭，读取异常、线程启动失败或就绪写入失败都通过统一出口清理并返回错误。
+
+**运行与退出**　`wait_for_host_shutdown` 按优先级检查 Host、系统信号和父进程管道。`Host::wait_for_shutdown_or_failure` 立即接收 IPC 监听故障和 `runtime.stop`，每秒检查 RC 节点、心跳任务和成员刷新任务。常驻任务意外结束视为故障，心跳请求失败仍按原策略重试。Unix 监听 SIGINT/SIGTERM，Windows 监听 Ctrl+C/Ctrl+Break。装配期间收到信号会先完成装配再关闭。
+
+**清理顺序**　Host 取消成员刷新，并行等待刷新任务、心跳、IPC 和 `HostServices::drain_requests` 结束。项目入口通过写锁等待已有请求完成，IPC 保留已受理的普通写入，AI 先请求取消再等待任务结束。即使任务回收失败，也会执行 `stop_remote_node` 解除成员同步、停止节点，再返回错误。CLI 给异步清理 25 秒，超时会取消等待并以错误退出，在途操作可能未完成。随后 Tokio 运行时最多再等 2 秒。嵌入方自行管理期限，须显式等待 `shutdown_runtime_host().await` 并检查其结果。
 
 **连接与授权**　[RuntimeClient::connect_using_device_key_path](../../aidesk-runtime/src/runtime/client/mod.rs) 读取描述文件，调用 `runtime.info` 和 `device.identity`，核对端点和密钥路径。远端身份来自经过认证的节点连接。项目、AI 和 rc 在执行端调用 [PermissionService](permission-service.md)，当前策略允许本机，远端按当前同账号成员判断。设备码只用于找到端点。
 
@@ -182,7 +206,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 | `identity` | 离线 `DeviceIdentity::load_or_create` | 读取或创建本机 `device.key`，返回身份 |
 | `host` | `Host::start_runtime_host` | 初始化身份 → 获取设备码 → 初始化统一权限服务 → 启动 Node → 发布 IPC → 启动心跳及成员刷新 |
 | `config preview` / `config show` | 本地 `RuntimeConfig::resolve_startup_config` / `runtime.config` | 预览下次启动参数 / 读取当前 Host 启动快照 |
-| `host-status` / `status` | `runtime.info` / `runtime.status` | 查询版本与方法表 / 读取账号、节点和心跳快照 |
+| `host-info` / `status` | `runtime.info` / `runtime.status` | 查询版本与方法表 / 读取账号、节点和心跳快照 |
 | `host-stop` | `runtime.stop` | 通知主循环退出，等待 IPC 描述文件消失和身份锁释放，最多等待 30 秒 |
 | `lobby` | 连接已有 Host，`device.directory` + rc 文本接口 | 账号目录刷新、rc 快照和操作 |
 | `register-account --username …` | `auth.register` → `register` | `POST /auth/register` |
@@ -208,7 +232,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 ### 项目与会话管理
 
-[项目 CLI](../../aidesk-runtime/src/cli/project.rs) → [ProjectClient::call](../../aidesk-runtime/src/runtime/client/project.rs) → 普通 JSON IPC → [route_project_request](../../aidesk-runtime/src/runtime/project_routing.rs)。
+[项目 CLI](../../aidesk-runtime/src/cli/project.rs) → [ProjectClient::call](../../aidesk-runtime/src/runtime/client/project.rs) → 普通 JSON IPC → [route_project_request](../../aidesk-runtime/src/runtime/routing/project.rs)。
 
 | 命令 | 方法 | 执行端行为 |
 | --- | --- | --- |
@@ -387,6 +411,7 @@ Windows 保留进程内主 Viewer，其它桌面平台采用用户侧子进程�
 | --- | --- |
 | `runtime/host` 与各服务 | 生命周期集中在 Host，业务服务通过注入的接口协作。保持现有分层，避免在 CLI 重建设备服务 |
 | `cli::execute_host_client_command` | 账号、设备、项目、AI 和诊断共用已有 Host。远控命令另行管理终端和运行时 |
-| `runtime/project_routing.rs` 与 `transport/ai_stream.rs` | 都解析设备码、比对预期端点并拒绝回到本机。规则变化时须同步检查两处。适合提取共同的目标校验，单次项目请求和 AI 流仍分别管理连接 |
+| [routing/target.rs](../../aidesk-runtime/src/runtime/routing/target.rs) | 项目和 AI 共用 `resolve_request_target` 校验设备码和预期身份，拒绝回到本机。项目路由和 AI 握手分别管理单次请求与双向流 |
+| [api/methods.rs](../../aidesk-runtime/src/runtime/api/methods.rs) | 生成 IPC 和 AI 两份方法清单及权限查询。执行端根据认证身份和实际资源检查权限，未知方法没有默认权限 |
 | `runtime/api/ai.rs` 与 `ai_service` | API 同时处理字段校验、会话归属和响应组装。新增方法时可按请求类型拆分解析，轮次去重、并发限制和取消仍由 AIService 统一处理 |
 | `runtime/client/command.rs` 与 `remote_service` | 前者保留 CLI 标准输入输出和退出码，后者提供可编程调用。两者共用设备解析与 rc，避免在界面层复制传输逻辑 |

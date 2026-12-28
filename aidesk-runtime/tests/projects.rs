@@ -1,5 +1,5 @@
 mod common;
-use aidesk_runtime::{Host, RemoteError, RuntimeClient};
+use aidesk_runtime::{Host, HostStartupOptions, RemoteError, RuntimeClient};
 use anyhow::Result;
 use std::fs;
 
@@ -22,8 +22,8 @@ async fn legacy_import_is_atomic_and_runs_once() -> Result<()> {
         ]
     });
     fs::write(&file, legacy.to_string())?;
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     let projects = client.projects(None);
     assert_eq!(
         code(projects.list().await.unwrap_err()),
@@ -37,7 +37,7 @@ async fn legacy_import_is_atomic_and_runs_once() -> Result<()> {
     assert_eq!(p.name, "legacy");
     assert_eq!(projects.list_sessions("p").await?.len(), 1);
     projects.rename_session("p", "s", "changed").await?;
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     assert_eq!(fs::read_to_string(&file)?, legacy.to_string());
     assert!(!root.path().join(".ai").exists());
     let db = rusqlite::Connection::open(data.path().join("projects.db"))?;
@@ -54,8 +54,8 @@ async fn legacy_import_is_atomic_and_runs_once() -> Result<()> {
         PRAGMA user_version=1;",
     )?;
     drop(db);
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     let migrated = client.projects(None).get_session("p", "s").await?;
     assert_eq!(migrated.title, "changed");
     assert_eq!(migrated.model, None);
@@ -69,7 +69,7 @@ async fn legacy_import_is_atomic_and_runs_once() -> Result<()> {
         )?,
         "r1"
     );
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }
 
@@ -78,8 +78,8 @@ async fn transcript_creation_failure_rolls_back_metadata() -> Result<()> {
     let data = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     fs::write(root.path().join(".ai"), "existing file")?;
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     let projects = client.projects(None);
     let p = projects.open(root.path().to_str().unwrap()).await?;
     assert_eq!(
@@ -91,14 +91,14 @@ async fn transcript_creation_failure_rolls_back_metadata() -> Result<()> {
         fs::read_to_string(root.path().join(".ai"))?,
         "existing file"
     );
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_cli_uses_running_host() -> Result<()> {
     let data = tempfile::tempdir()?;
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
     let cli = |args: &[&str]| -> Result<serde_json::Value> {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
             .arg("--data-dir")
@@ -125,7 +125,7 @@ async fn project_cli_uses_running_host() -> Result<()> {
     cli(&["session", "remove", p, s])?;
     cli(&["remove", p])?;
     assert_eq!(cli(&["list"])?, serde_json::json!([]));
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }
 
@@ -134,12 +134,12 @@ async fn projects_and_sessions_survive_restart() -> Result<()> {
     let data = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().to_str().unwrap();
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     let projects = client.projects(None);
     assert!(
         client
-            .info()
+            .get_host_info()
             .await?
             .methods
             .iter()
@@ -183,9 +183,9 @@ async fn projects_and_sessions_survive_restart() -> Result<()> {
     projects.remove(&p.id).await?;
     assert_eq!(code(projects.get(&p.id).await.unwrap_err()), "not_found");
     assert!(dir.path().is_dir());
-    host.stop().await;
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    host.shutdown_runtime_host().await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     let projects = client.projects(None);
     let restored = projects.open(path).await?;
     assert_eq!(restored.id, p.id);
@@ -202,7 +202,7 @@ async fn projects_and_sessions_survive_restart() -> Result<()> {
         "path_unavailable"
     );
     assert_eq!(projects.get(&p.id).await?, restored);
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }
 
@@ -211,8 +211,8 @@ async fn corrupted_index_is_not_overwritten() -> Result<()> {
     let data = tempfile::tempdir()?;
     let file = data.path().join("projects.json");
     fs::write(&file, "broken")?;
-    let host = Host::start(common::service(data.path()).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(data.path())).await?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
     assert_eq!(
         code(
             client
@@ -224,8 +224,8 @@ async fn corrupted_index_is_not_overwritten() -> Result<()> {
         "project_store_error"
     );
     assert_eq!(fs::read_to_string(file)?, "broken");
-    client.status().await?;
-    host.stop().await;
+    client.get_runtime_status().await?;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }
 
@@ -238,20 +238,20 @@ async fn project_index_accepts_linked_parent_but_rejects_linked_database() -> Re
     let alias = root.path().join("alias");
     fs::create_dir(&data)?;
     symlink(&data, &alias)?;
-    let host = Host::start(common::service(&alias).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(&alias)).await?;
+    let host = Host::start_runtime_host(common::service(&alias).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(&alias)).await?;
     assert!(client.projects(None).list().await?.is_empty());
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     let db = data.join("projects.db");
     let saved = data.join("saved.db");
     fs::rename(&db, &saved)?;
     symlink(&saved, &db)?;
-    let host = Host::start(common::service(&alias).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(&alias)).await?;
+    let host = Host::start_runtime_host(common::service(&alias).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(&alias)).await?;
     assert_eq!(
         code(client.projects(None).list().await.unwrap_err()),
         "project_store_error"
     );
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 #[path = "common/enrollment.rs"]
 mod enrollment;
 use aidesk_device::{AuthClient, ClientConfig, DeviceService, MemorySessionStore, SessionStore};
-use aidesk_runtime::Host;
+use aidesk_runtime::{Host, HostStartupOptions};
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -59,7 +59,7 @@ async fn cli_uses_host_configuration_and_shared_session_for_remote_targets() -> 
             ),
         );
     let http = tokio::spawn(async move { axum::serve(listener, app).await });
-    let host = Host::start(service, &[]).await?;
+    let host = Host::start_runtime_host(service, HostStartupOptions::load_defaults()?).await?;
     let cli = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
             .args(["--server", "invalid-account-origin", "--data-dir"])
@@ -76,7 +76,7 @@ async fn cli_uses_host_configuration_and_shared_session_for_remote_targets() -> 
         );
         Ok(serde_json::from_slice(&output.stdout)?)
     };
-    ensure!(read(&["host-status"])?["endpoint_id"] == host.endpoint_id());
+    ensure!(read(&["host-info"])?["endpoint_id"] == host.endpoint_id());
     ensure!(read(&["me"])?["username"] == "alice");
     let status = read(&["status"])?;
     ensure!(status["node_running"] == true && status["endpoint_id"] == host.endpoint_id());
@@ -97,7 +97,7 @@ async fn cli_uses_host_configuration_and_shared_session_for_remote_targets() -> 
         logged_out.status.code() == Some(255)
             && String::from_utf8_lossy(&logged_out.stderr).contains("not_authenticated")
     );
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     http.abort();
     Ok(())
 }

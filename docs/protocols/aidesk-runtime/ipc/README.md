@@ -10,6 +10,8 @@
 | [LocalIpcServer::bind_and_start_listening](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) | Host 注册好远端回调后 | 绑定回环 TCP 并发布 `node-ipc.json`。由 `listen_for_local_ipc_connections` 接收连接，`handle_local_ipc_connection` 读首帧并鉴权 |
 | [ensure_term_proxy](../../../../third_party/remote-control/apps/remote-control/src/node/request.rs) | 首次收到 rc 文本命令 `term-proxy` 时 | 独立回环 TCP 通过 `term_proxy_loop` 和 `handle_term_proxy_conn` 复用节点远程连接池 |
 
+监听器遇到系统调用中断、连接中止或连接重置时继续接收。其他 `accept` 错误先通知 Host，再等待已有连接收尾。监听任务意外退出也会唤醒 Host。CLI 清理资源后以非零状态退出。单个连接的鉴权或报文错误只影响该连接。
+
 [dispatch_local_ipc_request](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) 根据首帧选择三个入口。
 
 - 普通 JSON 进入 `RuntimeApi::handle_local_json_request`。项目交给 `route_project_request`，其余交给 `dispatch_runtime_and_device_request`。
@@ -128,7 +130,9 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 | `ai.connect`              | `protocol: 2`、可选路由和 features        | 升级为 AI V2 双向连接                                                                                                                                               |
 
 
-所有 `project.*` 方法默认操作本机，附加 `device_code` 字符串可指定远程设备。远程请求可附加 `expected_endpoint_id`，身份不符返回 `conflict`。路径由目标 Host 解析，必须为绝对目录路径。目录不可用或创建会话时无法写入项目的 `.ai/sessions` 目录返回 `path_unavailable`，SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
+`project.*` 与 `ai.connect` 共用目标校验。省略路由字段表示本机。远端必须提供 10 位数字字符串 `device_code`，可附加字符串 `expected_endpoint_id`。字段类型错误（包括显式 null）、仅传预期端点或解析到本机均返回 `invalid_params`。预期身份与查询结果不符时返回 `conflict`，不会转发或回退到本机。
+
+项目路径由目标 Host 解析，必须为绝对目录路径。目录不可用或创建会话时无法写入项目的 `.ai/sessions` 目录返回 `path_unavailable`，SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
 
 `device.code` 和 `device.bind` 的平台和 Runtime 版本由本机生成，不接受外部密钥或 endpoint ID。
 签名接口只允许 DeviceService 的设备挑战流程，不提供通用签名。

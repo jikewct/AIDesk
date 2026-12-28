@@ -1,13 +1,15 @@
 //! 组织 Host 的业务服务，处理普通 JSON 请求，并为 AI 流提供业务入口。
 use crate::permission_service::{Permission, PermissionRequest, PermissionService, Subject};
 use crate::{device_service::Devices, project_service::ProjectService};
+use methods::{IPC_METHODS, ipc_permission};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub(crate) mod ai;
+mod ai;
 pub(crate) mod device;
 mod history;
+pub(crate) mod methods;
 pub(super) mod project;
 pub(crate) use super::ApiError;
 pub(crate) struct RuntimeApi {
@@ -77,39 +79,6 @@ impl RuntimeApi {
 }
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const METHODS: &[&str] = &[
-    "ai.connect",
-    "project.open",
-    "project.list",
-    "project.get",
-    "project.rename",
-    "project.remove",
-    "project.session.create",
-    "project.session.list",
-    "project.session.get",
-    "project.session.rename",
-    "project.session.remove",
-    "runtime.info",
-    "runtime.config",
-    "runtime.status",
-    "runtime.stop",
-    "device.identity",
-    "auth.register",
-    "auth.login",
-    "auth.logout",
-    "auth.restore",
-    "auth.me",
-    "device.code",
-    "device.bind",
-    "device.list",
-    "device.directory",
-    "device.get",
-    "device.rename",
-    "device.unbind",
-    "device.heartbeat",
-    "device.heartbeat.status",
-];
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -145,7 +114,7 @@ impl RuntimeApi {
         use tracing::Instrument;
         let method = value["method"]
             .as_str()
-            .and_then(|m| METHODS.iter().copied().find(|&known| known == m))
+            .and_then(|m| IPC_METHODS.iter().copied().find(|&known| known == m))
             .unwrap_or("unknown");
         let span = tracing::info_span!(
             "ipc.request",
@@ -171,21 +140,12 @@ impl RuntimeApi {
                     "Unsupported Runtime API version",
                 ));
             }
-            if request.method.starts_with("project.") && METHODS.contains(&request.method.as_str())
-            {
-                return self
-                    .route_project_request(request.method, request.params)
-                    .await;
+            let action = ipc_permission(&request.method)
+                .ok_or_else(|| ApiError::new("method_not_found", "Unknown Runtime API method"))?;
+            // 这里只检查项目方法是否登记。真正的授权在目标 Host 上结合项目或会话执行。
+            if request.method.starts_with("project.") {
+                return self.route_project_request(request.method, request.params).await;
             }
-            let action = match request.method.as_str() {
-                "runtime.stop" => Permission::RuntimeManage,
-                "runtime.status" | "runtime.info" | "runtime.config" => Permission::RuntimeRead,
-                "auth.login" | "auth.logout" | "auth.register" | "auth.restore" | "device.bind"
-                | "device.rename" | "device.unbind" | "device.heartbeat" => {
-                    Permission::DeviceManage
-                }
-                _ => Permission::DeviceRead,
-            };
             self.permission_service
                 .require(PermissionRequest::new(&Subject::Local, action))?;
             self.dispatch_runtime_and_device_request(&request.method, request.params)
@@ -273,7 +233,7 @@ impl RuntimeApi {
                 Ok(json!({
                     "api_version": VERSION, "runtime_version": env!("CARGO_PKG_VERSION"),
                     "server_origin": self.device_manager.origin, "endpoint_id": self.device_manager.identity().endpoint_id,
-                    "methods": METHODS.iter().copied().filter(|m| *m != "runtime.config" || self.startup_config.is_some()).collect::<Vec<_>>(),
+                    "methods": IPC_METHODS.iter().copied().filter(|m| *m != "runtime.config" || self.startup_config.is_some()).collect::<Vec<_>>(),
                     "heartbeat": self.device_manager.heartbeat_status(),
                 }))
             }

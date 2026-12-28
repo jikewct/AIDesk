@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::api::METHODS;
+use crate::runtime::api::methods::IPC_METHODS;
 use crate::runtime::transport::ipc;
 use aidesk_device::{AuthClient, ClientConfig, MemorySessionStore, SessionStore};
 use anyhow::{Result, ensure};
@@ -323,13 +323,13 @@ async fn project_ipc_rejects_malformed_routes_and_unknown_fields() -> Result<()>
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typed_client_uses_host_account_and_configuration() -> Result<()> {
     let f = Fixture::new().await?;
-    let client = crate::RuntimeClient::connect(Some(f.dir.path())).await?;
+    let client = crate::RuntimeClient::connect_to_local_host(Some(f.dir.path())).await?;
     ensure!(client.server_origin() == f.api.origin);
     ensure!(client.identity() == f.api.identity());
-    let methods = client.info().await?.methods;
+    let methods = client.get_host_info().await?.methods;
     ensure!(
         methods
-            == METHODS
+            == IPC_METHODS
                 .iter()
                 .copied()
                 .filter(|m| *m != "runtime.config")
@@ -344,9 +344,9 @@ async fn typed_client_uses_host_account_and_configuration() -> Result<()> {
     ensure!(!client.restore().await?.authenticated);
     ensure!(client.register("alice", PASSWORD).await?.username == "alice");
     ensure!(client.get_device_code().await? == CODE);
-    ensure!(client.status().await?.user.is_none());
+    ensure!(client.get_runtime_status().await?.user.is_none());
     ensure!(client.login("alice", PASSWORD).await?.device_bound);
-    let status = client.status().await?;
+    let status = client.get_runtime_status().await?;
     ensure!(status.user.unwrap().username == "alice");
     ensure!(status.device_code.as_deref() == Some(CODE));
     ensure!(status.heartbeat.device_code == status.device_code);
@@ -369,10 +369,10 @@ async fn typed_client_uses_host_account_and_configuration() -> Result<()> {
     ensure!(remote.code == "forbidden" && remote.status == Some(403));
     client.unbind_device(CODE).await?;
     client.logout().await?;
-    ensure!(client.status().await?.user.is_none());
+    ensure!(client.get_runtime_status().await?.user.is_none());
     ensure!(f.store.load(&f.api.origin)?.is_none());
     ensure!(client.device(CODE).await.is_err());
-    f.ipc.stop().await;
+    f.ipc.stop().await?;
     Ok(())
 }
 
@@ -442,7 +442,7 @@ async fn account_and_device_methods_round_trip_through_authenticated_ipc() -> Re
     ensure!(f.store.load(&f.api.origin)?.is_none());
     ensure!(f.call("auth.restore", json!({})).await?["result"]["authenticated"] == false);
     ensure!(std::fs::read(&f.api.identity.key_path)? == key);
-    f.ipc.stop().await;
+    f.ipc.stop().await?;
     Ok(())
 }
 
@@ -481,7 +481,52 @@ async fn rejects_bad_requests_and_observes_shared_logout_and_revocation() -> Res
     f.mock.revoked.store(true, Ordering::SeqCst);
     ensure!(f.call("auth.restore", json!({})).await?["result"]["authenticated"] == false);
     ensure!(f.store.load(&f.api.origin)?.is_none());
-    f.ipc.stop().await;
+    f.ipc.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_and_ai_routes_reject_the_same_invalid_targets() -> Result<()> {
+    use crate::runtime::transport::ai_stream::{read_ai_frame, write_ai_frame};
+
+    let fixture = Fixture::new().await?;
+    async fn assert_route_error(fixture: &Fixture, route: Value, expected_error: &str) -> Result<()> {
+        let ipc_client = ipc::Client::load_connection_info_from_descriptor(&fixture.api.identity.key_path)?;
+        let project = fixture.call("project.list", route.clone()).await?;
+        assert_eq!(project["error"]["code"], expected_error, "{route}");
+
+        let mut params = route.clone();
+        params["protocol"] = json!(2);
+        let handshake = json!({"version":1,"id":"route","method":"ai.connect","params":params});
+        let mut stream = ipc_client.connect_authenticated_stream().await?;
+        write_ai_frame(&mut stream, &handshake, 65536).await?;
+        let ai = read_ai_frame(&mut stream, ipc::LIMIT).await?;
+        assert_eq!(ai["error"]["code"], expected_error, "{route}");
+        Ok(())
+    }
+
+    // 先在未登录状态验证参数错误，确保无效路由不会触发账号查询。
+    for (route, expected_error) in [
+        (json!({"device_code":null}), "invalid_params"),
+        (json!({"device_code":123}), "invalid_params"),
+        (json!({"device_code":"short"}), "invalid_params"),
+        (json!({"expected_endpoint_id":"id"}), "invalid_params"),
+        (json!({"device_code":CODE,"expected_endpoint_id":123}), "invalid_params"),
+        (json!({"device_code":CODE,"expected_endpoint_id":null}), "invalid_params"),
+        (json!({"device_code":CODE}), "not_authenticated"),
+    ] {
+        assert_route_error(&fixture, route, expected_error).await?;
+    }
+
+    fixture.login().await?;
+    for (route, expected_error) in [
+        (json!({"device_code":CODE,"expected_endpoint_id":"other"}), "conflict"),
+        (json!({"device_code":CODE,"expected_endpoint_id":fixture.mock.endpoint}), "invalid_params"),
+        (json!({"device_code":"9999999999"}), "forbidden"),
+    ] {
+        assert_route_error(&fixture, route, expected_error).await?;
+    }
+    fixture.ipc.stop().await?;
     Ok(())
 }
 
@@ -497,7 +542,7 @@ async fn concurrent_remote_routes_wait_for_device_lookup() -> Result<()> {
     for result in [list, send, status] {
         ensure!(result.is_ok_and(|endpoint| endpoint == f.mock.endpoint));
     }
-    f.ipc.stop().await;
+    f.ipc.stop().await?;
     Ok(())
 }
 
@@ -531,7 +576,7 @@ async fn concurrent_device_writes_are_rejected_and_shutdown_drains_accepted_writ
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         release.notify_one();
     };
-    tokio::join!(f.ipc.stop(), unblock);
+    tokio::join!(f.ipc.stop(), unblock).0?;
     let response: Value = serde_json::from_str(&request.await??)?;
     ensure!(response["result"]["name"] == "Slow");
     ensure!(f.mock.writes.load(Ordering::SeqCst) == 3);
@@ -628,7 +673,7 @@ async fn automatic_heartbeat_retries_renews_and_stops_without_duplicate_writes()
     ensure!(f.api.heartbeat_status().state == "online");
     ensure!(f.api.heartbeat_status().device_code.as_deref() == Some(CODE));
     ensure!(f.api.heartbeat_status().last_success_at.is_some());
-    worker.stop().await;
+    worker.stop().await?;
     ensure!(f.api.heartbeat_status().state == "stopped");
     f.login().await?;
     let writes = f.mock.writes.load(Ordering::SeqCst);
@@ -852,6 +897,6 @@ async fn shared_sdk_contract() -> Result<()> {
     expected["result"]["endpoint_id"] = json!(f.mock.endpoint);
     assert_eq!(read_ai_frame(&mut stream, ipc::LIMIT).await?, expected);
     drop(stream);
-    f.ipc.stop().await;
+    f.ipc.stop().await?;
     Ok(())
 }

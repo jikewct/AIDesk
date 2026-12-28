@@ -4,13 +4,13 @@
 
 ## 本阶段实施状态
 
-以下审计正文保留改造前的检查记录。现已完成第一批调整：
+下文保留改造前的审计记录。当前入口和生命周期以[架构与调用链](runtime-command-architecture.md)为准。
 
 - RcService 接收自身的 NodeIdentity 配置，移除 aidesk-device 依赖；身份由 Runtime 转换转交。
 - 新增 RuntimeClient；账号设备 CLI 与远控设备码解析均通过 Host API，使用 Host 的账号和配置。
 - lobby 的设备目录复用 RuntimeClient；附着已有 Host 时不再创建第二个 DeviceService。
 - Host 未运行时，业务 CLI 明确报错，不创建临时账号服务或设备身份。identity 仍可离线初始化。
-- 保留大厅无 Host 时的便捷自建宿主模式；Windows 进程内 Viewer 和其它平台用户侧子进程模式保持不变。
+- 大厅只连接已有 Host。Host 使用统一的启动、等待和关闭入口。
 - 桌面宿主会话桥接已接入，详见 [session-bridge.md](session-bridge.md)；完整远控任务 API、跨进程状态订阅及生命周期进一步拆分仍留待后续阶段。
 
 验证：`cargo test -p aidesk-runtime -p aidesk-rc -p aidesk-device --features aidesk-runtime/desktop --locked --offline`
@@ -85,13 +85,13 @@ Runtime 从 DeviceService 获取已准备的身份后转换传入。RcService �
 证据：`src/command.rs` 调用 aidesk_rc::embedded 的 exec/shell/copy/windows/shot/ui；
 `src/ipc.rs` 同时承载 JSON 与制表符命令；aidesk-rc 公开重导出 remote_control::embedded。
 
-调整：保留旧协议为内部兼容通道，提供类型化的 Runtime 远控 API。
+调整：将 rc 文本协议限制在内部适配器，对外提供类型化的 Runtime 远控 API。
 逐项迁移命令，最后把 embedded 类型、超时规则和协议字符串限制在 rc/Viewer 内部适配器。
 终端、文件与桌面大流量数据不应塞入单次 JSON 响应，采用任务 ID、独立受控流及有界输出。
 
 ### 3.4 lobby 拥有节点生命周期：需要迁移
 
-证据：`src/lobby/node.rs` 在无法附着时直接 Host::start，退出时停止自己拥有的 Host。
+历史问题：大厅曾在无法附着时自行启动 Host，并在退出时停止该实例。当前大厅只连接已运行的 Host。
 已有“附着大厅不停止既有 Host”的测试，说明目前 ownership 规则已有基础。
 
 调整：Runtime 应用入口独占节点启动/停止。lobby 只持有 API 客户端。
@@ -147,7 +147,7 @@ Runtime 提供实际启动实现。通用 rc 不硬编码 adrt 子命令、平�
 
 1. 登记生产依赖白名单、接口职责与状态所有者，区分测试依赖和生产依赖。
 2. RcService 改为自己的配置输入，移除 aidesk-device 依赖；保持身份不变、重复节点拒绝、重启释放锁。
-3. 抽出 API 契约与 RuntimeClient，保持当前 v1 兼容，不在同一变更中重写远控协议。
+3. 抽出 API 契约与 RuntimeClient，同步迁移调用方。
 4. 新增依赖检查：直接依赖、底层类型重导出、入口层越界 import、底层硬编码上层命令。
 
 验收：RcService 单独构建不包含 aidesk-device；DeviceService 不包含 rc；Server 和 Relay 不引入 Runtime。
@@ -176,7 +176,7 @@ Runtime 提供实际启动实现。通用 rc 不硬编码 adrt 子命令、平�
 先为有副作用的任务定义请求去重、结果查询和有限保留策略，再支持自动重试。
 首期不承诺进程崩溃后的任务继续执行，重启后将无法恢复的运行任务标记为中断。
 
-验收：命令失败、取消、断线、重连、输出超限均可查询终态；兼容旧远控路径，逐项切换。
+验收：命令失败、取消、断线、重连、输出超限均可查询终态；调用方切换后移除废弃路径。
 
 ### P3：前台 Runtime 恢复与用户会话桥接
 
@@ -213,4 +213,4 @@ Runtime 提供实际启动实现。通用 rc 不硬编码 adrt 子命令、平�
 
 完成 P0/P1 后可称“模块边界与账号入口收口”；完成 P2/P3/P4 后，
 才能称“除主 UI、平台后台托管与安装部署之外，图中 Runtime 能力闭环”。
-应按每阶段独立变更推进，保留现有 CLI 行为回归并明确兼容期，不建议一次性整体重构。
+每阶段独立验证新行为，同步迁移调用方并清理废弃入口。

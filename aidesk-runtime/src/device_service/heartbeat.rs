@@ -22,12 +22,7 @@ pub struct Status {
 
 impl Default for Status {
     fn default() -> Self {
-        Self {
-            state: "stopped".into(),
-            device_code: None,
-            last_success_at: None,
-            error: None,
-        }
+        Self { state: "stopped".into(), device_code: None, last_success_at: None, error: None }
     }
 }
 
@@ -39,15 +34,8 @@ impl Heartbeat {
         Self::start_background_task_with_intervals(device_manager, PERIOD, RETRY)
     }
 
-    pub(super) fn start_background_task_with_intervals(
-        device_manager: Arc<Devices>,
-        period: Duration,
-        retry: Duration,
-    ) -> Self {
-        device_manager.set_heartbeat_status(Status {
-            state: "starting".into(),
-            ..Default::default()
-        });
+    pub(super) fn start_background_task_with_intervals(device_manager: Arc<Devices>, period: Duration, retry: Duration) -> Self {
+        device_manager.set_heartbeat_status(Status { state: "starting".into(), ..Default::default() });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let heartbeat_task = tokio::spawn(async move {
             let mut backoff = retry;
@@ -62,10 +50,7 @@ impl Heartbeat {
                 let delay = match result {
                     Ok(_) => {
                         status.state = "online".into();
-                        status.last_success_at = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .ok()
-                            .map(|time| time.as_secs());
+                        status.last_success_at = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs());
                         backoff = retry;
                         period
                     }
@@ -114,12 +99,18 @@ impl Heartbeat {
         Self(Mutex::new(Some((shutdown_tx, heartbeat_task))))
     }
 
-    pub(crate) async fn stop(&self) {
+    /// 网络失败由心跳循环退避重试。只有任务本身退出才视为 Host 故障。
+    pub(crate) fn is_finished(&self) -> bool {
+        self.0.lock().unwrap().as_ref().is_none_or(|(_, task)| task.is_finished())
+    }
+
+    pub(crate) async fn stop(&self) -> Result<(), tokio::task::JoinError> {
         let worker = self.0.lock().unwrap().take();
         if let Some((shutdown_tx, heartbeat_task)) = worker {
             let _ = shutdown_tx.send(true);
-            let _ = heartbeat_task.await;
+            heartbeat_task.await?;
         }
+        Ok(())
     }
 }
 

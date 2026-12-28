@@ -20,15 +20,5 @@ pub(super) async fn execute_show(cli: &Cli, matches: &ArgMatches) -> Result<()> 
     let runtime_client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref())
         .await
         .context("Cannot attach to the running Host. Use 'config preview' to inspect startup settings")?;
-    let startup_config_snapshot = runtime_client.config().await.map_err(handle_config_query_error)?;
-    print_json(startup_config_snapshot)
-}
-
-/// 旧版 Host 缺少配置查询方法时给出升级提示，其他错误保留原始上下文。
-fn handle_config_query_error(error: anyhow::Error) -> anyhow::Error {
-    if error.downcast_ref::<aidesk_runtime::RemoteError>().is_some_and(|e| e.code == "method_not_found") {
-        error.context("Host does not expose runtime.config. Restart with an updated Runtime Host")
-    } else {
-        error
-    }
+    print_json(runtime_client.config().await?)
 }

@@ -222,10 +222,6 @@ impl RuntimeConfig {
                 "remote_claude_bin": bin(&a.remote_claude,"unset"),
             },
             "security": {
-                // Keep the diagnostics response shape. Host no longer accepts explicit grants.
-                "allow_count": setting(0, Builtin),
-                "allow_projects_count": setting(0, Builtin),
-                "allow_ai_count": setting(0, Builtin),
                 "account_codex": setting(self.agent.account_codex.unwrap_or(false),specified(self.agent.account_codex.is_some(),Env)),
             },
         })

@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 pub use embedded::{LobbyDevice, LobbyDirectory};
 #[cfg(feature = "desktop")]
 pub use remote_control::embedded::desktop_bridge;
-pub use remote_control::{AccessPolicy, PeerAccess, embedded};
+pub use remote_control::embedded;
 mod authorization;
 pub use authorization::AuthorizeFn;
 mod project;
@@ -38,40 +38,13 @@ pub struct NodeIdentity {
 }
 
 impl RcService {
-    /// Starts with an identity already prepared by the owning application.
-    pub async fn start(identity: &NodeIdentity) -> Result<Self> {
-        Self::start_with_allowed(identity, &[]).await
-    }
-
-    /// Explicitly trusted endpoint IDs are persisted by rc as auto-accept devices.
-    pub async fn start_with_allowed(identity: &NodeIdentity, allowed: &[String]) -> Result<Self> {
-        Self::start_with_relay(identity, allowed, None).await
-    }
-
-    pub async fn start_with_relay(
-        identity: &NodeIdentity,
-        allowed: &[String],
-        relay: Option<embedded::RelayOptions>,
-    ) -> Result<Self> {
-        Self::start_with_policy(identity, allowed, relay, None).await
-    }
-
-    /// Install the application's authorizer before the node starts listening.
+    /// 启动节点时必须注入 Runtime 授权回调，监听前完成安装。
     pub async fn start_with_authorization(
         identity: &NodeIdentity,
         relay: Option<embedded::RelayOptions>,
         authorize: AuthorizeFn,
     ) -> Result<Self> {
         let policy = authorization::adapt(authorize);
-        Self::start_with_policy(identity, &[], relay, Some(policy)).await
-    }
-
-    pub async fn start_with_policy(
-        identity: &NodeIdentity,
-        allowed: &[String],
-        relay: Option<embedded::RelayOptions>,
-        policy: Option<AccessPolicy>,
-    ) -> Result<Self> {
         let key_path = identity.key_path.clone();
         // Node can create missing keys; AIDesk must only use the prepared identity.
         let endpoint_id = tokio::task::spawn_blocking(move || {
@@ -96,14 +69,10 @@ impl RcService {
             "local device identity changed"
         );
 
-        let mut options = NodeOptions::headless(identity.key_path.clone());
-        options.allow = allowed
-            .iter()
-            .map(|id| id.parse())
-            .collect::<Result<_, _>>()?;
         // 进入 rc 的 node/lifecycle.rs，创建网络端点并启动 serve_endpoint。
         // 本机 IPC 由上层 Host 在注册应用协议后单独启动。
-        let node = Node::start_with_policy(options, relay, policy)
+        let options = NodeOptions::headless(identity.key_path.clone());
+        let node = Node::start_with_policy(options, relay, Some(policy))
             .await
             .context("start AIDesk node")?;
         if node.id().to_string() != identity.endpoint_id {

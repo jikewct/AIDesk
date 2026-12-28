@@ -127,15 +127,6 @@ impl RuntimeClient {
         })
     }
 
-    /// 兼容旧的 Host 发现入口。
-    pub async fn connect(data_dir: Option<&Path>) -> Result<Self> {
-        Self::connect_to_local_host(data_dir).await
-    }
-
-    pub fn from_key(device_key_path: PathBuf) -> Result<Self> {
-        Self::connect_using_device_key_path(device_key_path)
-    }
-
     pub fn identity(&self) -> &LocalDeviceInfo {
         &self.identity
     }
@@ -155,7 +146,7 @@ impl RuntimeClient {
     }
 
     /// Last known Host state. Does not revalidate the account or contact the network.
-    pub async fn status(&self) -> Result<RuntimeStatus> {
+    pub async fn get_runtime_status(&self) -> Result<RuntimeStatus> {
         self.send_json_request("runtime.status", json!({})).await
     }
 
@@ -164,7 +155,8 @@ impl RuntimeClient {
         self.send_json_request("runtime.config", json!({})).await
     }
 
-    pub async fn info(&self) -> Result<RuntimeInfo> {
+    /// 查询 Host 协议版本、可用方法及心跳诊断。
+    pub async fn get_host_info(&self) -> Result<RuntimeInfo> {
         self.send_json_request("runtime.info", json!({})).await
     }
 

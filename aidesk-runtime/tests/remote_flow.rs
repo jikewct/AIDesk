@@ -1,7 +1,7 @@
 mod common;
 #[path = "common/pair.rs"]
 mod pairing;
-use aidesk_runtime::{CopyOptions, ExecOptions, Host, RuntimeClient, ScreenshotOptions, UiAction};
+use aidesk_runtime::{CopyOptions, ExecOptions, Host, HostStartupOptions, RuntimeClient, ScreenshotOptions, UiAction};
 use anyhow::{Result, ensure};
 use pairing::{CODE, ask, controller_with_target, pair};
 use std::{fs, io::Write, time::Duration};
@@ -20,15 +20,15 @@ async fn remote_projects_and_ai_require_verified_membership() -> Result<()> {
         let (service, http) =
             controller_with_target(&dir.path().join("controller"), &target_id).await?;
         let id = service.local_device_info();
-        let controller = Host::start(service, &[]).await?;
+        let controller = Host::start_runtime_host(service, HostStartupOptions::load_defaults()?).await?;
         let (host, account) = if member {
             let (host, http) = pairing::member_host(&dir.path().join("target"), &id).await?;
             (host, Some(http))
         } else {
-            (Host::start(target, &[]).await?, None)
+            (Host::start_runtime_host(target, HostStartupOptions::load_defaults()?).await?, None)
         };
         pair(&id, &target_id).await?;
-        let client = RuntimeClient::connect(id.key_path.parent()).await?;
+        let client = RuntimeClient::connect_to_local_host(id.key_path.parent()).await?;
         let remote = client
             .projects(Some(CODE))
             .expect_endpoint(&target_id.endpoint_id);
@@ -59,7 +59,7 @@ async fn remote_projects_and_ai_require_verified_membership() -> Result<()> {
                     .is_file()
             );
             assert_eq!(remote.list_sessions(&p.id).await?, vec![s.clone()]);
-            let local = RuntimeClient::connect(target_id.key_path.parent()).await?;
+            let local = RuntimeClient::connect_to_local_host(target_id.key_path.parent()).await?;
             assert_eq!(local.projects(None).get(&p.id).await?, p);
             local.logout().await?;
             assert_eq!(
@@ -94,8 +94,8 @@ async fn remote_projects_and_ai_require_verified_membership() -> Result<()> {
             assert!(!dir.path().join(".ai").exists());
         }
         assert!(client.projects(None).list().await?.is_empty());
-        controller.stop().await;
-        host.stop().await;
+        controller.shutdown_runtime_host().await?;
+        host.shutdown_runtime_host().await?;
         http.abort();
         if let Some(account) = account {
             account.abort();
@@ -113,9 +113,9 @@ async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Res
     let (controller_service, http) =
         controller_with_target(&dir.path().join("controller"), &host_id).await?;
     let controller_id = controller_service.local_device_info();
-    let controller = Host::start(controller_service, &[]).await?;
+    let controller = Host::start_runtime_host(controller_service, HostStartupOptions::load_defaults()?).await?;
     let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
-    let connect = || RuntimeClient::connect(controller_id.key_path.parent());
+    let connect = || RuntimeClient::connect_to_local_host(controller_id.key_path.parent());
     let checks = async {
         pair(&controller_id, &host_id).await?;
         let client = connect().await?;
@@ -210,7 +210,7 @@ async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Res
         .await??;
         // A persisted rc auto-accept grant must not survive account logout as authorization.
         ask(&host_id, &format!("auto\t{}\t1", controller.endpoint_id()))?;
-        RuntimeClient::connect(host_id.key_path.parent())
+        RuntimeClient::connect_to_local_host(host_id.key_path.parent())
             .await?
             .logout()
             .await?;
@@ -226,7 +226,9 @@ async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Res
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    tokio::join!(controller.stop(), host.stop());
+    let (controller_stop, host_stop) = tokio::join!(controller.shutdown_runtime_host(), host.shutdown_runtime_host());
+    controller_stop?;
+    host_stop?;
     account.abort();
     http.abort();
     checks?;
@@ -248,9 +250,9 @@ async fn copy_round_trips_nested_binary_files_and_reports_failures() -> Result<(
     let host_service = common::service(&dir.path().join("host")).await?;
     let controller_id = controller_service.local_device_info();
     let host_id = host_service.local_device_info();
-    let controller = Host::start(controller_service, &[]).await?;
+    let controller = Host::start_runtime_host(controller_service, HostStartupOptions::load_defaults()?).await?;
     let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
-    let connect = || RuntimeClient::connect(controller_id.key_path.parent());
+    let connect = || RuntimeClient::connect_to_local_host(controller_id.key_path.parent());
     let checks = async {
         pair(&controller_id, &host_id).await?;
         let source = dir.path().join("资料 with spaces");
@@ -323,7 +325,9 @@ async fn copy_round_trips_nested_binary_files_and_reports_failures() -> Result<(
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    tokio::join!(controller.stop(), host.stop());
+    let (controller_stop, host_stop) = tokio::join!(controller.shutdown_runtime_host(), host.shutdown_runtime_host());
+    controller_stop?;
+    host_stop?;
     account.abort();
     checks
 }
@@ -475,7 +479,7 @@ async fn structured_operations(client: &RuntimeClient, root: &std::path::Path) -
         ensure!(retry.next_event().await.unwrap().phase == SessionPhase::Connecting);
         ensure!(retry.next_event().await.unwrap().phase == SessionPhase::Failed);
         ensure!(retry.next_event().await.is_none());
-        ensure!(client.status().await.is_ok());
+        ensure!(client.get_runtime_status().await.is_ok());
     }
     Ok(())
 }
@@ -490,18 +494,19 @@ async fn shell_restores_terminal_after_exit_and_disconnect() -> Result<()> {
     let host_id = target.local_device_info();
     let (service, http) = controller_with_target(&dir.path().join("controller"), &host_id).await?;
     let controller_id = service.local_device_info();
-    let controller = Host::start(service, &[]).await?;
+    let controller = Host::start_runtime_host(service, HostStartupOptions::load_defaults()?).await?;
     let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
     pair(&controller_id, &host_id).await?;
-    let client = RuntimeClient::connect(controller_id.key_path.parent()).await?;
+    let client = RuntimeClient::connect_to_local_host(controller_id.key_path.parent()).await?;
     let remote = client.remote();
     ensure!(remote.shell(CODE).await? == 7);
     println!("Starting disconnect test");
-    let (result, ()) = tokio::join!(remote.shell(CODE), async {
+    let (result, host_stop) = tokio::join!(remote.shell(CODE), async {
         sleep(Duration::from_secs(4)).await;
-        host.stop().await;
+        host.shutdown_runtime_host().await
     });
-    controller.stop().await;
+    host_stop?;
+    controller.shutdown_runtime_host().await?;
     http.abort();
     account.abort();
     ensure!(result.is_err());

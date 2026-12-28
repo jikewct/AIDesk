@@ -134,8 +134,8 @@ pub async fn member_host(
     tokio::task::JoinHandle<std::io::Result<()>>,
 )> {
     let (service, http) = controller_with_target(path, controller).await?;
-    let host = aidesk_runtime::Host::start(service, &[]).await?;
-    let client = aidesk_runtime::RuntimeClient::connect(Some(path)).await?;
+    let host = aidesk_runtime::Host::start_runtime_host(service, aidesk_runtime::HostStartupOptions::load_defaults()?).await?;
+    let client = aidesk_runtime::RuntimeClient::connect_to_local_host(Some(path)).await?;
     ensure!(client.list_devices().await?.len() == 2);
     Ok((host, http))
 }

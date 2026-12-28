@@ -37,10 +37,6 @@ async fn device_service_initializes_offline_and_reuses_identity_after_logout_and
     service.logout().await?;
     ensure!(service.local_device_info() == first);
     drop(service);
-    // 旧入口与新入口必须复用同一份本机身份。
-    let legacy = DeviceService::with_data_dir(client("http://127.0.0.1:9")?, store.clone(), &data_dir).await?;
-    ensure!(legacy.local_device_info() == first);
-    drop(legacy);
     let restarted =
         DeviceService::initialize_from_data_dir(client("https://other-server.example")?, store, &data_dir)
             .await?;

@@ -33,7 +33,7 @@ impl Process {
                     process.0.try_wait()?.is_none(),
                     "Host exited during startup"
                 );
-                if let Ok(client) = RuntimeClient::connect(Some(dir)).await {
+                if let Ok(client) = RuntimeClient::connect_to_local_host(Some(dir)).await {
                     return Ok::<_, anyhow::Error>(client);
                 }
                 sleep(Duration::from_millis(100)).await;
@@ -165,7 +165,7 @@ async fn two_hosts_isolate_file_sessions() -> Result<()> {
             .code
             == "credential_store_error"
     );
-    ensure!(fa.exists() && ca.status().await?.user.is_none());
+    ensure!(fa.exists() && ca.get_runtime_status().await?.user.is_none());
     ca.logout().await?;
     ensure!(!fa.exists() && cb.me().await?.username == alice);
     cb.logout().await?;

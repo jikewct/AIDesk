@@ -321,7 +321,7 @@ test('config show reads a live snapshot, preview is offline and logs redact the 
   await assert.rejects(client.runtime.config(), { code: 'host_unavailable' })
   const initial = preview()
   for (const field of ['allow_count', 'allow_projects_count', 'allow_ai_count'])
-    assert.deepEqual(initial.security[field], { value: 0, from: 'builtin' })
+    assert.equal(Object.hasOwn(initial.security, field), false)
   const pin = '438cuf4ppB1EkzSvQ2S6NgL4ietKacHa1o8LWMRqzAdW'
   assert.deepEqual(initial.network.relay_urls, {value: ['https://47.122.109.66:7843/?rc-cert=' + pin], from: 'builtin'})
   for (const group of Object.values(initial))

@@ -1,12 +1,12 @@
 //! Host 装配服务，client 封装调用，transport 处理连接，api 校验并分派业务请求。
-//! project_routing 负责项目跨设备转发，sessions 将项目占用规则适配给 AI 服务。
+//! routing 负责目标解析和项目跨设备转发，sessions 将项目占用规则适配给 AI 服务。
 
 pub(crate) mod api;
 pub(crate) mod client;
 mod error;
 mod host;
 pub(crate) use crate::ServiceError as ApiError;
-mod project_routing;
+mod routing;
 mod sessions;
 pub(crate) mod transport;
 pub use host::{Host, HostStartupOptions};

@@ -1,7 +1,7 @@
 mod common;
 #[path = "common/pair.rs"]
 mod pairing;
-use aidesk_runtime::{Chat, ConfigPatch, Host, Provider, RemoteError, RuntimeClient, SendOptions};
+use aidesk_runtime::{Chat, ConfigPatch, Host, HostStartupOptions, Provider, RemoteError, RuntimeClient, SendOptions};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{env, fs, io::Read, process::Command, time::Duration};
@@ -220,8 +220,8 @@ async fn exercise() -> Result<()> {
     let target = dir.path().join("host");
     let root = dir.path().join("普通 目录");
     fs::create_dir(&root)?;
-    let host = Host::start(common::service(&target).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(&target)).await?;
+    let host = Host::start_runtime_host(common::service(&target).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(&target)).await?;
     let projects = client.projects(None);
     let p = projects.open(root.to_str().unwrap()).await?;
     let ai = client.ai(None);
@@ -240,7 +240,7 @@ async fn exercise() -> Result<()> {
     let b = ai.session(&p2.id, &sb.id);
     let mut first = a.subscribe(None).await?;
     let mut second = b.subscribe(None).await?;
-    let viewer = RuntimeClient::connect(Some(&target)).await?;
+    let viewer = RuntimeClient::connect_to_local_host(Some(&target)).await?;
     let mut mirror = viewer
         .ai(None)
         .session(&p.id, &sa.id)
@@ -425,9 +425,9 @@ async fn exercise() -> Result<()> {
         assert!(!history.contains("private") && !history.contains("native"));
         sessions.push((s.id, kind));
     }
-    host.stop().await;
-    let host = Host::start(common::service(&target).await?, &[]).await?;
-    let client = RuntimeClient::connect(Some(&target)).await?;
+    host.shutdown_runtime_host().await?;
+    let host = Host::start_runtime_host(common::service(&target).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(&target)).await?;
     let ai = client.ai(None);
     let after_restart = ai
         .session(&p2.id, &sb.id)
@@ -557,16 +557,16 @@ async fn exercise() -> Result<()> {
         .session(&p.id, &sessions[1].0)
         .send("wait", SendOptions::default())
         .await?;
-    host.stop().await;
+    host.shutdown_runtime_host().await?;
     let service = common::service(&target).await?;
     let identity = service.local_device_info();
     let (controller, http) =
         pairing::controller_with_target(&dir.path().join("controller"), &identity).await?;
     let cid = controller.local_device_info();
-    let controller = Host::start(controller, &[]).await?;
-    let remote = RuntimeClient::connect(cid.key_path.parent()).await?;
+    let controller = Host::start_runtime_host(controller, HostStartupOptions::load_defaults()?).await?;
+    let remote = RuntimeClient::connect_to_local_host(cid.key_path.parent()).await?;
     let (host, account) = pairing::member_host(&target, &cid).await?;
-    let local = RuntimeClient::connect(Some(&target)).await?;
+    let local = RuntimeClient::connect_to_local_host(Some(&target)).await?;
     let stopped = local
         .ai(None)
         .session(&p.id, &sessions[1].0)
@@ -643,8 +643,8 @@ async fn exercise() -> Result<()> {
         .err()
         .expect("revoked stream received an event");
     assert_eq!(code(err), "forbidden");
-    host.stop().await;
-    controller.stop().await;
+    host.shutdown_runtime_host().await?;
+    controller.shutdown_runtime_host().await?;
     account.abort();
     http.abort();
     let text = fs::read_to_string(log.path())?;

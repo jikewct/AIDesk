@@ -31,26 +31,12 @@ pub struct DeviceService {
 }
 
 impl DeviceService {
-    /// 兼容旧调用方，使用默认数据目录。
-    pub async fn new(auth_client: AuthClient, session_store: Arc<dyn SessionStore>) -> Result<Self, Error> {
-        Self::initialize_from_default_data_dir(auth_client, session_store).await
-    }
-
     /// 从默认数据目录加载或创建设备身份。
     pub async fn initialize_from_default_data_dir(
         auth_client: AuthClient,
         session_store: Arc<dyn SessionStore>,
     ) -> Result<Self, Error> {
         Self::initialize_from_data_dir(auth_client, session_store, default_data_dir()?).await
-    }
-
-    /// 兼容旧调用方，初始化逻辑统一由 initialize_from_data_dir 实现。
-    pub async fn with_data_dir(
-        auth_client: AuthClient,
-        session_store: Arc<dyn SessionStore>,
-        data_dir: impl Into<PathBuf>,
-    ) -> Result<Self, Error> {
-        Self::initialize_from_data_dir(auth_client, session_store, data_dir).await
     }
 
     /// 在阻塞线程中加载或创建 device.key，不访问账号服务器，也不恢复登录会话。

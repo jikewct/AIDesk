@@ -8,7 +8,7 @@ use tokio::{
 pub trait AiIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AiIo for T {}
 pub type AiStream = Box<dyn AiIo>;
-// Legacy payloads are JSON. A leading NUL selects the framed AI protocol.
+// 项目请求使用 JSON，首字节为零时转入 AI 双向流。
 const STREAM: u8 = 0;
 
 const REQUEST: usize = 64 * 1024;
@@ -16,14 +16,6 @@ const RESPONSE: usize = 4 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(20);
 
 impl RcService {
-    pub fn is_account_peer(&self, peer: &str) -> bool {
-        peer.parse().is_ok_and(|id| self.node.is_account_peer(&id))
-    }
-
-    pub async fn open_ai_stream(&self, target: &str) -> Result<AiStream> {
-        self.open_remote_ai_stream(target).await
-    }
-
     /// 向目标节点发起应用连接，用首字节标识后续为 AI 双向流。
     pub async fn open_remote_ai_stream(&self, target: &str) -> Result<AiStream> {
         timeout(WAIT, async {
@@ -34,24 +26,6 @@ impl RcService {
         })
         .await?
     }
-    pub fn serve_projects<F, Fut>(&self, handler: F) -> Result<()>
-    where
-        F: Fn(String, Vec<u8>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Vec<u8>> + Send + 'static,
-    {
-        self.register_project_and_ai_handlers(handler, |_, _| async {})
-    }
-
-    pub fn serve_projects_with_ai<F, Fut, S, SF>(&self, handler: F, stream: S) -> Result<()>
-    where
-        S: Fn(String, AiStream) -> SF + Send + Sync + 'static,
-        SF: Future<Output = ()> + Send + 'static,
-        F: Fn(String, Vec<u8>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Vec<u8>> + Send + 'static,
-    {
-        self.register_project_and_ai_handlers(handler, stream)
-    }
-
     /// 注册到节点已有的 QUIC 端点。accept_loop 协商到 aidesk/project/1 后调用此回调。
     pub fn register_project_and_ai_handlers<F, Fut, S, SF>(
         &self,
@@ -73,10 +47,6 @@ impl RcService {
                 ai_stream_handler.clone(),
             ));
         }))
-    }
-
-    pub async fn request_project(&self, target: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        self.send_remote_project_request(target, bytes).await
     }
 
     /// 一条项目连接只发送一次请求，结束发送后读取目标端的应答。

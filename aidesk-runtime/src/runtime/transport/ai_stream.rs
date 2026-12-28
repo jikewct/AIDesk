@@ -1,7 +1,10 @@
 //! AI 握手与双向消息传输。升级后的连接只处理 AI 协议。
 use crate::{
+    AI_PROTOCOL_VERSION,
     ai_service,
     runtime::api::{ApiError, RuntimeApi},
+    runtime::api::methods::{AI_METHODS, ai_permission, ipc_permission},
+    runtime::routing::{RequestTarget, resolve_request_target},
     runtime::transport::ipc,
 };
 use anyhow::{Context, Result, ensure};
@@ -112,30 +115,19 @@ async fn resolve_ai_connection_route(
     id: &str,
 ) -> Result<Option<(aidesk_rc::AiStream, String)>, ApiError> {
     let params = &hello["params"];
-    if hello["version"] != 1 || params["protocol"] != 2 {
+    if hello["version"] != 1 || params["protocol"] != AI_PROTOCOL_VERSION {
         return Err(ai_service::error("unsupported_version"));
     }
-    let invalid = || ai_service::error("invalid_params");
     let agreed = negotiate_ai_features(params)?;
-    let expected = params.get("expected_endpoint_id");
-    let Some(code) = params.get("device_code") else {
-        if expected.is_some() {
-            return Err(invalid());
-        }
+    let target = resolve_request_target(
+        &runtime_api.device_manager,
+        params.get("device_code"),
+        params.get("expected_endpoint_id"),
+    )
+    .await?;
+    let RequestTarget::Remote { endpoint_id: target_endpoint_id } = target else {
         return Ok(None);
     };
-    let code = code.as_str().ok_or_else(invalid)?;
-    crate::runtime::api::device::validate_code(code)?;
-    let target_endpoint_id = runtime_api
-        .device_manager
-        .resolve_endpoint(code.to_owned())
-        .await?;
-    if expected.is_some_and(|v| v != &target_endpoint_id) {
-        return Err(ApiError::new("conflict", "Device identity changed"));
-    }
-    if target_endpoint_id == runtime_api.device_manager.identity().endpoint_id {
-        return Err(invalid());
-    }
     let network = || ApiError::new("network_error", "Cannot open remote AI stream");
     let rc_service = runtime_api.weak_rc_service.upgrade().ok_or_else(network)?;
     tracing::debug!(device_id=%crate::log_id(&target_endpoint_id),"ai.dial");
@@ -147,7 +139,7 @@ async fn resolve_ai_connection_route(
         "version": 1,
         "id": id,
         "method": "ai.connect",
-        "params": {"protocol": 2, "features": agreed}
+        "params": {"protocol": AI_PROTOCOL_VERSION, "features": agreed}
     });
     write_ai_frame(&mut ai_stream, &remote_hello, 65536)
         .await
@@ -181,8 +173,8 @@ async fn forward_ai_stream_to_remote_host(
         };
         tracing::warn!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),error_code,"ai.remote_rejected");
     }
-    if ack["result"]["protocol"] == 2 {
-        tracing::info!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),protocol=2,"ai.remote_connected");
+    if ack["result"]["protocol"] == AI_PROTOCOL_VERSION {
+        tracing::info!(duration_ms,device_id=%crate::log_id(&target_endpoint_id),protocol=AI_PROTOCOL_VERSION,"ai.remote_connected");
         ack["result"]["endpoint_id"] = json!(target_endpoint_id);
     }
     write_ai_frame(&mut ipc_stream, &ack, ipc::LIMIT).await?;
@@ -228,10 +220,10 @@ async fn serve_authenticated_remote_ai_stream(
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 128)
         .context("invalid id")?;
-    if hello["method"] != "ai.connect" || hello["version"] != 1 || hello["params"]["protocol"] != 2
+    if hello["method"] != "ai.connect" || hello["version"] != 1 || hello["params"]["protocol"] != AI_PROTOCOL_VERSION
     {
         tracing::warn!(connection_id = %crate::log_id(id), requested_protocol = hello["params"]["protocol"].as_u64(),
-            supported_protocol = 2, "ai.invalid_handshake");
+            supported_protocol = AI_PROTOCOL_VERSION, "ai.invalid_handshake");
         anyhow::bail!("bad handshake");
     }
     let span = tracing::info_span!("ai.peer",connection_id=%crate::log_id(id),device_id=%crate::log_id(&peer_endpoint_id));
@@ -252,12 +244,13 @@ async fn serve_ai_session(
     id: &str,
     params: &Value,
 ) -> Result<()> {
-    use crate::permission_service::{Permission, PermissionRequest, Subject};
+    use crate::permission_service::{PermissionRequest, Subject};
     let subject = Subject::from_peer(peer_endpoint_id.as_deref());
+    let connection_permission = ipc_permission("ai.connect").context("unregistered AI handshake")?;
     let auth = || {
         runtime_api
             .permission_service
-            .check(PermissionRequest::new(&subject, Permission::AiHistory))
+            .check(PermissionRequest::new(&subject, connection_permission))
     };
     if !auth() {
         tracing::warn!(error_code = "forbidden", "ai.access_denied");
@@ -280,15 +273,15 @@ async fn serve_ai_session(
         }
     };
     let watch = agreed.contains(&"list_watch");
-    tracing::info!(protocol = 2, list_watch = watch, "ai.connected");
+    tracing::info!(protocol = AI_PROTOCOL_VERSION, list_watch = watch, "ai.connected");
     write_ai_frame(
         &mut ai_stream,
         &build_ai_response(
             id,
             Ok(json!({
-                "protocol":2, "features":agreed,
+                "protocol":AI_PROTOCOL_VERSION, "features":agreed,
                 "endpoint_id":runtime_api.device_manager.identity().endpoint_id,
-                "methods":crate::runtime::api::ai::METHODS,
+                "methods":AI_METHODS,
                 "limits":{
                     "max_request_bytes":65536,"max_frame_bytes":ipc::LIMIT,
                     "max_turns":50,"max_sessions":100,"max_items":100,"max_detail_bytes":262144
@@ -339,7 +332,13 @@ async fn serve_ai_session(
             let params = &frame["params"];
             let method = frame["method"].as_str().context("bad method")?;
             let invalid = || ai_service::error("invalid_params");
+            // 取消订阅直接操作本连接的任务表，不会进入 handle_ai_request，需在这里检查方法权限。
             if method == "ai.session.unsubscribe" {
+                let action = ai_permission(method).context("unregistered AI unsubscribe")?;
+                if !runtime_api.permission_service.check(PermissionRequest::new(&subject, action)) {
+                    push(&outbound_tx, build_ai_response(&id, Err(ai_service::error("forbidden")))).await?;
+                    continue;
+                }
                 if !params.as_object().is_some_and(|o| o.len() == 1) {
                     push(&outbound_tx, build_ai_response(&id, Err(invalid()))).await?;
                     continue;
@@ -380,7 +379,7 @@ async fn serve_ai_session(
             let peer_endpoint_id = peer_endpoint_id.clone();
             let method = method.to_owned();
             let params = params.clone();
-            let safe_method = crate::runtime::api::ai::METHODS
+            let safe_method = AI_METHODS
                 .iter()
                 .find(|&&m| m == method)
                 .copied()

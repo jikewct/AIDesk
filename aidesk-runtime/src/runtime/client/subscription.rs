@@ -1,5 +1,6 @@
 //! 按目标共享双向连接，重连时只恢复订阅。
 use crate::{
+    AI_PROTOCOL_VERSION,
     AiStatus, RemoteError, RuntimeClient,
     runtime::transport::ai_stream::{read_ai_frame, write_ai_frame},
     runtime::transport::ipc,
@@ -78,7 +79,7 @@ impl Connection {
             "Runtime identity changed"
         );
         let mut ipc_stream = ipc_client.connect_authenticated_stream().await?;
-        let mut params = json!({"protocol":2});
+        let mut params = json!({"protocol":AI_PROTOCOL_VERSION});
         if let Some(code) = &target.0 {
             params["device_code"] = json!(code)
         }
@@ -94,7 +95,7 @@ impl Connection {
         .await?;
         let hello = read_ai_frame(&mut ipc_stream, ipc::LIMIT).await?;
         ensure!(
-            hello["id"] == connection_id && decode(&hello)?["protocol"] == 2,
+            hello["id"] == connection_id && decode(&hello)?["protocol"] == AI_PROTOCOL_VERSION,
             "unsupported AI transport"
         );
         let endpoint = hello["result"]["endpoint_id"].as_str().map(String::from);

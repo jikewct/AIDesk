@@ -1,6 +1,6 @@
 //! 本地执行和远端转发共用同一套项目与会话操作类型。
 use super::{ApiError, RuntimeApi};
-use crate::permission_service::{Permission, PermissionRequest, Resource, Subject};
+use crate::permission_service::{PermissionRequest, Resource, Subject};
 use crate::project_service::ProjectService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,28 +50,12 @@ impl Operation {
         runtime_api: &RuntimeApi,
         subject: Subject<'_>,
     ) -> Result<Value, ApiError> {
-        use Operation::*;
-        let (action, resource) = match &self {
-            Open { path } => (Permission::ProjectCreate, Resource::File(path.as_ref())),
-            List {} => (Permission::ProjectRead, Resource::Global),
-            Get { project_id } => (Permission::ProjectRead, Resource::Project(project_id)),
-            Rename { project_id, .. } => (Permission::ProjectUpdate, Resource::Project(project_id)),
-            Remove { project_id } => (Permission::ProjectDelete, Resource::Project(project_id)),
-            CreateSession { project_id, .. } => {
-                (Permission::SessionCreate, Resource::Project(project_id))
-            }
-            ListSessions { project_id } => (Permission::SessionRead, Resource::Project(project_id)),
-            GetSession { session_id, .. } => {
-                (Permission::SessionRead, Resource::Session(session_id))
-            }
-            RenameSession { session_id, .. } => {
-                (Permission::SessionUpdate, Resource::Session(session_id))
-            }
-            RemoveSession { session_id, .. } => {
-                (Permission::SessionDelete, Resource::Session(session_id))
-            }
-        };
-        runtime_api.permission_service
+        // 远端调用不会经过本机 JSON 分发，必须根据已反序列化的操作重新确定方法和资源。
+        let (method, resource) = self.method_and_resource();
+        let action = super::methods::ipc_permission(method)
+            .ok_or_else(|| ApiError::new("method_not_found", "Unknown project method"))?;
+        runtime_api
+            .permission_service
             .require(PermissionRequest::new(&subject, action).resource(resource))?;
         let project_service = runtime_api.project_service.clone();
         let span = tracing::Span::current();
@@ -86,6 +70,29 @@ impl Operation {
             )
         })?
     }
+
+    fn method_and_resource(&self) -> (&'static str, Resource<'_>) {
+        use Operation::*;
+        match self {
+            Open { path } => ("project.open", Resource::File(path.as_ref())),
+            List {} => ("project.list", Resource::Global),
+            Get { project_id } => ("project.get", Resource::Project(project_id)),
+            Rename { project_id, .. } => ("project.rename", Resource::Project(project_id)),
+            Remove { project_id } => ("project.remove", Resource::Project(project_id)),
+            CreateSession { project_id, .. } => {
+                ("project.session.create", Resource::Project(project_id))
+            }
+            ListSessions { project_id } => ("project.session.list", Resource::Project(project_id)),
+            GetSession { session_id, .. } => ("project.session.get", Resource::Session(session_id)),
+            RenameSession { session_id, .. } => {
+                ("project.session.rename", Resource::Session(session_id))
+            }
+            RemoveSession { session_id, .. } => {
+                ("project.session.remove", Resource::Session(session_id))
+            }
+        }
+    }
+
     /// 调用目标设备的项目服务，删除成功时按协议返回空值。
     fn execute_project_storage_operation(
         self,
@@ -122,5 +129,40 @@ impl Operation {
                 Value::Null
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::api::methods::IPC_METHODS;
+
+    #[test]
+    fn project_wire_methods_match_the_authorized_operations() {
+        // 覆盖每个公布的项目方法，防止序列化名称和执行端权限查询使用不同的键。
+        for &method in IPC_METHODS
+            .iter()
+            .filter(|name| name.starts_with("project."))
+        {
+            let params = match method {
+                "project.open" => json!({"path":"/demo"}),
+                "project.list" => json!({}),
+                "project.rename" => json!({"project_id":"p","name":"demo"}),
+                "project.get"
+                | "project.remove"
+                | "project.session.create"
+                | "project.session.list" => json!({"project_id":"p"}),
+                "project.session.get" | "project.session.remove" => {
+                    json!({"project_id":"p","session_id":"s"})
+                }
+                "project.session.rename" => {
+                    json!({"project_id":"p","session_id":"s","title":"demo"})
+                }
+                _ => panic!("missing project method fixture: {method}"),
+            };
+            let operation: Operation =
+                serde_json::from_value(json!({"method":method,"params":params})).unwrap();
+            assert_eq!(operation.method_and_resource().0, method);
+        }
     }
 }

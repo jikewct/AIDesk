@@ -43,7 +43,7 @@ pub fn run(runtime: &tokio::runtime::Runtime, runtime_client: RuntimeClient) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Host;
+    use crate::{Host, HostStartupOptions};
     use std::fs;
 
     #[test]
@@ -54,7 +54,7 @@ mod tests {
             .build()?;
         let dir = tempfile::tempdir()?;
         let device_service = runtime.block_on(crate::test_support::service(dir.path()))?;
-        let host = runtime.block_on(Host::start(device_service, &[]))?;
+        let host = runtime.block_on(Host::start_runtime_host(device_service, HostStartupOptions::load_defaults()?))?;
         let descriptor = dir.path().join("node-ipc.json");
         let before = fs::read(&descriptor)?;
         {
@@ -74,7 +74,7 @@ mod tests {
             runtime.block_on(client.heartbeat_status())?.state,
             "stopped"
         );
-        runtime.block_on(host.stop());
+        runtime.block_on(host.shutdown_runtime_host())?;
         assert!(!descriptor.exists());
         Ok(())
     }

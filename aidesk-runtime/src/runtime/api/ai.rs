@@ -6,23 +6,6 @@ use serde_json::{Value as V, json};
 use std::sync::Arc;
 use tokio::sync::watch;
 pub(super) type Result<T> = std::result::Result<T, ApiError>;
-pub(crate) const METHODS: &[&str] = &[
-    "ai.provider.list",
-    "ai.provider.get",
-    "ai.model.list",
-    "ai.model.get",
-    "ai.session.create",
-    "ai.session.get",
-    "ai.session.list",
-    "ai.session.update",
-    "ai.session.remove",
-    "ai.session.history",
-    "ai.session.item.get",
-    "ai.session.send",
-    "ai.session.cancel",
-    "ai.session.subscribe",
-    "ai.session.unsubscribe",
-];
 pub(super) fn invalid() -> ApiError {
     ai_service::error("invalid_params")
 }
@@ -79,36 +62,25 @@ impl RuntimeApi {
     /// 逐次检查方法、调用方和资源权限，再分别处理提供方、模型和会话请求。
     pub(crate) async fn handle_ai_request(
         self: &Arc<Self>,
-        m: String,
-        p: V,
+        method: String,
+        params: V,
         peer: Peer,
         previous: Option<String>,
     ) -> Result<Feed> {
-        if !METHODS.contains(&m.as_str()) {
-            return Err(unsupported());
-        }
-        use crate::permission_service::{Permission, PermissionRequest, Resource, Subject};
-        let action = match m.as_str() {
-            "ai.session.create" => Permission::SessionCreate,
-            "ai.session.update" => Permission::SessionUpdate,
-            "ai.session.remove" => Permission::SessionDelete,
-            "ai.session.get" | "ai.session.list" => Permission::SessionRead,
-            "ai.session.send" => Permission::AiExecute,
-            "ai.session.cancel" => Permission::AiCancel,
-            _ => Permission::AiHistory,
-        };
-        let resource = p["session_id"]
+        use crate::permission_service::{PermissionRequest, Resource, Subject};
+        let action = super::methods::ai_permission(&method).ok_or_else(unsupported)?;
+        let resource = params["session_id"]
             .as_str()
             .map(Resource::Session)
-            .or_else(|| p["project_id"].as_str().map(Resource::Project))
+            .or_else(|| params["project_id"].as_str().map(Resource::Project))
             .unwrap_or(Resource::Global);
         self.permission_service.require(
             PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
         )?;
-        if m.starts_with("ai.provider.") {
-            let get = m.ends_with("get");
-            fields(&p, if get { "provider refresh" } else { "refresh" })?;
-            flag(&p, "refresh")?;
+        if method.starts_with("ai.provider.") {
+            let get = method.ends_with("get");
+            fields(&params, if get { "provider refresh" } else { "refresh" })?;
+            flag(&params, "refresh")?;
             let mut list = json!(self.ai_service.providers(&peer).await);
             for x in list.as_array_mut().ok_or_else(invalid)? {
                 x["id"] = x["provider"].clone();
@@ -121,7 +93,7 @@ impl RuntimeApi {
             }
             return Ok((
                 if get {
-                    let kind = string(&p["provider"])?;
+                    let kind = string(&params["provider"])?;
                     list.as_array()
                         .unwrap()
                         .iter()
@@ -134,10 +106,10 @@ impl RuntimeApi {
                 None,
             ));
         }
-        if m.starts_with("ai.model.") {
-            let get = m.ends_with("get");
+        if method.starts_with("ai.model.") {
+            let get = method.ends_with("get");
             fields(
-                &p,
+                &params,
                 if get {
                     "provider model refresh"
                 } else {
@@ -146,7 +118,7 @@ impl RuntimeApi {
             )?;
             let mut list = json!(
                 self.ai_service
-                    .models(provider(&p["provider"])?, peer, flag(&p, "refresh")?)
+                    .models(provider(&params["provider"])?, peer, flag(&params, "refresh")?)
                     .await?
             );
             let mut default = V::Null;
@@ -165,7 +137,7 @@ impl RuntimeApi {
             }
             list["default_model"] = default;
             if get {
-                let id = string(&p["model"])?;
+                let id = string(&params["model"])?;
                 let model = list["models"]
                     .as_array()
                     .unwrap()
@@ -173,16 +145,16 @@ impl RuntimeApi {
                     .find(|x| x["id"] == id)
                     .ok_or_else(missing)?;
                 return Ok((
-                    json!({"provider":p["provider"],"model":model,"source":list["source"],"cached":list["cached"]}),
+                    json!({"provider":params["provider"],"model":model,"source":list["source"],"cached":list["cached"]}),
                     None,
                 ));
             }
             return Ok((list, None));
         }
-        let api = self.clone();
+        let runtime_api = self.clone();
         let span = tracing::Span::current();
         tokio::task::spawn_blocking(move || {
-            span.in_scope(|| api.handle_ai_session_request(&m, &p, peer, previous))
+            span.in_scope(|| runtime_api.handle_ai_session_request(&method, &params, peer, previous))
         })
         .await
         .map_err(|_| ai_service::error("provider_error"))?

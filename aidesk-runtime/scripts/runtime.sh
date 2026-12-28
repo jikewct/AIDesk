@@ -57,7 +57,7 @@ fi
 
 export AIDESK_SERVER_URL="${AIDESK_SERVER_URL:-http://47.122.109.66:8080}"
 
-ready() { "$bin" host-status &>/dev/null; }
+ready() { "$bin" host-info &>/dev/null; }
 if ready; then
     echo "Reusing Host: $AIDESK_DATA_DIR"
 else

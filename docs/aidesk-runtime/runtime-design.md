@@ -78,11 +78,12 @@ flowchart TD
 | 建议接口 | 输入 | 成功输出 |
 | --- | --- | --- |
 | `identity` 命令 | `data_dir?: PathBuf` | `LocalDeviceInfo { endpoint_id, key_path }`，独立离线初始化 |
-| `Host::start_runtime_host` | `device_service: DeviceService, options: HostStartupOptions` | `Host`，持有 IPC、节点与任务句柄 |
+| `Host::start_runtime_host` | `device_service: DeviceService, host_startup_options: HostStartupOptions` | `Host`，持有 IPC、节点与任务句柄 |
 | `RuntimeClient::connect_to_local_host` | `data_dir?: Path` | 已校验的客户端，沿用 Host 的配置 |
 | `lobby::run` | `runtime: &tokio::runtime::Runtime, client: RuntimeClient` | `()`，返回时只清理本地目录刷新、窗口和自有会话 |
 | `request_stop()` → `runtime.stop` | 无 | 确认收到请求，Host 随后清理资源 |
-| `Host::shutdown_runtime_host(self)` | Host 所有者调用 | `()`，释放本实例的发现文件和节点锁 |
+| `Host::wait_for_shutdown_or_failure(&self)` | Host 所有者等待退出 | 收到停止请求返回 `Ok(())`，IPC 监听、RC 节点或后台任务故障返回 `Err`，两种情况均需显式关闭 |
+| `Host::shutdown_runtime_host(self)` | Host 所有者调用 | `Result<()>`，清理发现文件、回收任务并停止节点，调用方检查清理结果 |
 
 **删掉的路径**：移除 `lobby::prepare` 的服务构造、`Lobby::new/attached` 双分支、`owned`、启动失败后二次附着和停止 Host 的逻辑。将 原 `lobby/node.rs` 剩余的 IPC 适配合回 [lobby.rs](../../aidesk-runtime/src/lobby/mod.rs)。大厅仍需要主线程事件循环和目录刷新执行器。保留 rc 自身的大厅单实例锁。配置参数 `--server`、`--no-proxy` 只配置新 Host，大厅仅用 `--data-dir` 定位实例。同步更新 README、IPC.md 与 CLI 帮助。
 
@@ -111,8 +112,8 @@ flowchart LR
 | 入口 | 输入 | 输出 |
 | --- | --- | --- |
 | `config()` → `runtime.config` | 无 | 本机 Host 启动配置快照，含绝对数据目录，仅供本地查询 |
-| `info()` → `runtime.info` | 无 | `{ api_version, runtime_version, server_origin, endpoint_id, methods, heartbeat }` |
-| `status()` → `runtime.status` | 无 | [RuntimeStatus](#events)，只读内存 |
+| `get_host_info()` → `runtime.info` | 无 | `{ api_version, runtime_version, server_origin, endpoint_id, methods, heartbeat }` |
+| `get_runtime_status()` → `runtime.status` | 无 | [RuntimeStatus](#events)，只读内存 |
 | `identity()` → `device.identity` | 无 | `LocalDeviceInfo`，只含路径和公钥标识 |
 | 内部 `call` | `method, params` | 反序列化后的结果，或 `{ code, message, status? }` |
 
@@ -272,7 +273,7 @@ flowchart TD
 use aidesk_runtime::{ExecOptions, RuntimeClient};
 
 let runtime = RuntimeClient::connect_to_local_host(Some(data_dir)).await?;
-let status = runtime.status().await?;
+let status = runtime.get_runtime_status().await?;
 let remote = runtime.remote();
 let result = remote.exec("0123456789", "hostname", ExecOptions::default()).await?;
 ```
@@ -454,7 +455,7 @@ flowchart LR
     F --> C
 ```
 
-`runtime.status().await` 和 `adrt status` 都调用 JSON v1 的 `runtime.status`，输入为 `{}`。读快照不访问 HTTP 或凭据库，不等待账号操作锁。响应只描述 Host 已知的最近状态，不能用于授权。
+`runtime.get_runtime_status().await` 和 `adrt status` 都调用 JSON v1 的 `runtime.status`，输入为 `{}`。读快照不访问 HTTP 或凭据库，不等待账号操作锁。响应只描述 Host 已知的最近状态，不能用于授权。
 
 | RuntimeStatus 字段 | 含义 |
 | --- | --- |
@@ -465,7 +466,7 @@ flowchart LR
 | `heartbeat: HeartbeatStatus` | 自动心跳的状态、设备码、最近成功时间和错误码，见第 5 节 |
 | `node_running: bool` | 本地 rc 节点仍在运行。Host 无法连接时调用返回错误 |
 
-现有大厅每 15 秒读取目录和状态，Host 每 30 秒核验账号成员。主 UI 可每 3～5 秒读一次快照，目录按 15～30 秒刷新。登录、退出等操作后立即重读，断线后重新连接。外部账号变化在下次会话同步后可见。保留 `host-status`、`runtime.info`、`device.heartbeat.status` 供已有客户端使用。后续有实时需求再考虑订阅。
+现有大厅每 15 秒读取目录和状态，Host 每 30 秒核验账号成员。主 UI 可每 3～5 秒读一次快照，目录按 15～30 秒刷新。登录、退出等操作后立即重读，断线后重新连接。外部账号变化在下次会话同步后可见。使用 `host-info` 查询 `runtime.info`，单独的心跳诊断可调用 `device.heartbeat.status`。后续有实时需求再考虑订阅。
 
 <a id="platform"></a>
 ## 13. 未来 Host 做成服务时的边界
@@ -572,7 +573,9 @@ aidesk-runtime/
       api/              请求解析与响应适配
       client/           RuntimeClient 和客户端业务接口
       transport/        本地 IPC 和 AI 流
-      project_routing.rs  项目请求的本机执行与跨设备转发
+      routing/target.rs  项目与 AI 共用的设备解析和身份核验
+      routing/project.rs 项目请求的本机执行与跨设备转发
+      api/methods.rs     IPC 和 AI 方法清单及权限声明
       sessions.rs       会话上下文与租约适配
     device_service/     共享账号、心跳和成员同步
     project_service/    项目和会话管理、占用保护
@@ -599,7 +602,7 @@ aidesk-runtime/
 | [大厅](../../aidesk-runtime/src/lobby/mod.rs)、[目录](../../aidesk-runtime/src/lobby/directory.rs)、[桌面桥接](../../aidesk-runtime/src/cli/desktop_bridge.rs) | 删除大厅自建节点成功的旧预期。用进程测试验证缺少 Host 和退出行为，私有目录转换与回调保留单测 | 无 Host 不创建身份，关闭大厅后 IPC 仍可用，窗口启动参数原样传递 |
 | [现有 tests](../../aidesk-runtime/tests) | 沿用三个 CLI 文件及默认、desktop 两套构建 | 缺 Host 不创建身份、不提示密码，内部命令隐藏 |
 
-命令行通过 `Host::start_runtime_host(service, options)` 启动节点。集成测试同时覆盖新入口和兼容入口 `Host::start(service, &[])`。测试使用内存凭据、临时目录和本机 HTTP，避免触碰真实系统凭据。需要私有访问的单测可放在相应模块的 `tests.rs`。[双 Host 文件会话测试](../../aidesk-runtime/tests/remote_flow/file_sessions.rs) 连接独立的本地账号服务和 MySQL，验证跨目录隔离、重启、退出、撤销及远控。
+命令行和集成测试统一通过 `Host::start_runtime_host(device_service, host_startup_options)` 启动节点。测试使用内存凭据、临时目录和本机 HTTP，避免触碰真实系统凭据。需要私有访问的单测可放在相应模块的 `tests.rs`。[双 Host 文件会话测试](../../aidesk-runtime/tests/remote_flow/file_sessions.rs) 连接独立的本地账号服务和 MySQL，验证跨目录隔离、重启、退出、撤销及远控。
 
 <a id="steps"></a>
 ## 15. 实施顺序与验收
