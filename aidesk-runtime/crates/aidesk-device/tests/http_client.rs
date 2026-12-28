@@ -81,6 +81,34 @@ fn device(id: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn host_device_code_retries_only_transient_failures() -> Result<()> {
+    for (status, expected_attempts) in [(StatusCode::SERVICE_UNAVAILABLE, 2), (StatusCode::FORBIDDEN, 1)] {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let app = Router::new().route(
+            "/api/v1/devices/challenges",
+            post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async move { (status, Json(json!({"error":{"code":"rejected"}}))) }
+            }),
+        );
+        let mut server = Server::start(app).await?;
+        let dir = tempfile::tempdir()?;
+        let mut service = DeviceService::initialize_from_data_dir(
+            server.client()?, Arc::new(MemorySessionStore::default()), dir.path(),
+        ).await?;
+        ensure!(matches!(
+            service.get_host_device_code().await,
+            Err(aidesk_device::HostDeviceCodeError::Registration(Error::Api { status: code, .. }))
+                if code == status.as_u16()
+        ));
+        ensure!(attempts.load(Ordering::SeqCst) == expected_attempts);
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn service_restores_session_fetches_pages_and_clears_revoked_state() -> Result<()> {
     let revoked = Arc::new(AtomicBool::new(false));
     let flag = revoked.clone();

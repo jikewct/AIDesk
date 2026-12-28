@@ -72,7 +72,7 @@ adrt --data-dir /absolute/path/aidesk-data identity
 若旧版本曾通过 `--key` 使用外部密钥，可将 `--data-dir` 指向原 `device.key` 所在目录以沿用身份（文件名需为 device.key）；
 程序不会自动搜索、导入或修改其他 rc 实例的密钥。
 
-单独初始化身份不会访问服务器。启动 host 后，无需账号登录，宿主会凭本机密钥自动注册设备、获取稳定的 10 位设备码并发送设备心跳；主动登录时自动尝试绑定本机。
+单独初始化身份不会访问服务器。Host 启动时凭本机密钥向服务器注册设备，无需登录。未取得有效的 10 位设备码时启动失败。主动登录时自动尝试绑定本机。
 
 ## 启动配置与诊断
 
@@ -180,7 +180,7 @@ AIDESK_RELAY_URL="https://relay.example.com:7843/" npm run dev
 
 ## 按数据目录启动和停止 Host 与大厅
 
-先在仓库根目录执行 `cargo build -p aidesk-runtime --features desktop --locked`。脚本使用 `target/debug` 下的桌面版本。启动时先用 `host-status` 验证本地 IPC，已有 Host 则直接复用，否则先启动 Host，等它就绪后再启动大厅。账号服务离线不影响此检查。
+先在仓库根目录执行 `cargo build -p aidesk-runtime --features desktop --locked`。脚本使用 `target/debug` 下的桌面版本。启动时先用 `host-status` 验证本地 IPC，已有 Host 则直接复用，否则先启动 Host，等它就绪后再启动大厅。检查已有 Host 可离线完成，新启动 Host 需要连接设备注册服务。
 
 两个脚本都使用 `runtime [目录] [start|stop]`，目录在前，操作在后。省略目录时优先读取 `AIDESK_DATA_DIR`，未设置时使用 `~/.aidesk/aidesk`，省略操作时执行 `start`。单独传入 `stop` 会停止默认目录的 Host 与大厅。
 
@@ -737,7 +737,7 @@ adrt unbind-device 0123456789
 
 ## 心跳与在线状态
 
-`host`启动后立即用本机设备密钥获取设备码并发送心跳，
+`host` 取得设备码并发布 IPC 后立即在后台发送心跳，
 成功后每 30 秒续期，不要求账号登录或系统凭据存储可用。默认名称按平台使用 Mac、Windows PC 或 Linux PC。
 登录状态和账号成员关系另行检查；退出登录、会话过期或解绑均不影响设备码和设备心跳。
 Host 独立刷新账号成员关系。恢复会话、重启和心跳均不会重新绑定已解绑设备。

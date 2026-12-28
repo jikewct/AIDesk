@@ -760,11 +760,17 @@ async fn binding_conflict_preserves_login_and_does_not_retry_in_background() -> 
 async fn missing_device_reenrolls_with_the_original_key() -> Result<()> {
     let f = Fixture::new().await?;
     let key = std::fs::read(&f.api.identity.key_path)?;
+    ensure!(f.call("device.code", json!({})).await?["result"]["device_code"] == CODE);
     f.api.heartbeat_tick().await.unwrap();
     f.mock.forgotten.store(true, Ordering::SeqCst);
     ensure!(f.api.heartbeat_tick().await.unwrap_err().code == "not_found");
     ensure!(f.api.heartbeat_status().device_code.is_none());
+    let writes = f.mock.writes.load(Ordering::SeqCst);
+    ensure!(f.call("device.heartbeat", json!({})).await?["error"]["code"] == "not_found");
+    ensure!(f.mock.writes.load(Ordering::SeqCst) == writes);
+    ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_status().device_code.as_deref() == Some(CODE));
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 2);
     ensure!(std::fs::read(&f.api.identity.key_path)? == key);
     Ok(())

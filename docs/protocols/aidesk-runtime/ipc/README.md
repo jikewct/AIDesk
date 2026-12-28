@@ -2,7 +2,7 @@
 
 ## Host 启动与监听入口
 
-[Host::start_runtime_host](../../../../aidesk-runtime/src/runtime/host.rs) 先启动节点，注册远端项目与 AI 处理函数，再调用 `start_local_ipc_server`。本地 IPC 就绪后才启动心跳和账号设备成员刷新。完整顺序见[架构与调用链](../../../aidesk-runtime/runtime-command-architecture.md)。
+[Host::start_runtime_host](../../../../aidesk-runtime/src/runtime/host.rs) 先取得设备码，失败时直接退出。成功后启动节点，注册远端项目与 AI 处理函数，再调用 `start_local_ipc_server`。本地 IPC 就绪后才启动心跳和账号设备成员刷新。完整顺序见[架构与调用链](../../../aidesk-runtime/runtime-command-architecture.md)。
 
 | 入口 | 启动时机 | 接收和处理 |
 | --- | --- | --- |
@@ -133,7 +133,9 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 `device.code` 和 `device.bind` 的平台和 Runtime 版本由本机生成，不接受外部密钥或 endpoint ID。
 签名接口只允许 DeviceService 的设备挑战流程，不提供通用签名。
 账号列表、详情、重命名、解绑和 `device.bind` 要求有效会话；设备注册、设备心跳和诊断不要求登录。
-`device.heartbeat` 只发送一次。拥有节点的 Runtime 启动后自动注册并立即发送设备心跳，
+`device.heartbeat` 只使用已缓存的设备码上报一次，缺少设备码时返回 `not_found`，不会发起注册。
+心跳收到 HTTP 404 后清除本机设备缓存，下次自动调度时先重新注册，再上报心跳。
+Host 在启动时完成注册，发布 IPC 后立即发送设备心跳，
 成功后每 30 秒续期；临时错误按 5、10、20、40、60 秒退避重试，繁忙时 5 秒重试。
 自动调度随 host 停止而结束，附着大厅不另起任务。
 主动登录时尝试绑定本机，冲突时保留登录状态，可显式调用 `device.bind` 重试。

@@ -1,3 +1,5 @@
+#[path = "common/enrollment.rs"]
+mod enrollment;
 use aidesk_device::{AuthClient, ClientConfig, DeviceService, MemorySessionStore, SessionStore};
 use aidesk_runtime::Host;
 use anyhow::{Result, ensure};
@@ -39,6 +41,7 @@ async fn cli_uses_host_configuration_and_shared_session_for_remote_targets() -> 
     )?;
     let page = json!({"devices":[device],"next_cursor":null});
     let app = Router::new()
+        .merge(enrollment::routes(device.clone()))
         .route("/api/v1/auth/me", get(move || async move { Json(user) }))
         .route(
             "/api/v1/auth/logout",

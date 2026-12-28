@@ -98,8 +98,7 @@ impl Devices {
         let mut device_service = self.device_service.lock().await;
         match operation {
             Operation::DeviceCode => {
-                let code = device_service.get_device_code().await?;
-                self.snapshot.write().unwrap().heartbeat.device_code = Some(code.clone());
+                let code = self.load_device_code(&mut device_service).await?;
                 Ok(json!({"device_code": code}))
             }
             Operation::Heartbeat => Ok(json!(self.report_presence(&mut device_service).await?)),
@@ -201,13 +200,22 @@ impl Devices {
         };
     }
 
-    /// Run one automatic heartbeat without accessing account storage.
+    async fn load_device_code(&self, device_service: &mut DeviceService) -> Result<String, ServiceError> {
+        let code = device_service.get_device_code().await?;
+        self.snapshot.write().unwrap().heartbeat.device_code = Some(code.clone());
+        Ok(code)
+    }
+
+    /// 自动调度在设备失效后先恢复注册，手动心跳不触发注册。
     pub(crate) async fn heartbeat_tick(
         &self,
     ) -> std::result::Result<aidesk_device::Device, ServiceError> {
         let mut device_service = self.device_service.try_lock().map_err(|_| {
             ServiceError::new("busy", "Another account or device request is in progress")
         })?;
+        if device_service.local_device().is_none() {
+            self.load_device_code(&mut device_service).await?;
+        }
         self.report_presence(&mut device_service).await
     }
 

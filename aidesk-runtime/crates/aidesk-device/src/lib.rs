@@ -7,7 +7,7 @@ mod types;
 
 pub use client::{AuthClient, ClientConfig, Error};
 pub use identity::{DeviceIdentity, IdentityError, default_data_dir, resolve_data_dir};
-pub use service::{DeviceService, LoginResult};
+pub use service::{DeviceService, HostDeviceCodeError, LoginResult};
 #[cfg(all(
     feature = "native-keyring",
     any(target_os = "macos", windows, target_os = "linux")

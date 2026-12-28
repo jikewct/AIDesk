@@ -29,6 +29,8 @@ pub enum Error {
     Protocol(&'static str),
     #[error("Account server returned HTTP {status} ({code})")]
     Api { status: u16, code: String },
+    #[error("Local device is not registered")]
+    DeviceNotRegistered,
     #[error("Login is required")]
     NotAuthenticated,
     #[error("A session is already active; log out before switching accounts")]

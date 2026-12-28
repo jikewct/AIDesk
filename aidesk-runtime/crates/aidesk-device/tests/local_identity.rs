@@ -20,6 +20,7 @@ async fn device_service_initializes_offline_and_reuses_identity_after_logout_and
     let mut service =
         DeviceService::initialize_from_data_dir(client("http://127.0.0.1:9")?, store.clone(), &data_dir)
             .await?;
+    ensure!(matches!(service.heartbeat().await, Err(aidesk_device::Error::DeviceNotRegistered)));
     let first = service.local_device_info();
     ensure!(service.current_user().is_none());
     ensure!(first.key_path == data_dir.join("device.key"));

@@ -49,3 +49,7 @@ impl ServiceError {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;

@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { startDeviceServer } from './device-server.mjs'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
@@ -41,7 +41,7 @@ test(
       online: true
     }
     let rejectLogin = true
-    const server = createServer((req, res) => {
+    const server = await startDeviceServer((req, res) => {
       req.resume()
       res.setHeader('Content-Type', 'application/json')
       if (req.url === '/api/v1/auth/login' && rejectLogin) {
@@ -70,12 +70,10 @@ test(
         res.end(JSON.stringify({ error: { code: 'unavailable' } }))
       }
     })
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
     const options = {
       executable,
       dataDir,
-      server: 'http://127.0.0.1:' + server.address().port,
+      server: server.url,
       noProxy: true,
       timeoutMs: 5000
     }
@@ -339,7 +337,9 @@ test('config show reads a live snapshot, preview is offline and logs redact the 
   assert.equal(preview().network.relay_primary.value, true)
   env.AIDESK_RELAY_URL = 'https://127.0.0.1:8802/'
   assert.equal(preview().network.relay_urls.from, 'env')
-  const args = ['--managed', '--relay', 'https://127.0.0.1:8803/?rc-cert=' + pin, '--no-proxy', '--server', 'http://127.0.0.1:2']
+  const server = await startDeviceServer()
+  t.after(server.close)
+  const args = ['--managed', '--relay', 'https://127.0.0.1:8803/?rc-cert=' + pin, '--no-proxy', '--server', server.url]
   const expected = preview(...args)
   assert.equal(expected.network.relay_urls.from, 'cli')
   assert.deepEqual(expected.network.relay_urls.value, ['https://127.0.0.1:8803/?rc-cert=' + pin])

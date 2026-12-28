@@ -49,13 +49,15 @@ flowchart LR
 <a id="host"></a>
 ## 1. 启动与停止
 
-开发环境按顺序执行 `adrt host`、`adrt lobby`，两个命令在不同进程运行。部署后由平台启动 Host，UI 仍只连接。就绪依据是本地 IPC 握手和节点可用，账号服务暂时离线不阻塞大厅。
+开发环境按顺序执行 `adrt host`、`adrt lobby`，两个命令在不同进程运行。部署后由平台启动 Host，UI 仍只连接。启动 Host 必须取得设备码。已启动的 Host 在账号服务暂时离线时仍可接受本地 IPC 连接。
 
 ```mermaid
 flowchart TD
     subgraph H[第一步 独立 Host]
         A[手动或平台启动 host] --> B[加载身份和配置]
-        B --> C[取得节点锁并启动 RcService]
+        B --> Q{获取设备码}
+        Q -->|失败| D
+        Q -->|成功| C[取得节点锁并启动 RcService]
         C -->|重复实例| D[报错退出且不改发现文件]
         C -->|成功| E[连接成员同步并启动 IPC]
         E -->|失败| F[回滚并释放节点]
@@ -183,7 +185,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A[Host 启动] --> B[立即尝试心跳]
+    A[已获取设备码并发布 IPC] --> B[立即尝试心跳]
     B --> C{结果}
     C -->|成功| D[记录成功时间并等待 30 秒]
     C -->|忙| E[等 5 秒]

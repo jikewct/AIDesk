@@ -5,7 +5,15 @@ use crate::{
     default_data_dir,
     types::DeviceMetadata,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostDeviceCodeError {
+    #[error("timed out obtaining Host device_code")]
+    Timeout,
+    #[error("obtain Host device_code")]
+    Registration(#[from] Error),
+}
 
 /// Login can succeed even if binding needs a manual retry.
 pub struct LoginResult {
@@ -104,6 +112,23 @@ impl DeviceService {
         }
     }
 
+    /// Host 启动时必须取得设备码。仅网络错误和 HTTP 5xx 重试一次，两次尝试共用期限。
+    pub async fn get_host_device_code(&mut self) -> Result<String, HostDeviceCodeError> {
+        let registration = async {
+            match self.get_device_code().await {
+                Err(Error::Transport(_) | Error::Api { status: 500..=599, .. }) => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    self.get_device_code().await
+                }
+                result => result,
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), registration)
+            .await
+            .map_err(|_| HostDeviceCodeError::Timeout)?
+            .map_err(HostDeviceCodeError::Registration)
+    }
+
     /// Obtain a stable device code once per process, without signing in.
     pub async fn get_device_code(&mut self) -> Result<String, Error> {
         if let Some(device) = &self.local_device {
@@ -119,11 +144,11 @@ impl DeviceService {
         Ok(code)
     }
 
-    /// Report presence independently of account credentials.
+    /// 只使用已注册的本机设备码上报。404 后清除缓存，由调度层负责重新注册。
     pub async fn heartbeat(&mut self) -> Result<Device, Error> {
+        let device = self.local_device.as_ref().ok_or(Error::DeviceNotRegistered)?;
         let start = std::time::Instant::now();
-        let code = self.get_device_code().await?;
-        let mut result = self.auth_client.device_heartbeat(&code, &self.identity).await;
+        let mut result = self.auth_client.device_heartbeat(&device.device_code, &self.identity).await;
         match &mut result {
             Ok(device) => {
                 device.is_current = true;

@@ -62,8 +62,8 @@ cargo run -p aidesk-runtime --locked -- logout
 Runtime 启动时调用 `DeviceService::initialize_from_data_dir(auth_client, session_store, data_dir).await`，首次创建设备密钥，以后从相同目录加载。初始化不访问账号服务器，也不恢复登录会话。`identity` 命令可离线查看身份。
 默认使用当前用户主目录下 `~/.aidesk/aidesk/device.key`，CLI 支持 `--data-dir` / AIDESK_DATA_DIR。
 库宿主可用 `DeviceService::initialize_from_default_data_dir(auth_client, session_store).await` 选择默认目录。旧入口 `new` 和 `with_data_dir` 保留兼容。测试应显式指定临时目录。
-`get_device_code()` 使用本机密钥获取设备码，进程内复用，不读取账号凭据。
-`heartbeat()` 在首次使用时自动获取设备码，未登录或解绑后仍可上报。Host 每 30 秒调度一次。
+`get_device_code()` 使用本机密钥获取设备码，进程内复用，不读取账号凭据。Host 在启动节点前调用 `get_host_device_code()`，由 DeviceService 管理取码超时和重试，最终失败则退出。
+`heartbeat()` 只读取已缓存的设备码，缺失时返回 `DeviceNotRegistered`。服务端返回 404 时清除缓存，Host 在下次自动调度时重新注册。未登录或解绑后仍可上报。Host 每 30 秒调度一次。
 `login()` 保存会话后尝试绑定本机。调用方读取 `LoginResult.binding` 判断绑定结果，失败可用 `bind_device()` 重试。
 `restore_session()` 只验证会话。重启、查询目录和上报心跳都不会自动重新绑定。
 `list_devices()` 按需读取所有分页，账号设备列表不在服务中缓存。

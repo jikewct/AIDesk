@@ -13,7 +13,8 @@ async function main() {
   const dataDir = path.join(dir, 'runtime')
   const project = path.join(dir, '测试项目')
   fs.mkdirSync(project)
-  const server = 'http://127.0.0.1:1'
+  const { startDeviceServer } = await import('../aidesk-runtime/device-server.mjs')
+  const { url: server, close } = await startDeviceServer()
   const client = new AIDeskClient({ executable, dataDir, server, autoStart: false })
   const launch = (profile) =>
     _electron.launch({
@@ -222,6 +223,7 @@ async function main() {
       'Real Host project UI passed: open, reuse, refresh, restore without cache, remove and reopen, AI session routing'
     )
   } finally {
+    close()
     await app?.close()
     execFileSync(executable, ['--data-dir', dataDir, 'host-stop'], { stdio: 'ignore' })
     fs.rmSync(dir, { recursive: true, force: true })

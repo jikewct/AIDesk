@@ -1,3 +1,4 @@
+import { startDeviceServer } from '../aidesk-runtime/device-server.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs'
@@ -10,11 +11,12 @@ import { AIDeskClient } from '@aidesk/runtime-sdk'
 import { runDev } from '../../aidesk-desktop/scripts/dev.mjs'
 
 const executable = process.env.AIDESK_RUNTIME_BIN
-const server = 'http://127.0.0.1:1'
-function workspace(t) {
+async function workspace(t) {
+  const server = await startDeviceServer()
+  t.after(server.close)
   const data = mkdtempSync(join(tmpdir(), 'aidesk dev-'))
   t.after(() => rmSync(data, { recursive: true, force: true }))
-  return { ...process.env, AIDESK_DATA_DIR: data, AIDESK_SERVER_URL: server, RUST_LOG: 'info' }
+  return { ...process.env, AIDESK_DATA_DIR: data, AIDESK_SERVER_URL: server.url, RUST_LOG: 'info' }
 }
 const checkUI = [
   '-e',
@@ -29,9 +31,9 @@ test(
   'dev protects a running Host, explicit takeover preserves identity and stops on UI exit',
   { timeout: 45000 },
   async (t) => {
-    const env = workspace(t)
+    const env = await workspace(t)
     const dataDir = env.AIDESK_DATA_DIR
-    const client = new AIDeskClient({ dataDir, executable, server, autoStart: true })
+    const client = new AIDeskClient({ dataDir, executable, server: env.AIDESK_SERVER_URL, autoStart: true })
     try {
       await client.connect()
       const descriptor = join(dataDir, 'node-ipc.json')
@@ -62,7 +64,7 @@ test(
 )
 
 test('managed Host stops on supervisor pipe EOF', { timeout: 30000 }, async (t) => {
-  const env = workspace(t)
+  const env = await workspace(t)
   const host = spawn(executable, ['host', '--managed'], { env, stdio: ['pipe', 'pipe', 'inherit'] })
   t.after(() => {
     if (host.exitCode === null) host.kill('SIGKILL')

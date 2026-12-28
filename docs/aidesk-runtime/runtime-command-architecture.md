@@ -91,6 +91,7 @@ flowchart TD
 
 ```text
 Host::start_runtime_host
+├─ DeviceService::get_host_device_code → get_device_code（失败则终止启动）
 ├─ Devices::initialize_from_device_service → initialize_permission_service
 ├─ start_remote_control_node → RcService::start_with_authorization
 │  └─ Node::start_with_policy → serve_endpoint
@@ -179,7 +180,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 | CLI 命令 | JSON 方法 / 适配入口 | 后续调用 |
 | --- | --- | --- |
 | `identity` | 离线 `DeviceIdentity::load_or_create` | 读取或创建本机 `device.key`，返回身份 |
-| `host` | `Host::start_runtime_host` | 初始化身份和统一权限服务 → 启动 Node → 发布 IPC → 启动心跳及成员刷新 |
+| `host` | `Host::start_runtime_host` | 初始化身份 → 获取设备码 → 初始化统一权限服务 → 启动 Node → 发布 IPC → 启动心跳及成员刷新 |
 | `config preview` / `config show` | 本地 `RuntimeConfig::resolve_startup_config` / `runtime.config` | 预览下次启动参数 / 读取当前 Host 启动快照 |
 | `host-status` / `status` | `runtime.info` / `runtime.status` | 查询版本与方法表 / 读取账号、节点和心跳快照 |
 | `host-stop` | `runtime.stop` | 通知主循环退出，等待 IPC 描述文件消失和身份锁释放，最多等待 30 秒 |

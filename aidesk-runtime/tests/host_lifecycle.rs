@@ -74,6 +74,7 @@ async fn named_startup_options_expose_snapshot_and_preserve_legacy_grant_checks(
     )
     .await?;
     let client = RuntimeClient::connect_using_device_key_path(data_dir.join("device.key"))?;
+    ensure!(client.info().await?.heartbeat.device_code.as_deref() == Some("0123456789"));
     ensure!(client.config().await? == snapshot);
     client.request_stop().await?;
     tokio::time::timeout(
@@ -83,5 +84,22 @@ async fn named_startup_options_expose_snapshot_and_preserve_legacy_grant_checks(
     .await?;
     host.shutdown_runtime_host().await;
     ensure!(!data_dir.join("node-ipc.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_device_registration_prevents_managed_host_readiness() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(["host", "--managed", "--no-proxy", "--server", "http://127.0.0.1:9"])
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    ensure!(!output.status.success() && stderr.contains("device_code"), "{stderr}");
+    ensure!(!String::from_utf8_lossy(&output.stdout).contains("@host-ready"));
+    ensure!(!dir.path().join("node-ipc.json").exists());
     Ok(())
 }

@@ -111,6 +111,7 @@ pub async fn controller_with_target(
     local["id"] = json!("1");
     let page = json!({"devices":[local,device],"next_cursor":null});
     let app = Router::new()
+        .merge(crate::common::enrollment::routes(local))
         .route(
             "/api/v1/auth/logout",
             axum::routing::post(|| async { Json(()) }),

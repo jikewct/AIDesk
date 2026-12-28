@@ -44,7 +44,6 @@ pub fn run(runtime: &tokio::runtime::Runtime, runtime_client: RuntimeClient) -> 
 mod tests {
     use super::*;
     use crate::Host;
-    use aidesk_device::{AuthClient, ClientConfig, DeviceService, MemorySessionStore};
     use std::fs;
 
     #[test]
@@ -54,17 +53,7 @@ mod tests {
             .enable_all()
             .build()?;
         let dir = tempfile::tempdir()?;
-        fs::write(
-            dir.path().join("settings.txt"),
-            "public_relays=0\nlan_visible=0\n",
-        )?;
-        let mut config = ClientConfig::new("http://127.0.0.1:9");
-        config.use_proxy_env = false;
-        let device_service = runtime.block_on(DeviceService::initialize_from_data_dir(
-            AuthClient::new(config)?,
-            Arc::new(MemorySessionStore::default()),
-            dir.path(),
-        ))?;
+        let device_service = runtime.block_on(crate::test_support::service(dir.path()))?;
         let host = runtime.block_on(Host::start(device_service, &[]))?;
         let descriptor = dir.path().join("node-ipc.json");
         let before = fs::read(&descriptor)?;

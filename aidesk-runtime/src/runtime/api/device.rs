@@ -10,6 +10,7 @@ impl From<Error> for ApiError {
         // Do not echo server bodies, error codes, credentials or submitted input.
         match error {
             Error::InvalidInput(message) => Self::new("invalid_params", message),
+            Error::DeviceNotRegistered => Self::new("not_found", "Local device is not registered"),
             Error::NotAuthenticated => Self::new("not_authenticated", "Login is required"),
             Error::AlreadyAuthenticated => {
                 Self::new("already_authenticated", "Log out before switching accounts")

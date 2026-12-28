@@ -55,9 +55,12 @@ pub struct Host {
 impl Host {
     /// 启动完整的 Runtime Host。节点先持有身份锁，随后才能发布本机 IPC 地址。
     pub async fn start_runtime_host(
-        device_service: DeviceService,
+        mut device_service: DeviceService,
         host_startup_options: HostStartupOptions,
     ) -> Result<Self> {
+        // 设备码是启动前置条件。先完成注册，再创建共享快照、启动节点和发布 IPC。
+        device_service.get_host_device_code().await?;
+
         // 1. 设备目录是授权判断的依据，节点和业务 API 共享同一套权限服务。
         let device_manager = Arc::new(Devices::initialize_from_device_service(device_service));
         let permission_service = initialize_permission_service(&device_manager);

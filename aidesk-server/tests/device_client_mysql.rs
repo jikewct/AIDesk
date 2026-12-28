@@ -67,6 +67,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         let first_dir = dir.path().join("first");
         let mut alice = DeviceService::initialize_from_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
         let mut without_credentials = DeviceService::initialize_from_data_dir(client.clone(), Arc::new(UnavailableStore), &first_dir).await?;
+        without_credentials.get_device_code().await?;
         let independent = without_credentials.heartbeat().await?;
         // A fresh device obtains its code and maintains presence without any
         // account or credential-store entry. Enrollment does not bind it.
@@ -112,6 +113,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(restored.current_user() == Some(&user));
         ensure!(restored.list_devices().await?.len() == 2);
         restored.logout().await?;
+        restored.get_device_code().await?;
         ensure!(restored.heartbeat().await?.device_code == registered.device_code);
         ensure!(restored.current_user().is_none());
         ensure!(alice_store.load(&scope)?.is_none());
