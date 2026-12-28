@@ -1,3 +1,4 @@
+import { log, logId, errorCode, machine, operation } from '../logging'
 import type { RuntimeDevice } from '@aidesk/runtime-sdk'
 import type {
   ProjectFileRequest,
@@ -34,6 +35,22 @@ export function bindTerminal(
   const web = win.webContents
   const sessions = new Map<string, TerminalSession>()
   const opening = new Map<string, symbol>()
+  const timings = new Map<string, ReturnType<typeof operation>>()
+  async function files<T>(machineId: string, event: string, run: () => Promise<T>) {
+    const details = operation(machine(machineId))
+    try {
+      const result = await run()
+      log(event, details(), event === 'directory.list_loaded' ? 'DEBUG' : 'INFO')
+      return result
+    } catch (error) {
+      log(
+        'file.operation_failed',
+        { ...details(), action: event, error_code: errorCode(error) },
+        'WARN'
+      )
+      throw error
+    }
+  }
   const local = new LocalDeviceBackend()
   const remotes = new Map<string, string>()
   function restrict(ids: Set<string>, changed: boolean) {
@@ -53,6 +70,9 @@ export function bindTerminal(
     if (!web.isDestroyed()) web.send('output', event)
   }
   function close(id: string) {
+    const details = timings.get(id)
+    if (details) log('terminal.closed', details())
+    timings.delete(id)
     remotes.delete(id)
     opening.delete(id)
     const pty = sessions.get(id)
@@ -61,8 +81,7 @@ export function bindTerminal(
   }
   function clear() {
     remotes.clear()
-    opening.clear()
-    for (const id of sessions.keys()) close(id)
+    for (const id of timings.keys()) close(id)
   }
   ipcMain.handle('shells', (event) => {
     if (event.senderFrame === web.mainFrame) return localShells()
@@ -90,23 +109,41 @@ export function bindTerminal(
       typeof request.relativePath !== 'string'
     )
       throw Error('项目文件参数无效。')
-    return backend(request.machineId)
   }
   ipcMain.handle('project:create', (event, request: CreateProjectEntryRequest) => {
-    const target = projectRequest(event, request)
+    projectRequest(event, request)
     if (typeof request.name !== 'string' || !['file', 'directory'].includes(request.kind))
       throw Error('新建文件参数无效。')
-    return target.createProjectEntry(request.root, request.relativePath, request.name, request.kind)
+    return files(
+      request.machineId,
+      request.kind === 'file' ? 'file.created' : 'directory.created',
+      () =>
+        backend(request.machineId).createProjectEntry(
+          request.root,
+          request.relativePath,
+          request.name,
+          request.kind
+        )
+    )
   })
   ipcMain.handle('project:list', (event, request: ProjectListRequest) => {
-    const target = projectRequest(event, request)
+    projectRequest(event, request)
     if (request.showHidden !== undefined && typeof request.showHidden !== 'boolean')
       throw Error('项目文件参数无效。')
-    return target.listProjectFiles(request.root, request.relativePath, request.showHidden)
+    return files(request.machineId, 'directory.list_loaded', () =>
+      backend(request.machineId).listProjectFiles(
+        request.root,
+        request.relativePath,
+        request.showHidden
+      )
+    )
   })
-  ipcMain.handle('project:read', (event, request: ProjectFileRequest) =>
-    projectRequest(event, request).readProjectFile(request.root, request.relativePath)
-  )
+  ipcMain.handle('project:read', (event, request: ProjectFileRequest) => {
+    projectRequest(event, request)
+    return files(request.machineId, 'file.opened', () =>
+      backend(request.machineId).readProjectFile(request.root, request.relativePath)
+    )
+  })
   ipcMain.handle('list-directory', (event, request: ListDirectoryRequest) => {
     if (
       event.senderFrame !== web.mainFrame ||
@@ -115,7 +152,9 @@ export function bindTerminal(
       (request.path !== undefined && typeof request.path !== 'string')
     )
       throw Error('目录列表参数无效')
-    return backend(request.machineId).listDirectory(request.path)
+    return files(request.machineId, 'directory.list_loaded', () =>
+      backend(request.machineId).listDirectory(request.path)
+    )
   })
   ipcMain.handle('create-directory', (event, request: CreateDirectoryRequest) => {
     if (
@@ -126,7 +165,9 @@ export function bindTerminal(
       typeof request.name !== 'string'
     )
       throw Error('新建目录参数无效')
-    return backend(request.machineId).createDirectory(request.parentPath, request.name)
+    return files(request.machineId, 'directory.created', () =>
+      backend(request.machineId).createDirectory(request.parentPath, request.name)
+    )
   })
   ipcMain.handle('inspect-directory', (event, request: InspectDirectoryRequest) => {
     if (event.senderFrame !== web.mainFrame || !request || typeof request.machineId !== 'string')
@@ -148,6 +189,9 @@ export function bindTerminal(
     )
       throw Error('终端参数无效')
     const id = request.sessionId
+    const details = operation({ ...machine(request.machineId), terminal_id: logId(id) })
+    timings.set(id, details)
+    log('terminal.opening', details())
     const token = Symbol(id)
     opening.set(id, token)
     if (request.machineId !== LOCAL_MACHINE.id) remotes.set(id, request.machineId)
@@ -165,14 +209,19 @@ export function bindTerminal(
       })
       pty.onExit(({ exitCode }) => {
         if (sessions.get(id) !== pty) return
+        timings.delete(id)
+        if (started) log('terminal.exited', { ...details(), exit_code: exitCode })
         remotes.delete(id)
         sessions.delete(id)
         if (started) output({ id, exit: exitCode })
       })
       await pty.ready
       started = true
+      if (sessions.get(id) === pty) log('terminal.opened', details())
     } catch (error) {
       if (opening.get(id) === token) {
+        timings.delete(id)
+        log('terminal.failed', { ...details(), error_code: errorCode(error) }, 'WARN')
         close(id)
         throw error
       }

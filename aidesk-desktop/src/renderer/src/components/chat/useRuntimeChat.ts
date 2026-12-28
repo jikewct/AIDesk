@@ -38,6 +38,12 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const cache = useRef(data)
   const view = render(data)
   const id = tab?.sessionId
+  const opened = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!visible || !tab || !task?.projectId || !task.endpointId || opened.current === tab.id) return
+    opened.current = tab.id
+    void window.desk.ai.opened({ ...aiContext(task, scope), sessionId: id }).catch(() => {})
+  }, [visible, tab, task, scope, id])
   const key = 'aidesk-provider-' + task?.endpointId
   const provider = view.provider ?? choice
   const info = providers.find((p) => p.provider === provider)

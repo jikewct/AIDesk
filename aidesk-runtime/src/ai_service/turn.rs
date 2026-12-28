@@ -142,6 +142,8 @@ impl Task {
                 }
                 if let Some(error) = err {
                     tracing::warn!(error_code = error.code, duration_ms, "turn.failed");
+                } else if cancelled {
+                    tracing::info!(duration_ms, state = kind, "turn.cancelled");
                 } else {
                     tracing::info!(duration_ms, state = kind, "turn.finished");
                 }

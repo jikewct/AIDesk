@@ -1,32 +1,76 @@
-# Runtime 结构化日志与调用追踪
+# Desktop 与 Runtime 结构化日志及调用追踪
 
-排查桌面端 AI 问题时，先看本机 Host 的 `logs/`。远程会话还要查看目标 Host 的同一目录。用两端相同的 `connection_id` 对齐握手，再在执行端按 `request_id`、`session_id` 或 `turn_id` 查找具体操作。时间戳采用 UTC，耗时由各进程的单调时钟测量。
+排查桌面端 AI 问题时，先看本机 `logs/desktop.log` 和 `logs/runtime.log`。远程会话还要查看目标 Host 的同一目录。用两端相同的 `connection_id` 对齐握手，再在执行端按 `request_id`、`session_id` 或 `turn_id` 查找具体操作。时间戳使用系统本地时间和 UTC 偏移量，例如 `2026-12-28T09:23:46.553+08:00`。旧版的 `01:23:46.553Z` 表示同一时刻，跨时区排序应先解析时间，耗时由各进程的单调时钟测量。
 
-## 一、Host 日志配置
+## 一、日志配置
 
 Host 启动时，[`logging.rs`](../../aidesk-runtime/src/logging.rs) 安装一次全局订阅器。Runtime、Agent、Device 和 Storage 直接使用 `tracing`。嵌入库的程序自行决定如何消费事件。Server 沿用现有订阅器，Relay 和 remote-control 保留各自的日志实现。
 
 | 配置 | 默认行为 |
 | --- | --- |
 | 目录 | `<数据目录>/logs/`。优先使用 `--data-dir`，其次为 `AIDESK_DATA_DIR`，默认在 `~/.aidesk/aidesk/logs/` |
-| 格式 | `runtime.YYYY-MM-DD.<创建时的 Unix 纳秒>.jsonl`，每行一个 JSON 事件 |
+| 格式 | `desktop.log` 和 `runtime.log` 是直接写入的普通文件，内容为 JSON Lines，每行一个 JSON 事件 |
 | 过滤 | `RUST_LOG` 默认 `info`。可设置 `info,aidesk_runtime=debug,aidesk_storage=debug` |
 | 控制台 | 设 `AIDESK_LOG_STDERR=1` 同步输出可读日志。文件初始化失败时回退到 stderr。CLI 的 stdout 保留给命令结果 |
-| 轮转 | 每次 Host 启动新建文件，跨 UTC 日期或下一条记录将超过 25 MiB 时切换文件 |
-| 清理 | 启动和轮转时保留最近 7 个 UTC 日期。为当前文件预留 25 MiB，历史文件最多占用 175 MiB，优先保留新文件 |
+| 轮转 | 同日重启追加写入。跨本地日期或下一条记录将超过 25 MiB 时归档。重启时根据文件最后修改时间判断日期 |
+| 清理 | 启动和轮转时按最后修改时间保留最近 7 个本地日期。每个来源最多 8 个文件，含当前日志和 7 份归档，合计每个来源最多 200 MiB |
 | 写入 | `tracing-appender` 工作线程异步写入，队列最多 4096 条。积压时允许丢弃事件，正常退出时通过 `WorkerGuard` 排空队列 |
 
-日志只在启动 **Host 进程** 时读取配置。SDK 会复用正在运行的 Host，单独重启桌面窗口不会改变日志级别。后台 Host 的标准流可能被丢弃，排查时优先读取文件。强制终止、磁盘故障或队列溢出都可能导致日志缺失。业务数据仍由项目数据库和会话记录负责保存。
+各进程在启动时读取日志配置。`npm run dev` 和 `npm run dev:isolated` 自动为本次 Host 开启 stderr，终端和文件可同时查看 Runtime 日志。SDK 会复用正在运行的 Host，单独重启桌面窗口不会改变日志级别。后台 Host 的标准流可能被丢弃，排查时优先读取文件。强制终止、磁盘故障或队列溢出都可能导致日志缺失。业务数据仍由项目数据库和会话记录负责保存。
 
 在仓库根目录运行以下命令，可用隔离 Host 调试，避免占用现有设备身份。
 
 ```sh
-RUST_LOG=info,aidesk_runtime=debug,aidesk_agent=debug AIDESK_LOG_STDERR=1 npm run dev:isolated
+RUST_LOG=info,aidesk_runtime=debug,aidesk_agent=debug npm run dev:isolated
 ```
 
 隔离模式退出时会清理临时目录。如需保留日志，退出前从启动输出中标明的目录复制 `runtime/logs/`。不要复制凭据、设备密钥、IPC 描述文件或项目正文。
 
-## 二、定位故障
+## 二、Desktop 与 Host 事件对照
+
+Electron 主进程写 `desktop.log`，Host 写 `runtime.log`。两个来源独立轮转，不依赖软链接或 stderr。当前文件归档为 `.log.1`，原来的 `.log.1` 顺延为 `.log.2`，依次类推。数字越大，归档越旧。轮转时淘汰原来的 `.log.7`。正常退出会排空写入队列，异常退出、队列满或磁盘故障可能丢失事件。
+
+按 `desktop.started` 或 `host.starting` 的时间和 `fields.pid` 区分同一文件中的多次启动。旧版带日期和时间戳的 `.jsonl` 文件不重命名、不合并，按原创建日期保留 7 天，过渡期间单独计算。历史日志不会因升级而改写。
+
+实时跟踪当前文件可用 `tail -F`，轮转后会自动跟随同名新文件。
+
+```sh
+logs="${AIDESK_DATA_DIR:-$HOME/.aidesk/aidesk}/logs"
+tail -F "$logs/desktop.log" "$logs/runtime.log"
+```
+
+从 Desktop 的 `fields.message` 查用户操作。按 `remote` 和 `machine_id` 确认实际目标，以 `project_id`、`session_id`、`terminal_id` 和 `turn_id` 串联操作。标识摘要规则见下文。`request_id` 标识单次操作，AI 协议请求和握手使用原有 ID 的摘要。`duration_ms` 是该步骤耗时，发送确认与推理结束分开计时。`error_code` 只记录分类。Desktop 默认 INFO，设置 `RUST_LOG=info,aidesk_desktop=debug` 可查看目录刷新等细节。WARN 表示操作失败、超时或状态异常，ERROR 表示内部或持久化错误。高频协议细节留在 DEBUG/TRACE。
+
+| 来源 | 事件 | 含义 |
+| --- | --- | --- |
+| Desktop | `desktop.started`、`desktop.stopped` | 主进程启动、正常退出 |
+| Desktop | `runtime.starting`、`runtime.attached`、`runtime.start_failed`、`runtime.disconnected` | 开发脚本或 SDK 尝试启动、SDK 连接成功、连接或启动失败、失去连接 |
+| 开发脚本 | `runtime.stopping`、`runtime.stopped`、`runtime.crashed` | 写入 `desktop.log` 并输出到终端。分别表示请求停止、正常退出、异常退出。用 `host_pid` 匹配 `host.starting` 的 `pid`，终态含退出码或信号。热重载只更新 Electron 的 PID |
+| Desktop 和 Host | `auth.login_started`、`auth.login_succeeded`、`auth.login_failed` | 显式登录开始、成功、失败。用同一文件内的 `request_id` 关联开始和结果。`device_bound=false` 表示登录成功但设备绑定失败。失败记录错误分类，不记录用户名、密码或令牌 |
+| Desktop 和 Host | `auth.registered`、`auth.restored`、`auth.logged_out` | 注册成功、恢复已有登录态、退出成功。未找到已登录会话时不产生恢复成功事件。登录前的客户端校验失败只在 Desktop 记录 |
+| Desktop | `device.list_loaded`、`device.list_failed`、`device.status_changed` | 获取设备目录、刷新失败、在线状态变化 |
+| Desktop | `remote.connecting`、`remote.connected`、`remote.disconnected`、`remote.connect_failed` | 远程 AI 通道握手、建立、关闭和失败 |
+| Desktop | `viewer.started`、`viewer.connected`、`viewer.paused`、`viewer.closed`、`viewer.failed` | 远程桌面进程启动、连接、暂停、关闭、失败 |
+| Desktop | `project.opened`、`project.renamed`、`project.removed`、`project.list_loaded`、`project.operation_failed` | 打开、重命名、移除项目、刷新列表（DEBUG）或失败 |
+| Desktop | `directory.list_loaded`、`directory.created`、`file.created`、`file.opened`、`file.operation_failed` | 目录刷新（DEBUG）、新建目录或文件、读取文件、操作失败 |
+| Desktop | `terminal.opening`、`terminal.opened`、`terminal.exited`、`terminal.closed`、`terminal.failed` | 请求创建、PTY 就绪、进程退出、主动关闭、启动失败 |
+| Desktop | `exec.started`、`exec.completed`、`exec.failed` | SDK 远程命令开始、成功、超时或失败，含远程文件操作使用的命令，不采集交互式终端输入 |
+| Desktop | `chat.opened`、`chat.route_resolved` | 打开对话页、解析目标设备。空白页在首次发送时才创建持久化会话 |
+| Desktop | `session.list_loaded`、`session.created`、`session.renamed`、`session.removed`、`session.configured` | 列表加载、创建、改名、删除、配置成功。Host 的 `session.created` 表示执行端已创建 |
+| Desktop | `history.loaded` | 订阅快照、重置或分页成功，记录来源和轮次数。恢复订阅不等同于重新加载历史 |
+| Desktop | `message.sending`、`message.accepted`、`message.received`、`message.finished` | 发起发送、服务端确认、首次收到助手文本、观察到轮次终态。仅跟踪当前窗口发出的轮次，历史回放不计作新回复。订阅中断时以执行端日志为准 |
+| Desktop | `turn.cancel_requested`、`ai.operation_failed` | 取消请求获确认、AI 操作失败。实际取消结果由执行端记录 |
+| Desktop | `ai.rpc` | DEBUG 事件。使用协议请求和握手 ID 的摘要，可与执行端匹配。Desktop 业务操作单独生成请求 ID |
+| 执行端 Host | `turn.started`、`turn.first_response`、`turn.finished`、`turn.cancelled`、`turn.failed` | 推理开始、首个文本、结束、取消和失败。远程项目在目标机器查看执行细节 |
+
+排查时先查本机两个文件，确认发送与回复是否属于同一轮。远程 AI 流由本机 Host 透明转发，客户端仍记录操作结果。打开已有会话通常先收到订阅快照，只有翻页或查询指定轮次才单独请求历史。
+
+```sh
+logs="${AIDESK_DATA_DIR:-$HOME/.aidesk/aidesk}/logs"
+jq -c --arg id '<轮次 UUID>' 'select(.fields.turn_id == $id or any(.spans[]?; .turn_id == $id))' "$logs"/desktop.log* "$logs"/runtime.log*
+```
+
+## 三、定位故障
 
 JSON 顶层的 `level`、`timestamp` 和 `target` 表示级别、时间和模块。`fields.message` 是事件名，`fields.error_code` 是可用时记录的错误码。`span` 表示当前操作，`spans` 从外到内保留调用上下文。无跨进程采集服务，排查远端问题需要分别读取两端文件。
 
@@ -41,23 +85,23 @@ JSON 顶层的 `level`、`timestamp` 和 `target` 表示级别、时间和模块
 | 回复慢或被取消 | `turn.started`、`turn.first_response`、`turn.finished`、`turn.failed` | 首响从执行任务启动计至首个非空助手文本片段。工具事件不计入首响。终态区分完成、取消和失败 |
 | 历史缺失或写入异常 | `storage.opened`、`storage.operation_failed`、`storage.slow_operation`、`transcript.io_or_format_error`、`turn.persist_failed` | 核对数据库版本和迁移、索引及会话文件。存储耗时含排队和打开数据库，达到 250 ms 时告警。普通 IPC 成功请求达到 1 秒时记录 `ipc.slow` |
 
-使用 jq 筛选异常和单轮事件。
+使用 jq 筛选当前 Host 的异常和单轮事件。
 
 ```sh
 logs="${AIDESK_DATA_DIR:-$HOME/.aidesk/aidesk}/logs"
-jq -c 'select(.level == "WARN" or .level == "ERROR")' "$logs"/runtime.*.jsonl
-jq -c --arg id '<轮次 UUID>' 'select(any(.spans[]?; .turn_id == $id))' "$logs"/runtime.*.jsonl
+jq -c 'select(.level == "WARN" or .level == "ERROR")' "$logs/runtime.log"
+jq -c --arg id '<轮次 UUID>' 'select(any(.spans[]?; .turn_id == $id))' "$logs/runtime.log"
 ```
 
 ### 跨端关联与隐私边界
 
 - AI V2 沿用已有握手和请求 ID。目标端通过 `ai.peer → ai.request → ai.turn` 关联任务，本机执行时外层为 `ai.connect`。代理只转发握手后的字节流，逐请求诊断保存在执行端。Rust 客户端每次握手生成新的 UUID。协议字段和报文格式保持不变。
 - 对设备端点、项目、会话、请求和握手 ID 记录 SHA-256 摘要的前 16 个十六进制字符。相同输入可以跨设备比对，摘要不作为身份认证依据。轮次使用经校验的 UUID。日志仍包含可关联的运行信息，分享前应审阅。
-- 仅接收四个 AIDesk 模块的事件。字段使用固定事件名、已知方法、状态、错误码、计数和耗时。禁止记录凭据、设备码、私钥、完整路径、Prompt、回复、终端命令、工具输出、原始错误正文和协议帧。新增埋点应使用显式字段或 `#[instrument(skip_all)]`，避免自动捕获参数。外部程序和第三方组件自己的控制台输出不在此过滤范围。
-- Unix 新建目录权限为 0700，文件为 0600。拒绝将日志目录链接到其他位置。清理只处理文件名日期与创建时间戳匹配的普通日志文件。
+- Host 仅接收四个 AIDesk 模块的事件。字段使用固定事件名、已知方法、状态、错误码、计数和耗时。禁止记录凭据、设备码、私钥、完整路径、Prompt、回复、终端命令、工具输出、原始错误正文和协议帧。新增埋点应使用显式字段或 `#[instrument(skip_all)]`，避免自动捕获参数。外部程序和第三方组件自己的控制台输出不在此过滤范围。
+- Unix 新建目录权限为 0700，文件为 0600。拒绝将日志目录链接到其他位置。清理只处理本来源的固定文件、编号归档和文件名日期与创建时间戳匹配的旧版普通日志文件。
 
 ## 验证和后续范围
 
 在仓库根目录执行 `npm test`、`npm run test:host` 和 `npm run smoke`。分别覆盖轮转与权限、模拟提供方与跨端流程、后台 Host 的结构化日志及敏感信息检查、桌面端联调。测试使用隔离数据目录。
 
-前两阶段覆盖 Host 日志基础设施和核心业务追踪。桌面端日志查看与脱敏导出属于第三阶段。跨进程集中采集和 OpenTelemetry 留待第四阶段评估，当前实现不上传日志。
+桌面端和 Host 只写本机文件，不上传日志。日志查看器、脱敏导出和集中采集不在当前范围。

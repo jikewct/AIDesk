@@ -26,6 +26,10 @@ try {
 - `npm run test:sdk` 运行协议测试。根目录 `npm run test:host` 构建 Runtime 并使用临时目录和本机模拟账号服务运行真实 Host 测试。
 - 项目和 AI 请求检查 runtime.info.methods，目标 Host 不支持时返回 method_not_found。共享协议样例见 [v1.json](../protocols/aidesk-runtime/ipc/v1.json)。
 
+## 诊断回调
+
+可选的 `ClientOptions.onDiagnostic(event: Diagnostic)` 同步接收 Host 连接、远程 AI 握手、AI 请求和远程命令事件。回调应快速返回。SDK 不写日志文件，Desktop 按[事件对照表](logging.md)脱敏后异步写入。回调中的 `endpointId`、`connectionId` 和 `requestId` 是原始标识，落盘前应取摘要。不要直接转储整个事件。`client.device(code, endpointId?)` 的第二个参数仅用于关联远程命令诊断，不改变连接目标或授权。
+
 ## 远程设备
 
 在主进程构造客户端时传入 `spawnPty: spawn`（来自 node-pty）以支持交互终端。账号 IPC 和远程 CLI 共用 executable 与 dataDir。目标设备需要已配对并允许访问。

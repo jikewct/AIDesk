@@ -1,3 +1,4 @@
+import { log, errorCode, machine as machineFields, operation } from '../logging'
 import { bindViewers } from './viewer'
 import type { BrowserWindow } from 'electron'
 import {
@@ -55,11 +56,20 @@ export function bindAccount(
     remotes.get(id)?.dispose()
     remotes.delete(id)
   }
+  let statuses = new Map<string, Machine['status']>()
   let codes = new Map<string, string>()
   function update(next: AccountSnapshot) {
     if (win.isDestroyed()) return next
     localEndpoint = next.machines.find((m) => m.id === LOCAL_MACHINE.id)?.endpointId
     const changed = account?.scope !== next.account?.scope
+    if (changed) statuses.clear()
+    if (!next.stale) {
+      for (const m of next.machines) {
+        if (statuses.has(m.id) && statuses.get(m.id) !== m.status)
+          log('device.status_changed', { ...machineFields(m.id, m.endpointId), status: m.status })
+      }
+      statuses = new Map(next.machines.map((m) => [m.id, m.status]))
+    }
     account = next.account
     const online = new Map(
       next.machines.flatMap((m) =>
@@ -69,7 +79,7 @@ export function bindAccount(
       )
     )
     for (const [id, device] of remotes) if (changed || online.get(id) !== device.code) revoke(id)
-    for (const [id, code] of online) if (!remotes.has(id)) remotes.set(id, client.device(code))
+    for (const [id, code] of online) if (!remotes.has(id)) remotes.set(id, client.device(code, id))
     codes = new Map(
       next.machines.flatMap((m) => (m.bound && m.deviceCode ? [[m.deviceCode, m.id] as const] : []))
     )
@@ -82,6 +92,7 @@ export function bindAccount(
   }
   async function snapshot(restore = false): Promise<AccountSnapshot> {
     let local: Machine = { ...LOCAL_MACHINE, platform: process.platform }
+    const details = operation()
     let known = account
     try {
       const info = await client.runtime.info()
@@ -97,6 +108,7 @@ export function bindAccount(
       known = status.user ? { user: status.user, scope: scope(status.user.id) } : null
       if (restore || !account || !known) {
         const session = await client.auth.restore()
+        if (session.authenticated) log('auth.restored', details())
         if (!session.authenticated || !session.user)
           return update({
             account: null,
@@ -106,6 +118,7 @@ export function bindAccount(
         known = { user: session.user, scope: scope(session.user.id) }
       }
       const { user, devices } = await client.devices.directory()
+      log('device.list_loaded', { ...details(), count: devices.length })
       const self = devices.find((d) => d.endpointId === info.endpointId)
       if (self) local = { ...local, ...machine(self, true) }
       else local.bound = false
@@ -115,6 +128,7 @@ export function bindAccount(
         machines: [local, ...remote.map((d) => machine(d, false))]
       })
     } catch (error) {
+      log('device.list_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
       const expired =
         error instanceof RuntimeError &&
         (error.code === 'not_authenticated' || error.status === 401)
@@ -177,19 +191,31 @@ export function bindAccount(
   handle('account:restore', () => snapshot(true))
   handle('devices:list', () => snapshot())
   handle('account:register', async (value: Credentials) => {
+    const details = operation()
     await client.auth.register(credentials(value))
+    log('auth.registered', details())
   })
   handle('account:login', async (value: Credentials) => {
-    const info = await client.runtime.info()
-    const result = await client.auth.login(credentials(value))
-    update({
-      account: { user: result.user, scope: JSON.stringify([info.serverOrigin, result.user.id]) },
-      machines: [LOCAL_MACHINE]
-    })
-    return result.deviceBound ? null : '登录成功，本机绑定失败。请在本机概览中重试绑定。'
+    const details = operation()
+    log('auth.login_started', details())
+    try {
+      const info = await client.runtime.info()
+      const result = await client.auth.login(credentials(value))
+      log('auth.login_succeeded', { ...details(), device_bound: result.deviceBound })
+      update({
+        account: { user: result.user, scope: JSON.stringify([info.serverOrigin, result.user.id]) },
+        machines: [LOCAL_MACHINE]
+      })
+      return result.deviceBound ? null : '登录成功，本机绑定失败。请在本机概览中重试绑定。'
+    } catch (error) {
+      log('auth.login_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
+      throw error
+    }
   })
   handle('account:logout', async () => {
+    const details = operation()
     await client.auth.logout()
+    log('auth.logged_out', details())
     update({ account: null, machines: [LOCAL_MACHINE] })
   })
   handle('devices:bind', async () => {

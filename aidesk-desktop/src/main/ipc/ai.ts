@@ -1,5 +1,15 @@
+import { errorCode, log, logId, machine, operation, turnId } from '../logging'
 import type { BrowserWindow } from 'electron'
-import type { AIConfig, AIProvider, AISession, AIHistoryQuery } from '@aidesk/runtime-sdk'
+import type {
+  AIConfig,
+  AIProvider,
+  AISession,
+  AIHistoryQuery,
+  AIMessage,
+  AIHistory,
+  AIItem,
+  AITurn
+} from '@aidesk/runtime-sdk'
 import { RuntimeError, type AIDeskClient, type AISend } from '@aidesk/runtime-sdk'
 import { message, type Register, type ProjectRoute } from './handlers'
 import { aiErrors, type AIContext, type ChatContext } from '../../shared/ai'
@@ -10,6 +20,27 @@ export function bindAi(
   projectRoute: ProjectRoute,
   win: BrowserWindow
 ) {
+  const pending = new Map<string, { details: ReturnType<typeof operation>; received: boolean }>()
+  const events: Record<string, string> = {
+    list: 'session.list_loaded',
+    create: 'session.created',
+    rename: 'session.renamed',
+    remove: 'session.removed',
+    send: 'message.accepted',
+    history: 'history.loaded',
+    configure: 'session.configured',
+    cancel: 'turn.cancel_requested'
+  }
+  function contextFields(c: AIContext & { sessionId?: string }) {
+    return {
+      ...machine(c.machineId, c.endpointId),
+      project_id: logId(c.projectId),
+      session_id: logId(c.sessionId)
+    }
+  }
+  register('ai:opened', async (c: ChatContext) => {
+    if (c?.endpointId && c.projectId) log('chat.opened', contextFields(c))
+  })
   function bind<C extends AIContext, Args extends unknown[]>(
     action: string,
     run: (context: C, route: ReturnType<ProjectRoute>['route'], ...args: Args) => Promise<unknown>
@@ -17,12 +48,42 @@ export function bindAi(
     register('ai:' + action, async (context: C, ...args: Args) => {
       if (!context?.endpointId || typeof context.projectId !== 'string' || !context.projectId)
         throw Error('无效的 AI 请求。')
-      const { route, valid } = projectRoute(context)
+      const send = action === 'send' ? (args[0] as AISend) : undefined
+      const id = turnId(send?.turnId ?? (action === 'cancel' ? args[0] : undefined))
+      const provider = send?.provider
+      const details = operation({
+        ...contextFields(context),
+        action,
+        turn_id: id,
+        provider: provider === 'codex' || provider === 'claude_code' ? provider : undefined
+      })
       try {
+        const { route, valid } = projectRoute(context)
+        if (send || action === 'create')
+          log('chat.route_resolved', { ...details(), remote: !!route })
+        if (send) {
+          log('message.sending', details())
+          if (id) {
+            pending.set(id, { details, received: false })
+            if (pending.size > 1024) pending.delete(pending.keys().next().value!)
+          }
+        }
         const result = await run(context, route, ...args)
         if (!valid()) throw Error('账号或设备已变化，请刷新。')
+        if (events[action]) {
+          const fields = details()
+          if (action === 'create') fields.session_id = logId((result as { id: string }).id)
+          log(events[action], {
+            ...fields,
+            count: Array.isArray(result) ? result.length : undefined,
+            mode: action === 'history' ? 'page' : undefined,
+            turn_count: action === 'history' ? (result as AIHistory).turns.length : undefined
+          })
+        }
         return result
       } catch (error) {
+        if (id && send && pending.get(id)?.details === details) pending.delete(id)
+        log('ai.operation_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
         if (error instanceof RuntimeError) throw Error(aiErrors[error.code] ?? message(error))
         throw error
       }
@@ -84,6 +145,7 @@ export function bindAi(
     feeds.delete(key)
   }
   function clear() {
+    pending.clear()
     for (const key of feeds.keys()) release(key)
   }
   win.webContents.on('did-start-loading', clear)
@@ -92,8 +154,17 @@ export function bindAi(
   register('ai:subscribe', async (c: ChatContext, key: string, list: boolean, force: boolean) => {
     if (!c?.endpointId || !c.projectId || typeof key !== 'string' || !key || feeds.has(key))
       throw Error('无效订阅')
-    const { route, valid } = projectRoute(c)
-    if (!valid()) throw Error('设备已变化')
+    const details = operation({ ...contextFields(c), action: list ? 'watch' : 'subscribe' })
+    let resolved: ReturnType<ProjectRoute>
+    try {
+      resolved = projectRoute(c)
+      if (!resolved.valid()) throw Error('设备已变化')
+    } catch (error) {
+      log('ai.operation_failed', { ...details(), error_code: 'unavailable' }, 'WARN')
+      throw error
+    }
+    const { route, valid } = resolved
+    if (!list) log('chat.route_resolved', { ...details(), remote: !!route })
     const push = (data: unknown, error?: string) => {
       if (!valid() || win.isDestroyed()) {
         release(key)
@@ -101,13 +172,69 @@ export function bindAi(
       }
       win.webContents.send('ai:push', key, data, error)
     }
-    const fail = (e: Error) =>
+    const fail = (e: Error) => {
+      log('ai.operation_failed', { ...details(), error_code: errorCode(e) }, 'WARN')
       push(null, e instanceof RuntimeError ? (aiErrors[e.code] ?? message(e)) : message(e))
+    }
+    function receive(message: AIMessage) {
+      if (!valid() || win.isDestroyed()) return release(key)
+      if ('kind' in message && message.kind === 'batch') {
+        for (const change of message.data.changes) {
+          if ('item' in change) reply(change.item)
+        }
+        for (const change of message.data.changes) {
+          if (change.op === 'turn.completed') finish(change.turn)
+        }
+      } else if (!('mode' in message && message.mode === 'resume')) {
+        const snapshot = 'mode' in message ? message.snapshot : message.data.snapshot
+        log('history.loaded', {
+          ...details(),
+          mode: 'mode' in message && message.mode === 'snapshot' ? 'snapshot' : 'reset',
+          turn_count: snapshot.turns.length
+        })
+        for (const turn of snapshot.turns) {
+          for (const item of turn.items) reply(item)
+          if (turn.finished_at != null) finish(turn)
+        }
+      }
+      push(message)
+    }
+    function reply(item: AIItem) {
+      if (item.type !== 'assistant_message' || !item.content?.text) return
+      const sent = pending.get(item.turn_id)
+      if (!sent || sent.received || sent.details().session_id !== logId(c.sessionId)) return
+      sent.received = true
+      log('message.received', sent.details())
+    }
+    function finish(turn: AITurn) {
+      const sent = pending.get(turn.turn_id)
+      if (!sent || sent.details().session_id !== logId(c.sessionId)) return
+      log(
+        'message.finished',
+        {
+          ...sent.details(),
+          error_code: turn.error_code ? errorCode({ code: turn.error_code }) : undefined,
+          state:
+            turn.state === 'failed'
+              ? 'failed'
+              : turn.state === 'cancelled'
+                ? 'cancelled'
+                : 'completed'
+        },
+        turn.state === 'failed' ? 'WARN' : 'INFO'
+      )
+      pending.delete(turn.turn_id)
+    }
     const feed = list
-      ? client
-          .ai(route)
-          .watchList({ project_id: c.projectId, limit: 100 }, (page) => push(page.sessions), fail)
-      : chat(c, route).subscribe(push, fail, { force_reset: force })
+      ? client.ai(route).watchList(
+          { project_id: c.projectId, limit: 100 },
+          (page) => {
+            log('session.list_loaded', { ...details(), count: page.sessions.length })
+            push(page.sessions)
+          },
+          fail
+        )
+      : chat(c, route).subscribe(receive, fail, { force_reset: force })
     feeds.set(key, feed.stop)
   })
 }

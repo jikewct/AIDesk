@@ -11,7 +11,7 @@ desktop = ["aidesk-rc/desktop"]
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["json"] }
 tracing-appender.workspace = true
-time = "0.3"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 sha2 = "0.11"
 aidesk-types = { path = "crates/aidesk-types" }
 aidesk-storage = { path = "crates/aidesk-storage" }

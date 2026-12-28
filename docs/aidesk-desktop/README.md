@@ -4,7 +4,16 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 
 ## 启动
 
-以下启动命令在仓库根目录执行。使用 Node 22.12+（推荐 Node 22 LTS）和 npm。确保目标机器已配对并允许终端访问。AIDesk 通过 SDK 连接本机 aidesk-runtime，优先复用已有 Host。可通过 AIDESK_RUNTIME_BIN 指定程序，通过 AIDESK_DATA_DIR 和 AIDESK_SERVER_URL 配置数据目录及账号服务。开发环境自动查找当前工作区下 target/debug 或 target/release。退出应用时保留 Runtime Host。
+以下启动命令在仓库根目录执行。使用 Node 22.12+（推荐 Node 22 LTS）和 npm。确保目标机器已配对并允许终端访问。可通过 `AIDESK_DATA_DIR` 和 `AIDESK_SERVER_URL` 配置数据目录及账号服务。常规开发沿用已有的设备身份、项目和登录状态。
+
+| 根目录命令 | Host 生命周期 |
+| --- | --- |
+| `npm run dev` | 编译 Runtime 和 SDK，启动专属 Host，确认就绪后再打开 Electron。发现同目录已有 Host 时退出并保留该进程 |
+| `npm run dev -- --restart-host` | 显式停止同一数据目录的旧 Host，等待 IPC 和设备锁释放，再启动本次构建。会中断旧连接和运行中的任务，先保存工作 |
+| `npm run dev:isolated` | 使用临时数据目录和 Electron 配置，不影响原 Host。正常退出时清理临时目录，需保留的日志请提前复制 |
+| `npm run dev:ui`、`npm start`、正式版本 | SDK 复用已有 Host 或自动启动后台 Host。关闭 UI 时保留 Host |
+
+前两种开发命令和隔离模式由开发脚本统一管理。关闭最后一个窗口、按 Ctrl+C 或 UI 启动失败都会结束本次 Host。Host 意外退出会结束开发 UI，避免 SDK 自动拉起另一版本。主进程热重载和页面刷新保留 Host。修改 Rust 后应结束开发进程并重新运行命令，重新编译才会生效。
 
 远程功能要求目标设备已绑定、在线且允许本机访问。账号绑定与通信授权相互独立，首次连接前需在 Runtime 完成配对。远程命令和交互终端均使用同一个 Runtime 数据目录。
 
@@ -18,7 +27,7 @@ npm run dev
 
 开发模式会监听主进程和 preload 的改动。主进程重启或页面重载会结束当前终端会话。需要长时间运行命令时，可用 `npm run build && npm start` 打开不监听源码变化的版本。
 
-也可指定 Runtime 可执行文件。
+常规开发也可通过 `AIDESK_RUNTIME_BIN` 跳过 Rust 构建，指定的可执行文件需要支持 `host --managed`。
 
 ```sh
 AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev

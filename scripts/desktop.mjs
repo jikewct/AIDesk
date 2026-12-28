@@ -102,23 +102,29 @@ switch (mode) {
     await npm(['run', 'smoke:projects', '-w', 'aidesk', ...(mode === 'smoke:ai' ? ['--', '--live-ai'] : [])], env)
     break
   case 'dev':
-    await npm(['run', 'dev:ui'], env)
-    break
   case 'isolated': {
+    const restart = process.argv[3] === '--restart-host'
+    if (process.argv.length > 3 && (!restart || mode !== 'dev' || process.argv.length !== 4))
+      throw Error('Usage: npm run dev [-- --restart-host] or npm run dev:isolated')
+    await npm(['run', 'build:sdk'], env)
+    const { runDev } = await import('../aidesk-desktop/scripts/dev.mjs')
+    if (mode === 'dev') {
+      await runDev(env, restart)
+      break
+    }
     const dir = mkdtempSync(join(tmpdir(), 'aidesk-dev-'))
     const data = join(dir, 'runtime')
     console.log('Isolated workspace:', dir)
     try {
-      await npm(['run', 'dev:ui'], {
+      await runDev({
         ...env,
         AIDESK_DATA_DIR: data,
         AIDESK_ELECTRON_PROFILE: join(dir, 'profile')
-      })
+      }, false)
     } finally {
-      const stopped = spawnSync(executable, ['--data-dir', data, 'host-stop'], { timeout: 15000 })
-      if (stopped.status === 0 || !existsSync(join(data, 'node-ipc.json')))
+      if (!existsSync(join(data, 'node-ipc.json')))
         rmSync(dir, { recursive: true, force: true })
-      else throw Error(`Could not stop isolated Host. Preserved ${dir}`)
+      else console.error('Host descriptor still exists. Preserved', dir)
     }
     break
   }

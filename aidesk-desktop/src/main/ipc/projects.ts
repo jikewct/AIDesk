@@ -1,3 +1,4 @@
+import { log, logId, errorCode, machine, operation } from '../logging'
 import { RuntimeError, type AIDeskClient } from '@aidesk/runtime-sdk'
 import { message, type Register, type ProjectRoute } from './handlers'
 import type { ProjectOwner } from '../../shared/api'
@@ -21,14 +22,15 @@ export function bindProjects(
     const channel = 'projects:' + action
     register(channel, async (owner: ProjectOwner, value: string, name: string) => {
       if (!owner?.endpointId) throw Error('无效的项目请求。')
-      const { route, valid } = projectRoute(owner)
+      const details = operation({ ...machine(owner.machineId, owner.endpointId), action })
       if (
         (action !== 'list' && (typeof value !== 'string' || !value.trim())) ||
         (action === 'rename' && (typeof name !== 'string' || !name.trim()))
       )
         throw Error('项目参数无效。')
-      const projects = client.projects(route)
       try {
+        const { route, valid } = projectRoute(owner)
+        const projects = client.projects(route)
         const result = await (action === 'list'
           ? projects.list()
           : action === 'open'
@@ -37,8 +39,19 @@ export function bindProjects(
               ? projects.rename(value, name)
               : projects.remove(value))
         if (!valid()) throw Error('设备已变化，请刷新项目。')
+        const project_id = logId(
+          action === 'open' ? (result as { id: string }).id : action === 'list' ? undefined : value
+        )
+        const event = {
+          open: 'project.opened',
+          rename: 'project.renamed',
+          remove: 'project.removed',
+          list: 'project.list_loaded'
+        }[action]!
+        log(event, { ...details(), project_id }, action === 'list' ? 'DEBUG' : 'INFO')
         return result
       } catch (error) {
+        log('project.operation_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
         if (error instanceof RuntimeError) throw Error(projectErrors[error.code] ?? message(error))
         throw error
       }

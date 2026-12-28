@@ -19,7 +19,9 @@ test(
   { timeout: 5000 },
   async (t) => {
     const token = Buffer.alloc(32, 8)
-    let first,
+    const diagnostics = []
+    let connectionId,
+      first,
       attempts = 0
     const server = createServer((socket) => {
       let buffer = Buffer.alloc(0),
@@ -45,6 +47,7 @@ test(
               data: { changes: [] }
             })
           if (method === 'ai.connect') {
+            connectionId = id
             assert.equal(params.protocol, 2)
             const hello = reply(sample.connect.response.result)
             socket.write(hello.subarray(0, 3))
@@ -99,7 +102,11 @@ test(
         methods: sample.info.methods,
         endpointId: sample.info.endpoint_id
       }),
-      {}
+      {
+        device_code: '0123456789',
+        expected_endpoint_id: sample.connect.response.result.endpoint_id
+      },
+      (event) => diagnostics.push(event)
     )
     t.after(() => {
       connection.close()
@@ -121,5 +128,12 @@ test(
     })
     assert.deepEqual(log, ['a', 'b', 'd', 'e'])
     assert.equal(attempts, 2)
+    assert.deepEqual(
+      diagnostics.slice(0, 2).map((e) => e.event),
+      ['remote.connecting', 'remote.connected']
+    )
+    assert.ok(diagnostics.every((e) => e.connectionId === connectionId))
+    assert.ok(diagnostics.some((e) => e.requestId === first && e.method === 'ai.session.subscribe'))
+    assert.ok(!JSON.stringify(diagnostics).includes('0123456789'))
   }
 )

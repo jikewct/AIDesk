@@ -14,6 +14,7 @@ import type { ProjectOwner } from './api'
 export type AIContext = ProjectOwner & { projectId: string }
 export type ChatContext = AIContext & { sessionId: string }
 export interface DesktopAI {
+  opened(c: AIContext & { sessionId?: string }): Promise<void>
   providers(c: AIContext): Promise<AIProviderInfo[]>
   list(c: AIContext): Promise<ProjectSession[]>
   create(

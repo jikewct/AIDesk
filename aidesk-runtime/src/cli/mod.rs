@@ -65,6 +65,9 @@ enum Command {
     Identity,
     /// Run the node. Verified same-account devices automatically receive full access.
     Host {
+        /// Reserve stdin for the development supervisor and report readiness on stdout.
+        #[arg(long, hide = true)]
+        managed: bool,
         /// Store sessions as plaintext under data-dir or use the OS keyring.
         #[arg(long, value_enum, default_value = "file")]
         session_store: SessionBackend,
@@ -167,6 +170,7 @@ pub(crate) fn run() -> Result<()> {
         Command::Remote(command) => exit_command(command.run(cli.data_dir.as_deref(), runtime)),
         Command::HostStop => runtime.block_on(stop_host(cli.data_dir)),
         Command::Host {
+            managed,
             allow,
             allow_projects,
             allow_ai,
@@ -181,6 +185,7 @@ pub(crate) fn run() -> Result<()> {
                     allow_projects,
                     allow_ai,
                     session_store,
+                    managed,
                 ))
             };
             #[cfg(feature = "desktop")]
@@ -216,12 +221,14 @@ async fn run_host(
     allow_projects: Vec<String>,
     allow_ai: Vec<String>,
     session_store: SessionBackend,
+    managed: bool,
 ) -> Result<()> {
     let dir = aidesk_device::resolve_data_dir(data_dir.as_deref())?;
     let _guard = crate::logging::init(&dir);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         ai_protocol = 2,
+        pid = std::process::id(),
         "host.starting"
     );
     let mut stage = "client";
@@ -240,9 +247,21 @@ async fn run_host(
         stage = "node";
         let host = Host::start_with_ai(service, &allow, &allow_projects, &allow_ai).await?;
         stage = "running";
-        eprintln!("AIDesk host ready: {} (Ctrl-C to stop)", host.endpoint_id());
+        let (parent, closed) = tokio::sync::oneshot::channel();
+        if managed {
+            // A blocking Tokio stdin read could keep the runtime alive on IPC shutdown.
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = parent.send(());
+            });
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "@host-ready");
+        } else {
+            eprintln!("AIDesk host ready: {} (Ctrl-C to stop)", host.endpoint_id());
+        }
         let result = tokio::select! {
             result = shutdown => result,
+            _ = closed, if managed => Ok(()),
             _ = host.stop_requested() => Ok(()),
         };
         host.stop().await;

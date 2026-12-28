@@ -131,6 +131,10 @@ adrt --data-dir "$HOME/.aidesk-test" host-stop
 
 `host-stop` 等待 IPC 清理和节点锁释放，已停止时可重复执行。旧版 Host 不支持此命令，请在原终端按 Ctrl+C 停止并更新。脚本不安装系统服务，也不配置开机自启。
 
+### Desktop 开发托管
+
+`npm run dev` 与 `npm run dev:isolated` 由[开发脚本](../../aidesk-desktop/scripts/dev.mjs)启动 `host --managed`。这是内部启动约定。Host 就绪后向 stdout 写入单独一行 `@host-ready`，其他输出可能先到达。stdin 仅用于检测父进程存活，管道 EOF 会触发正常关闭。脚本退出时优先通过已认证的 `runtime.stop` 请求停止，等待进程结束，超时 30 秒才强制结束本次子进程。普通 `host`、SDK 自动启动和大厅的生命周期不变。详见[开发命令](../aidesk-desktop/README.md#启动)。
+
 ## 原生大厅
 
 ```bash

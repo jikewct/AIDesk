@@ -127,13 +127,16 @@ impl RuntimeApi {
         use tracing::Instrument;
         let method = value["method"]
             .as_str()
-            .filter(|m| METHODS.contains(m))
+            .and_then(|m| METHODS.iter().copied().find(|&known| known == m))
             .unwrap_or("unknown");
         let span = tracing::info_span!(
             "ipc.request",
             request_id = id.as_deref().map(crate::log_id),
             method
         );
+        if method == "auth.login" {
+            tracing::info!(parent: &span, "auth.login_started");
+        }
         let start = std::time::Instant::now();
         let result = async {
             if id.is_none() {
@@ -159,6 +162,25 @@ impl RuntimeApi {
         .instrument(span.clone())
         .await;
         let duration_ms = start.elapsed().as_millis() as u64;
+        match (method, &result) {
+            ("auth.login", Ok(value)) => tracing::info!(
+                parent: &span,
+                duration_ms,
+                device_bound = value["device_bound"].as_bool(),
+                "auth.login_succeeded"
+            ),
+            ("auth.register", Ok(_)) => {
+                tracing::info!(parent: &span, duration_ms, "auth.registered")
+            }
+            ("auth.logout", Ok(_)) => tracing::info!(parent: &span, duration_ms, "auth.logged_out"),
+            ("auth.restore", Ok(value)) if value["authenticated"] == true => {
+                tracing::info!(parent: &span, duration_ms, "auth.restored")
+            }
+            ("auth.login", Err(e)) => {
+                tracing::warn!(parent: &span, error_code = e.code, duration_ms, "auth.login_failed")
+            }
+            _ => {}
+        }
         match &result {
             Err(e) => tracing::warn!(parent:&span,error_code=e.code,duration_ms,"ipc.failed"),
             Ok(_) if duration_ms >= 1000 => tracing::warn!(parent:&span,duration_ms,"ipc.slow"),

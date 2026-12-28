@@ -39,10 +39,15 @@ test(
       endpoint_id: 'a'.repeat(64),
       online: true
     }
+    let rejectLogin = true
     const server = createServer((req, res) => {
       req.resume()
       res.setHeader('Content-Type', 'application/json')
-      if (req.url === '/api/v1/auth/login')
+      if (req.url === '/api/v1/auth/login' && rejectLogin) {
+        rejectLogin = false
+        res.statusCode = 401
+        res.end(JSON.stringify({ error: { code: 'unauthorized' } }))
+      } else if (req.url === '/api/v1/auth/login')
         res.end(
           JSON.stringify({
             user,
@@ -107,6 +112,7 @@ test(
       await client.devices.heartbeatStatus()
       const credentials = { username: user.username, password: 'test-only-password' }
       assert.equal((await client.auth.register(credentials)).username, user.username)
+      await assert.rejects(client.auth.login(credentials), { code: 'not_authenticated' })
       const login = await client.auth.login(credentials)
       assert.equal(login.deviceBound, false)
       assert.ok(login.bindingError)
@@ -125,6 +131,13 @@ test(
       assert.equal((await client.auth.restore()).authenticated, true)
       await client.auth.logout()
       await client.runtime.stop()
+      const log = await readFile(join(dataDir, 'logs', 'runtime.log'), 'utf8')
+      assert.match(log, /"message":"auth.restored"/)
+      assert.match(log, /"message":"auth.logged_out"/)
+      const starts = log.trim().split('\n').map(line => JSON.parse(line).fields)
+        .filter(fields => fields.message === 'host.starting')
+      assert.equal(starts.length, 2)
+      assert.ok(starts.every(fields => Number.isInteger(fields.pid)))
     } finally {
       client.disconnect()
       peer.disconnect()
@@ -144,7 +157,15 @@ async function verifyLogs(root, secrets) {
   for (const secret of secrets) assert.ok(!text.includes(secret), 'private value reached logs')
   const events = text.trim().split('\n').map((line) => JSON.parse(line))
   const find = (name) => events.find((event) => event.fields.message === name)
-  assert.ok(find('host.ready'))
+  assert.match(find('host.ready').timestamp, /[.]\d{3}[+-]\d{2}:\d{2}$/)
+  assert.deepEqual(files, ['runtime.log'])
+  assert.equal(find('auth.registered').level, 'INFO')
+  assert.equal(find('auth.login_failed').fields.error_code, 'not_authenticated')
+  const success = find('auth.login_succeeded')
+  assert.equal(success.level, 'INFO')
+  assert.equal(success.fields.device_bound, false)
+  assert.ok(events.some(e => e.fields.message === 'auth.login_started' &&
+    e.span.request_id === success.span.request_id))
   assert.ok(find('ipc.completed'))
   assert.ok(events.every((e) => /^aidesk_(runtime|agent|storage|device)(::|$)/.test(e.target)))
   assert.ok(find('storage.opened'))

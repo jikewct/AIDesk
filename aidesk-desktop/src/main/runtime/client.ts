@@ -1,3 +1,4 @@
+import { sdkDiagnostic } from '../logging'
 import { app } from 'electron'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -23,7 +24,8 @@ export function createRuntime() {
   const client = new AIDeskClient({
     executable: runtimeBin,
     spawnPty: spawn,
-    autoStart: true,
+    autoStart: app.isPackaged || process.env.AIDESK_MANAGED_HOST !== '1',
+    onDiagnostic: sdkDiagnostic,
     server: process.env.AIDESK_SERVER_URL || undefined
   })
   return { client, runtimeBin }

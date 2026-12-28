@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { report, type Reporter } from './diagnostics.js'
 import { execFile } from 'node:child_process'
 import { RuntimeError } from './protocol.js'
 import {
@@ -76,7 +78,9 @@ export class RuntimeDevice {
     private readonly dataDir: string,
     private readonly executable: string,
     private readonly ensureHost: () => Promise<void>,
-    private readonly spawnPty?: PtyFactory
+    private readonly spawnPty?: PtyFactory,
+    private readonly diagnostic?: Reporter,
+    private readonly endpointId?: string
   ) {}
 
   dispose() {
@@ -92,6 +96,30 @@ export class RuntimeDevice {
   }
 
   async exec(script: string, options: ExecOptions = {}): Promise<ExecResult> {
+    const start = performance.now()
+    const ids = { requestId: randomUUID(), endpointId: this.endpointId }
+    report(this.diagnostic, { event: 'exec.started', ...ids })
+    try {
+      const result = await this.execute(script, options)
+      report(this.diagnostic, {
+        event: result.timedOut || result.exitCode !== 0 ? 'exec.failed' : 'exec.completed',
+        ...ids,
+        errorCode: result.timedOut ? 'timeout' : result.exitCode !== 0 ? 'exec_failed' : undefined,
+        exitCode: result.exitCode,
+        durationMs: Math.round(performance.now() - start)
+      })
+      return result
+    } catch (error) {
+      report(this.diagnostic, {
+        event: 'exec.failed',
+        ...ids,
+        errorCode: error instanceof RuntimeError ? error.code : undefined,
+        durationMs: Math.round(performance.now() - start)
+      })
+      throw error
+    }
+  }
+  private async execute(script: string, options: ExecOptions): Promise<ExecResult> {
     const timeout = options.timeoutSeconds ?? 20
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 86400 || !script.trim())
       throw new RuntimeError('invalid_params', '命令或超时时间无效。')

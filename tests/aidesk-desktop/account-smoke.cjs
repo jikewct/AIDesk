@@ -64,6 +64,7 @@ async function main() {
       )
     })
     await page.reload()
+    await assert.rejects(page.evaluate(() => window.desk.auth.login({ username: '', password: '' })))
     await login('first', true)
     await page.getByText('旧项目', { exact: true }).waitFor()
     await page.waitForFunction(() =>
@@ -137,6 +138,17 @@ async function main() {
       /当前账号/
     )
     assert.deepEqual(errors, [])
+    const log = fs.readFileSync(path.join(env.AIDESK_DATA_DIR, 'logs', 'desktop.log'), 'utf8')
+    const events = log.trim().split('\n').map(line => JSON.parse(line).fields)
+    for (const name of ['auth.registered', 'auth.restored', 'auth.logged_out', 'auth.login_failed'])
+      assert.ok(events.some(e => e.message === name), name)
+    const successes = events.filter(e => e.message === 'auth.login_succeeded')
+    assert.equal(successes.length, 3)
+    for (const e of successes) {
+      assert.equal(e.device_bound, true)
+      assert.ok(events.some(start => start.message === 'auth.login_started' && start.request_id === e.request_id))
+    }
+    assert.ok(!log.includes('test-only-password') && !log.includes('"first"'))
     console.log(
       'Account UI passed: register, login, restore, rename, copy, logout, migration, account isolation, bind and unbind'
     )

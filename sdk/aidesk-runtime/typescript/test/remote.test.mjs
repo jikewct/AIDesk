@@ -35,9 +35,25 @@ process.exitCode=3
 `,
       { mode: 0o700 }
     )
-    const remote = new RuntimeDevice('0123456789', dir, file, async () => {})
+    const events = []
+    const remote = new RuntimeDevice(
+      '0123456789',
+      dir,
+      file,
+      async () => {},
+      undefined,
+      (e) => events.push(e)
+    )
     const script = "echo 'a b'\nexit 3"
     const result = await remote.exec(script, { cwd: dir, shell: 'cmd' })
+    assert.deepEqual(
+      events.map((e) => e.event),
+      ['exec.started', 'exec.failed']
+    )
+    assert.equal(events[0].requestId, events[1].requestId)
+    assert.equal(events[1].exitCode, 3)
+    for (const value of [dir, '0123456789', 'echo'])
+      assert.ok(!JSON.stringify(events).includes(value))
     assert.equal(result.exitCode, 3)
     assert.equal(result.stdout, script)
     const args = JSON.parse(result.stderr)

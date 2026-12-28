@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [aidesk-desktop](aidesk-desktop/) | Electron 自动启动隔离 Host，验证项目和会话操作 | `npm run smoke` |
 | [aidesk-desktop](aidesk-desktop/) | 模拟远端的账号、文件和终端操作 | 先运行 `npm run build:ui`，再分别运行 `npm run smoke:account -w aidesk`、`npm run smoke:files -w aidesk`、`npm run smoke -w aidesk` |
+| [aidesk-desktop](aidesk-desktop/) | 开发模式保护已有 Host、显式接管、UI 正常及异常退出、父进程管道关闭 | `npm run test:host` |
 | [aidesk-runtime](aidesk-runtime/) | TypeScript SDK 连接真实 Host，使用临时数据和模拟账号服务 | `npm run test:host` |
 | [aidesk-server](aidesk-server/) | 已部署服务的就绪状态、管理员登录、查询与退出 | 按[部署说明](../docs/aidesk-server/deployment.md)准备服务后运行 `python3 tests/aidesk-server/smoke.py` |
 | [publishing](publishing/) | 临时 Git 仓库中的发布流程 | `python3 -m unittest discover -s tests/publishing` |

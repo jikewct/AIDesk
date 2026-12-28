@@ -1,3 +1,4 @@
+import { startLogging, stopLogging } from './logging'
 import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu } from 'electron'
@@ -12,6 +13,18 @@ import { windowHandlers } from './ipc/handlers'
 if (!app.isPackaged && process.env.AIDESK_ELECTRON_PROFILE)
   app.setPath('userData', process.env.AIDESK_ELECTRON_PROFILE)
 const { client, runtimeBin } = createRuntime()
+startLogging(client.dataDir)
+let draining = false
+app.on('will-quit', (event) => {
+  if (draining) return
+  event.preventDefault()
+  draining = true
+  const timeout = setTimeout(() => app.exit(), 1500)
+  void stopLogging().finally(() => {
+    clearTimeout(timeout)
+    app.quit()
+  })
+})
 
 function createWindow() {
   const win = new BrowserWindow({

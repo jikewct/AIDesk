@@ -53,7 +53,7 @@ npm run setup
 npm run dev
 ```
 
-已有工作区迁移后也需在根目录重新安装依赖。若旧目录内的子模块有本地修改，请先保存再更新。日常开发会复用已有 Host，退出 UI 后保留 Host。修改 Rust 后用 `npm run dev:isolated` 验证新版本，临时数据和 Electron 配置随开发进程退出清理。
+已有工作区迁移后也需在根目录重新安装依赖。若旧目录内的子模块有本地修改，请先保存再更新。`npm run dev` 编译并托管本次 Host，关闭 UI 或按 Ctrl+C 会一并停止 Host。已有 Host 时默认拒绝启动。保存工作后可用 `npm run dev -- --restart-host` 接管，或用 `npm run dev:isolated` 启动独立的临时环境。详见[开发模式说明](docs/aidesk-desktop/README.md#启动)。
 
 | 根目录命令 | 用途 |
 | --- | --- |

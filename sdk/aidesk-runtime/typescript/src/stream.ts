@@ -1,3 +1,4 @@
+import { report, type Reporter } from './diagnostics.js'
 import { randomUUID } from 'node:crypto'
 import { createConnection, type Socket } from 'node:net'
 import type { Host } from './ipc.js'
@@ -16,7 +17,12 @@ class Channel {
   methods: string[] = []
   pending = new Map<string, Pending>()
   feeds = new Map<string, Listener>()
-  constructor(host: Host, onClose: () => void) {
+  readonly connectionId = randomUUID()
+  constructor(
+    host: Host,
+    onClose: () => void,
+    private diagnostic?: Reporter
+  ) {
     const socket = (this.socket = createConnection({ host: host.host, port: host.port }))
     let last = Date.now()
     const tick = setInterval(() => {
@@ -90,7 +96,14 @@ class Channel {
       if (this.socket.destroyed) throw disconnected()
       if (!token && !this.methods.includes(method))
         throw new RuntimeError('unsupported_method', method)
-      const id = randomUUID()
+      const id = token ? this.connectionId : randomUUID()
+      if (!token)
+        report(this.diagnostic, {
+          event: 'ai.rpc',
+          method,
+          requestId: id,
+          connectionId: this.connectionId
+        })
       this.send(
         token ? { version: 1, id, method, params } : { type: 'request', id, method, params },
         token
@@ -123,7 +136,8 @@ export class AIConnection {
   private stops = new Set<() => void>()
   constructor(
     private host: () => Promise<Host & { methods: string[] }>,
-    private route: Route
+    private route: Route,
+    private diagnostic?: Reporter
   ) {}
   private open() {
     if (this.closed) throw disconnected()
@@ -143,7 +157,31 @@ export class AIConnection {
     if (this.closed) throw disconnected()
     if (!host.methods.includes('ai.connect'))
       throw new RuntimeError('method_not_found', 'AI V2 unavailable')
-    const c = new Channel(host, clear)
+    const start = performance.now()
+    let connected = false
+    const c = new Channel(
+      host,
+      () => {
+        clear()
+        if (connected) remote('remote.disconnected')
+      },
+      this.diagnostic
+    )
+    const remote = (
+      event:
+        'remote.connecting' | 'remote.connected' | 'remote.disconnected' | 'remote.connect_failed',
+      error?: unknown
+    ) => {
+      if (this.route.device_code)
+        report(this.diagnostic, {
+          event,
+          errorCode: error instanceof RuntimeError ? error.code : undefined,
+          connectionId: c.connectionId,
+          endpointId: this.endpoint ?? this.route.expected_endpoint_id,
+          durationMs: Math.round(performance.now() - start)
+        })
+    }
+    remote('remote.connecting')
     try {
       const hello = await c.rpc(
         'ai.connect',
@@ -170,8 +208,11 @@ export class AIConnection {
         throw new RuntimeError('identity_mismatch', 'AI endpoint changed')
       this.endpoint = hello.endpoint_id
       c.methods = hello.methods
+      connected = true
+      remote('remote.connected')
       return c
     } catch (e) {
+      remote('remote.connect_failed', e)
       c.socket.destroy()
       throw e
     }

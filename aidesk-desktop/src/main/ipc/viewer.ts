@@ -1,3 +1,4 @@
+import { log, machine, operation } from '../logging'
 import { ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -39,7 +40,14 @@ export function bindViewers(
   dataDir: string,
   lookup: (owner: ProjectOwner) => string | undefined
 ) {
-  const active = new Map<string, { viewer: ReturnType<typeof startViewer>; update: ViewerUpdate }>()
+  const active = new Map<
+    string,
+    {
+      viewer: ReturnType<typeof startViewer>
+      update: ViewerUpdate
+      details: ReturnType<typeof operation>
+    }
+  >()
   function publish(update: ViewerUpdate) {
     if (!win.isDestroyed() && !win.webContents.isDestroyed())
       win.webContents.send('viewer:status', update)
@@ -52,7 +60,9 @@ export function bindViewers(
   ipcMain.handle('viewer:open', async (event, owner: ProjectOwner) => {
     if (event.senderFrame !== win.webContents.mainFrame || !owner?.endpointId)
       throw Error('无效的窗口请求。')
+    const details = operation(machine(owner.machineId, owner.endpointId))
     const name = lookup(owner)
+    if (!name) log('viewer.failed', { ...details(), error_code: 'unavailable' }, 'WARN')
     if (!name) throw Error('设备已离线或账号已切换，请刷新设备列表。')
     const id = owner.endpointId
     const existing = active.get(id)
@@ -67,21 +77,25 @@ export function bindViewers(
       }
       return
     }
+    log('viewer.started', details())
     const viewer = startViewer(executable, dataDir, id, name, (state, error) => {
       const entry = active.get(id)
       if (entry?.viewer !== viewer) return
+      if (state !== entry.update.state)
+        log('viewer.' + state, details(), state === 'failed' ? 'WARN' : 'INFO')
       entry.update = { id, state, error }
       if (state === 'closed' || state === 'failed') active.delete(id)
       publish(entry.update)
     })
     const update: ViewerUpdate = { id, state: 'connecting' }
-    active.set(id, { viewer, update })
+    active.set(id, { viewer, update, details })
     publish(update)
   })
   function revoke(id: string) {
     const entry = active.get(id)
     if (!entry) return
     active.delete(id)
+    log('viewer.closed', entry.details())
     entry.viewer.close()
     publish({ id, state: 'closed' })
   }

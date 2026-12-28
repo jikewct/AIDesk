@@ -37,6 +37,7 @@ const desktop: Desktop = {
     }
   },
   ai: {
+    opened: (c) => ipcRenderer.invoke('ai:opened', c),
     providers: (c) => ipcRenderer.invoke('ai:providers', c),
     list: (c) => ipcRenderer.invoke('ai:list', c),
     create: (c, title, p, config) => ipcRenderer.invoke('ai:create', c, title, p, config),

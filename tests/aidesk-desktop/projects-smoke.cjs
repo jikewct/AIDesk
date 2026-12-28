@@ -71,6 +71,24 @@ async function main() {
     }
     const { endpointId } = await client.runtime.info()
     const context = { machineId: 'local', endpointId, projectId: first.id }
+    await page.evaluate(async (root) => {
+      const entry = {
+        machineId: 'local',
+        root,
+        relativePath: '',
+        kind: 'file',
+        name: 'private-smoke-file.txt'
+      }
+      await window.desk.createProjectEntry(entry)
+      await window.desk.readProjectFile({ ...entry, relativePath: entry.name })
+      await window.desk.open({
+        machineId: 'local',
+        sessionId: 'smoke-terminal',
+        cwd: root,
+        size: { cols: 80, rows: 24 }
+      })
+      window.desk.close('smoke-terminal')
+    }, project)
     const session = await page.evaluate((c) => window.desk.ai.create(c, '初始会话'), context)
     const chat = { ...context, sessionId: session.id }
     await page.evaluate((c) => window.desk.ai.rename(c, '会话重命名'), chat)
@@ -144,6 +162,53 @@ async function main() {
     await row('外部重命名').waitFor()
     assert.equal((await api.list())[0].id, first.id)
     assert.deepEqual(await api.sessions.list(first.id), [])
+    await app.close()
+    app = undefined
+    const logs = path.join(dataDir, 'logs')
+    const text = fs.readFileSync(path.join(logs, 'desktop.log'), 'utf8')
+    const events = text
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).fields)
+    for (const name of [
+      'desktop.started',
+      'desktop.stopped',
+      'runtime.attached',
+      'project.opened',
+      'file.created',
+      'file.opened',
+      'terminal.opened',
+      'terminal.closed',
+      'chat.opened',
+      'session.created',
+      'session.renamed',
+      'session.removed',
+      'chat.route_resolved',
+      'project.removed'
+    ])
+      assert.ok(
+        events.some((e) => e.message === name),
+        name
+      )
+    assert.ok(
+      events.some(
+        (e) => e.message === 'history.loaded' && e.mode === 'snapshot' && e.turn_count === 10
+      )
+    )
+    assert.ok(
+      events.some((e) => e.message === 'history.loaded' && e.mode === 'page' && e.turn_count === 2)
+    )
+    assert.ok(!events.some((e) => e.message === 'message.received'))
+    for (const secret of [
+      project,
+      session.id,
+      endpointId,
+      '会话重命名',
+      '回复 12',
+      'private-smoke-file',
+      'smoke-terminal'
+    ])
+      assert.ok(!text.includes(secret), 'private value in Desktop log')
     console.log(
       'Real Host project UI passed: open, reuse, refresh, restore without cache, remove and reopen, AI session routing'
     )

@@ -1,3 +1,5 @@
+import { report, type Reporter } from './diagnostics.js'
+export type { Diagnostic } from './diagnostics.js'
 export { startViewer, type ViewerState } from './viewer.js'
 import { aiClient } from './ai.js'
 export type * from './ai.js'
@@ -33,6 +35,7 @@ export type LoginResult = ReturnType<typeof protocol.login>
 export type AccountDirectory = ReturnType<typeof protocol.directory>
 export type Credentials = { username: string; password: string }
 export interface ClientOptions {
+  onDiagnostic?: Reporter
   spawnPty?: PtyFactory
   dataDir?: string
   executable?: string
@@ -108,6 +111,7 @@ export class AIDeskClient {
     const args = ['--data-dir', this.dataDir]
     if (options.server) args.push('--server', options.server)
     if (options.noProxy) args.push('--no-proxy')
+    report(options.onDiagnostic, { event: 'runtime.starting' })
     const child = spawn(options.executable || 'aidesk-runtime', [...args, 'host'], {
       detached: true,
       stdio: 'ignore',
@@ -133,9 +137,31 @@ export class AIDeskClient {
   }
 
   #ensure() {
-    return (this.#connecting ??= this.#startOrAttach().finally(() => {
-      this.#connecting = undefined
-    }))
+    const attached = !!this.#host
+    const start = performance.now()
+    return (this.#connecting ??= this.#startOrAttach()
+      .then(
+        (host) => {
+          if (!attached)
+            report(this.#options.onDiagnostic, {
+              event: 'runtime.attached',
+              endpointId: host.endpointId,
+              durationMs: Math.round(performance.now() - start)
+            })
+          return host
+        },
+        (error) => {
+          report(this.#options.onDiagnostic, {
+            event: 'runtime.start_failed',
+            errorCode: error instanceof RuntimeError ? error.code : undefined,
+            durationMs: Math.round(performance.now() - start)
+          })
+          throw error
+        }
+      )
+      .finally(() => {
+        this.#connecting = undefined
+      }))
   }
   async connect() {
     await this.#ensure()
@@ -163,7 +189,13 @@ export class AIDeskClient {
         error instanceof RuntimeError &&
         ['host_unavailable', 'disconnected', 'timeout'].includes(error.code)
       ) {
-        if (this.#host === host) this.#host = undefined
+        if (this.#host === host) {
+          this.#host = undefined
+          report(this.#options.onDiagnostic, {
+            event: 'runtime.disconnected',
+            errorCode: error.code
+          })
+        }
         if (retryRead && error.code !== 'timeout') return this.#call(method, decode, params)
       }
       throw error
@@ -185,7 +217,7 @@ export class AIDeskClient {
     const key = JSON.stringify(route)
     let channel = this.#channels.get(key)
     if (!channel) {
-      channel = new AIConnection(() => this.#ensure(), route)
+      channel = new AIConnection(() => this.#ensure(), route, this.#options.onDiagnostic)
       this.#channels.set(key, channel)
     }
     return aiClient(channel)
@@ -217,7 +249,7 @@ export class AIDeskClient {
     }
   }
 
-  device(code: string) {
+  device(code: string, endpointId?: string) {
     target(code)
     return new RuntimeDevice(
       code,
@@ -226,7 +258,9 @@ export class AIDeskClient {
       async () => {
         if (!this.#host) await this.#ensure()
       },
-      this.#options.spawnPty
+      this.#options.spawnPty,
+      this.#options.onDiagnostic,
+      endpointId
     )
   }
   readonly runtime = {
