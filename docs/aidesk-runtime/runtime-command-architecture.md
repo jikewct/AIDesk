@@ -56,6 +56,30 @@ flowchart TD
 不自行新建 DeviceService。`identity` 仍可独立初始化本机身份；`host` 负责启动宿主。
 `lobby` 优先附着已有 Host，没有 Host 时创建自有 Host；附着时不创建第二个 DeviceService。
 
+### 从 CLI 定位命令处理函数
+
+[cli::run](../../aidesk-runtime/src/cli/mod.rs) 解析参数，优先执行离线预览，再调用 `platform::prepare_command_environment`。环境准备完成后才创建 Tokio 运行时。账号、设备、项目和 AI 等命令经 `execute_host_client_command` 连接一次已有 Host，再把客户端交给各模块的 `execute_command`。
+
+`account::Command`、`device::Command` 和 `remote::Command` 通过 `#[command(flatten)]` 展开为顶层命令。模块名只在 Rust 代码里用于分组，命令行仍直接使用 `login`、`rename-device`、`shell` 等。以重命名设备为例，`rename-device CODE --name NAME` 解析为 `Command::Device(device::Command::RenameDevice { .. })`，随后经过 `execute_host_client_command → device::execute_command → execute_rename`。
+
+| 命令 | 处理入口 |
+| --- | --- |
+| `config preview`、`config show` | [config](../../aidesk-runtime/src/cli/config.rs) 的 `execute_preview` 复用启动参数解析，`execute_show` 拒绝启动覆盖参数后读取运行中的快照 |
+| `host`、`host-stop`、`host-status`、`status` | [host](../../aidesk-runtime/src/cli/host.rs) 的 `execute_start`、`execute_stop`、`execute_host_status`、`execute_runtime_status` |
+| 注册、登录、退出、当前账号 | [account](../../aidesk-runtime/src/cli/account.rs) 的 `execute_command` 分派到 `execute_register`、`execute_login`、`execute_logout`、`execute_me` |
+| `identity`、设备管理和心跳 | [device](../../aidesk-runtime/src/cli/device.rs) 的 `execute_identity` 离线运行，其余命令由 `device::execute_command` 分派并复用传入的客户端 |
+| `project`、`project session`、`ai` | [project](../../aidesk-runtime/src/cli/project.rs) 和 [ai](../../aidesk-runtime/src/cli/ai.rs) 各自从 `execute_command` 分派到具体子命令 |
+| `exec`、`shell`、`cp`、`desktop`、`view` | [remote::execute_command](../../aidesk-runtime/src/cli/remote.rs) 负责分派和退出码。各处理函数通过 `RemoteContext::resolve` 解析目标并释放 CLI 运行时 |
+
+桌面与无桌面构建在同一个函数内通过 `#[cfg(...)]` 选择实现。从调用点跳转到以下函数即可对照两种分支。
+
+| 入口 | 桌面构建 | 无桌面构建 |
+| --- | --- | --- |
+| [platform::prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) | 按命令安装窗口桥接，优先执行内部桌面命令 | 在连接 Host 前拒绝 `view`，保留 `desktop` 自动化能力 |
+| [platform::execute_lobby](../../aidesk-runtime/src/cli/platform.rs) | 连接已有 Host，在主线程运行大厅 | 返回构建提示 |
+| [host::run_host_for_platform](../../aidesk-runtime/src/cli/host.rs) | 通过 `aidesk_rc::host_process` 准备进程环境和事件循环 | 直接运行 Host |
+| [view::execute_view](../../aidesk-runtime/src/cli/view.rs) | 解析目标，释放 CLI 运行时后打开 Viewer | 直接调用时也返回构建提示 |
+
 ## 3. JSON IPC 和 Tab IPC 是同一个服务
 
 两者共用同一个 `ipc::Server`、监听地址和 token 鉴权，仅 payload 格式和分流目标不同。

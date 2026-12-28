@@ -1,5 +1,5 @@
 use super::{RuntimeClient, print_json};
-use aidesk_runtime::{Provider, SendOptions};
+use aidesk_runtime::{AiClient, ConfigPatch, Provider, SendOptions};
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
@@ -26,32 +26,8 @@ enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    Configure {
-        #[command(flatten)]
-        target: Target,
-        #[arg(long, conflicts_with = "clear_model")]
-        model: Option<String>,
-        #[arg(long)]
-        clear_model: bool,
-        #[arg(long, conflicts_with = "clear_reasoning_effort")]
-        reasoning_effort: Option<String>,
-        #[arg(long)]
-        clear_reasoning_effort: bool,
-    },
-    Send {
-        #[command(flatten)]
-        target: Target,
-        #[arg(long)]
-        provider: Option<Provider>,
-        #[arg(long)]
-        model: Option<String>,
-        #[arg(long)]
-        reasoning_effort: Option<String>,
-        #[arg(long)]
-        turn_id: Option<Uuid>,
-        /// Prompt text. Omit to read from standard input.
-        text: Option<String>,
-    },
+    Configure(ConfigureArgs),
+    Send(SendArgs),
     History {
         #[command(flatten)]
         target: Target,
@@ -67,93 +43,112 @@ enum Command {
         turn_id: Uuid,
     },
 }
-impl Args {
-    pub async fn run(self, client: &RuntimeClient) -> Result<()> {
-        let mut ai = client.ai(self.device.as_deref());
-        if let Some(id) = &self.expected_endpoint_id {
-            ai = ai.expect_endpoint(id)
-        }
-        match self.command {
-            Command::Providers => print_json(ai.providers().await?),
-            Command::Models { provider, refresh } => {
-                print_json(ai.models(provider, refresh).await?)
-            }
-            Command::Configure {
-                target,
-                model,
-                clear_model,
-                reasoning_effort,
-                clear_reasoning_effort,
-            } => print_json(
-                ai.session(&target.project_id, &target.session_id)
-                    .configure(aidesk_runtime::ConfigPatch {
-                        model: model.map(Some).or(clear_model.then_some(None)),
-                        reasoning_effort: reasoning_effort
-                            .map(Some)
-                            .or(clear_reasoning_effort.then_some(None)),
-                    })
-                    .await?,
-            ),
-            Command::Send {
-                target,
-                provider,
-                model,
-                reasoning_effort,
-                turn_id,
-                text,
-            } => {
-                use std::io::{IsTerminal, Read};
-                let text = if let Some(text) = text {
-                    text
-                } else {
-                    anyhow::ensure!(
-                        !std::io::stdin().is_terminal(),
-                        "Provide text or pipe a prompt to stdin"
-                    );
-                    let mut buf = String::new();
-                    std::io::stdin().take(65537).read_to_string(&mut buf)?;
-                    anyhow::ensure!(buf.len() <= 65536, "Prompt exceeds IPC limit");
-                    buf
-                };
-                let turn_id = turn_id.unwrap_or_else(Uuid::new_v4);
-                let turn = ai
-                    .session(&target.project_id, &target.session_id)
-                    .send(
-                        &text,
-                        SendOptions {
-                            turn_id,
-                            provider,
-                            model,
-                            reasoning_effort,
-                        },
-                    )
-                    .await
-                    .with_context(|| format!("AI turn {turn_id}"))?;
-                print_json(turn)
-            }
-            Command::History {
-                target,
-                limit,
-                before,
-            } => {
-                let mut query = serde_json::json!({"limit":limit});
-                if let Some(cursor) = before {
-                    query["before"] = serde_json::json!(cursor)
-                }
-                print_json(
-                    ai.session(&target.project_id, &target.session_id)
-                        .history(query)
-                        .await?,
-                )
-            }
-            Command::Status(t) => {
-                print_json(ai.session(&t.project_id, &t.session_id).status().await?)
-            }
-            Command::Cancel { target, turn_id } => print_json(
-                ai.session(&target.project_id, &target.session_id)
-                    .cancel(&turn_id)
-                    .await?,
-            ),
-        }
+
+#[derive(clap::Args)]
+struct ConfigureArgs {
+    #[command(flatten)]
+    target: Target,
+    #[arg(long, conflicts_with = "clear_model")]
+    model: Option<String>,
+    #[arg(long)]
+    clear_model: bool,
+    #[arg(long, conflicts_with = "clear_reasoning_effort")]
+    reasoning_effort: Option<String>,
+    #[arg(long)]
+    clear_reasoning_effort: bool,
+}
+
+#[derive(clap::Args)]
+struct SendArgs {
+    #[command(flatten)]
+    target: Target,
+    #[arg(long)]
+    provider: Option<Provider>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    reasoning_effort: Option<String>,
+    #[arg(long)]
+    turn_id: Option<Uuid>,
+    /// Prompt text. Omit to read from standard input.
+    text: Option<String>,
+}
+
+/// 先选定目标设备，再通过 AI 双向连接查询提供方或操作指定的项目会话。
+pub(super) async fn execute_command(client: &RuntimeClient, args: Args) -> Result<()> {
+    let mut ai = client.ai(args.device.as_deref());
+    if let Some(id) = &args.expected_endpoint_id {
+        ai = ai.expect_endpoint(id);
     }
+    match args.command {
+        Command::Providers => execute_providers(&ai).await,
+        Command::Models { provider, refresh } => execute_models(&ai, provider, refresh).await,
+        Command::Configure(args) => execute_configure(&ai, args).await,
+        Command::Send(args) => execute_send(&ai, args).await,
+        Command::History { target, limit, before } => execute_history(&ai, target, limit, before).await,
+        Command::Status(target) => execute_status(&ai, target).await,
+        Command::Cancel { target, turn_id } => execute_cancel(&ai, target, turn_id).await,
+    }
+}
+
+/// 查询目标 Host 上可见的提供方及其能力。
+async fn execute_providers(ai: &AiClient<'_>) -> Result<()> {
+    print_json(ai.providers().await?)
+}
+
+/// 查询指定提供方的模型，按需刷新缓存。
+async fn execute_models(ai: &AiClient<'_>, provider: Provider, refresh: bool) -> Result<()> {
+    print_json(ai.models(provider, refresh).await?)
+}
+
+/// 配置补丁区分省略、显式清空和设置新值，省略的字段保留原值。
+async fn execute_configure(ai: &AiClient<'_>, args: ConfigureArgs) -> Result<()> {
+    let patch = ConfigPatch {
+        model: args.model.map(Some).or(args.clear_model.then_some(None)),
+        reasoning_effort: args.reasoning_effort.map(Some).or(args.clear_reasoning_effort.then_some(None)),
+    };
+    let chat = ai.session(&args.target.project_id, &args.target.session_id);
+    print_json(chat.configure(patch).await?)
+}
+
+/// 提交前确定轮次 ID，响应丢失时可用同一 ID 和原参数重试。返回值表示受理结果。
+async fn execute_send(ai: &AiClient<'_>, args: SendArgs) -> Result<()> {
+    let text = match args.text {
+        Some(text) => text,
+        None => read_piped_prompt()?,
+    };
+    let turn_id = args.turn_id.unwrap_or_else(Uuid::new_v4);
+    let options = SendOptions { turn_id, provider: args.provider, model: args.model, reasoning_effort: args.reasoning_effort };
+    let chat = ai.session(&args.target.project_id, &args.target.session_id);
+    let turn = chat.send(&text, options).await.with_context(|| format!("AI turn {turn_id}"))?;
+    print_json(turn)
+}
+
+/// 未传文本时只接受管道输入，多读一个字节用于识别超限，避免静默截断。
+fn read_piped_prompt() -> Result<String> {
+    use std::io::{IsTerminal, Read};
+    anyhow::ensure!(!std::io::stdin().is_terminal(), "Provide text or pipe a prompt to stdin");
+    let mut buf = String::new();
+    std::io::stdin().take(65537).read_to_string(&mut buf)?;
+    anyhow::ensure!(buf.len() <= 65536, "Prompt exceeds IPC limit");
+    Ok(buf)
+}
+
+/// 将上一页返回的 before 游标原样交给目标 Host，向前读取更早的记录。
+async fn execute_history(ai: &AiClient<'_>, target: Target, limit: u64, before: Option<String>) -> Result<()> {
+    let mut query = serde_json::json!({"limit":limit});
+    if let Some(cursor) = before {
+        query["before"] = serde_json::json!(cursor);
+    }
+    print_json(ai.session(&target.project_id, &target.session_id).history(query).await?)
+}
+
+/// 查询目标会话的当前状态。
+async fn execute_status(ai: &AiClient<'_>, target: Target) -> Result<()> {
+    print_json(ai.session(&target.project_id, &target.session_id).status().await?)
+}
+
+/// 按轮次 ID 请求取消，避免误停同一会话中新启动的轮次。
+async fn execute_cancel(ai: &AiClient<'_>, target: Target, turn_id: Uuid) -> Result<()> {
+    print_json(ai.session(&target.project_id, &target.session_id).cancel(&turn_id).await?)
 }

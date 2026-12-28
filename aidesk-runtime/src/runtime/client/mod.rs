@@ -84,13 +84,23 @@ pub struct RuntimeClient {
 }
 
 impl RuntimeClient {
-    pub async fn connect(data_dir: Option<&Path>) -> Result<Self> {
+    /// 在阻塞线程中从数据目录发现并核验已有 Host，连接失败不会启动新实例。
+    pub async fn connect_to_local_host(data_dir: Option<&Path>) -> Result<Self> {
         let dir = aidesk_device::resolve_data_dir(data_dir)?;
-        tokio::task::spawn_blocking(move || Self::from_key(dir.join("device.key"))).await?
+        tokio::task::spawn_blocking(move || Self::connect_using_device_key_path(dir.join("device.key"))).await?
     }
 
-    /// Used by desktop-side internal commands as well as normal CLI discovery.
+    /// 兼容已有调用方。
+    pub async fn connect(data_dir: Option<&Path>) -> Result<Self> {
+        Self::connect_to_local_host(data_dir).await
+    }
+
     pub fn from_key(key: PathBuf) -> Result<Self> {
+        Self::connect_using_device_key_path(key)
+    }
+
+    /// 对照 IPC 描述文件、运行信息和设备身份，确认端点及密钥路径属于同一实例。
+    pub fn connect_using_device_key_path(key: PathBuf) -> Result<Self> {
         let key = std::path::absolute(key)?;
         let ipc = ipc::Client::discover(&key)?;
         let info: RuntimeInfo = serde_json::from_value(call(&ipc, "runtime.info", json!({}))?)?;

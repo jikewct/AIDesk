@@ -1,11 +1,12 @@
-//! Resolve account device codes once, then let rc own the caller's thread and stdio.
-use super::{copy, desktop, terminal, view};
-use aidesk_runtime::RuntimeClient;
+//! 远控命令共用设备发现流程，终端、文件和桌面数据由 rc 传输。
+use super::{copy, desktop, exit_with_remote_command_result, terminal, view};
+use aidesk_runtime::{RemoteTarget, RuntimeClient};
 use anyhow::{Result, ensure};
 use std::path::Path;
+use tokio::runtime::Runtime;
 
 #[derive(clap::Subcommand)]
-pub enum Remote {
+pub(super) enum Command {
     /// Run a command on a device belonging to the current account.
     Exec(terminal::ExecArgs),
     /// Open an interactive remote shell in this terminal.
@@ -18,45 +19,31 @@ pub enum Remote {
     View(view::ViewArgs),
 }
 
-impl Remote {
-    pub fn run(self, data_dir: Option<&Path>, runtime: tokio::runtime::Runtime) -> Result<i32> {
-        let resolve = |code: &str| {
-            ensure!(
-                code.len() == 10 && code.bytes().all(|b| b.is_ascii_digit()),
-                "device code must contain exactly 10 digits"
-            );
-            let target = runtime.block_on(async {
-                let client = RuntimeClient::connect(data_dir).await?;
-                let device = client.remote().resolve(code).await?;
-                Ok::<_, anyhow::Error>((client, device))
-            });
-            drop(runtime);
-            target
-        };
-        match self {
-            Self::Exec(args) => {
-                let (code, command, options) = args.parse()?;
-                let (client, device) = resolve(&code)?;
-                client.exec(&device.endpoint_id, &command, options)
-            }
-            Self::Shell { device_code } => {
-                let (client, device) = resolve(&device_code)?;
-                client.shell(&device.endpoint_id)
-            }
-            Self::Cp(args) => {
-                let (code, path, upload) = args.remote()?;
-                let (client, device) = resolve(code)?;
-                let remote = format!("{}:{path}", device.endpoint_id);
-                args.run(client, remote, upload)
-            }
-            Self::Desktop(args) => {
-                let (client, device) = resolve(args.device_code())?;
-                args.run(client, &device.endpoint_id)
-            }
-            Self::View(args) => {
-                let (client, device) = resolve(&args.device_code)?;
-                args.run(client, &device.endpoint_id, &device.name)
-            }
-        }
+/// 远控命令独占 CLI 运行时。解析一次目标后消费上下文，防止在 rc 内嵌套运行时。
+pub(super) struct RemoteContext<'a> {
+    runtime: Runtime,
+    data_dir: Option<&'a Path>,
+}
+
+impl RemoteContext<'_> {
+    pub(super) fn resolve(self, code: &str) -> Result<(RuntimeClient, RemoteTarget)> {
+        ensure!(code.len() == 10 && code.bytes().all(|b| b.is_ascii_digit()), "device code must contain exactly 10 digits");
+        let client = self.runtime.block_on(RuntimeClient::connect_to_local_host(self.data_dir))?;
+        let device = self.runtime.block_on(client.remote().resolve(code))?;
+        drop(self.runtime);
+        Ok((client, device))
     }
+}
+
+/// 先分派命令，再统一保留远端退出码和客户端错误码。
+pub(super) fn execute_command(runtime: Runtime, command: Command, data_dir: Option<&Path>) -> ! {
+    let context = RemoteContext { runtime, data_dir };
+    let result = match command {
+        Command::Exec(args) => terminal::execute_remote_command(context, args),
+        Command::Shell { device_code } => terminal::execute_shell(context, &device_code),
+        Command::Cp(args) => copy::execute_copy(context, args),
+        Command::Desktop(command) => desktop::execute_command(context, command),
+        Command::View(args) => view::execute_view(context, args),
+    };
+    exit_with_remote_command_result(result)
 }

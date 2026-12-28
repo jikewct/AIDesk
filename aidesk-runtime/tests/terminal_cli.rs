@@ -122,3 +122,31 @@ fn viewer_reports_missing_build_or_host_and_keeps_internal_commands_hidden() -> 
     }
     Ok(())
 }
+
+#[test]
+fn config_commands_keep_preview_offline_and_reject_show_overrides_before_connecting() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("missing");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("config")
+            .args(args)
+            .output()
+    };
+    let preview = run(&["preview", "--no-proxy"])?;
+    ensure!(preview.status.success(), "{}", String::from_utf8_lossy(&preview.stderr));
+    let snapshot: serde_json::Value = serde_json::from_slice(&preview.stdout)?;
+    ensure!(snapshot.is_object());
+    for args in [&["show", "--no-proxy"][..], &["show", "--server", "http://127.0.0.1:9"]] {
+        let show = run(args)?;
+        ensure!(!show.status.success());
+        ensure!(String::from_utf8_lossy(&show.stderr).contains("Use 'config preview' to inspect startup overrides"));
+    }
+    let show = run(&["show"])?;
+    ensure!(!show.status.success());
+    ensure!(String::from_utf8_lossy(&show.stderr).contains("Cannot attach to the running Host"));
+    ensure!(!data.exists());
+    Ok(())
+}

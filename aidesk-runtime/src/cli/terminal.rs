@@ -1,3 +1,4 @@
+use super::remote::RemoteContext;
 use aidesk_rc::{ExecOptions, ShellKind};
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -33,13 +34,11 @@ pub(crate) struct ExecArgs {
 }
 
 impl ExecArgs {
-    pub fn parse(self) -> Result<(String, String, ExecOptions)> {
+    /// 解析远端 shell 并检查脚本来源。文件和标准输入交给 rc 读取，保留命令行尾部参数。
+    fn parse(self) -> Result<(String, String, ExecOptions)> {
         let shell = ShellKind::parse(&self.shell)?;
         let command = self.command.join(" ");
-        ensure!(
-            self.stdin || self.file.is_some() || !command.trim().is_empty(),
-            "provide a command, or pass a script via --stdin / --file"
-        );
+        ensure!(self.stdin || self.file.is_some() || !command.trim().is_empty(), "provide a command, or pass a script via --stdin / --file");
         Ok((
             self.device_code,
             command,
@@ -56,4 +55,17 @@ impl ExecArgs {
             },
         ))
     }
+}
+
+/// exec 先校验脚本来源和 shell 参数，再将命令交给目标端点。
+pub(super) fn execute_remote_command(context: RemoteContext<'_>, args: ExecArgs) -> Result<i32> {
+    let (code, command, options) = args.parse()?;
+    let (client, device) = context.resolve(&code)?;
+    client.exec(&device.endpoint_id, &command, options)
+}
+
+/// shell 在原终端中接管标准输入输出，保留远端退出码。
+pub(super) fn execute_shell(context: RemoteContext<'_>, code: &str) -> Result<i32> {
+    let (client, device) = context.resolve(code)?;
+    client.shell(&device.endpoint_id)
 }

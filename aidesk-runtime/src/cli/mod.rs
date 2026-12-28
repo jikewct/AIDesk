@@ -1,16 +1,20 @@
-use crate::config::{HostArgs, RuntimeConfig, SessionBackend};
-use aidesk_device::{DeviceService, FileSessionStore, KeyringSessionStore, SessionStore};
-use aidesk_runtime::{Host, RuntimeClient};
+use crate::config::HostArgs;
+use aidesk_runtime::RuntimeClient;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use remote::Remote;
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
+use tokio::runtime::Runtime;
 
+mod account;
 mod ai;
+mod config;
 mod copy;
 mod desktop;
 #[cfg(feature = "desktop")]
 mod desktop_bridge;
+mod device;
+mod host;
+mod platform;
 mod project;
 mod remote;
 mod terminal;
@@ -50,18 +54,9 @@ enum Command {
     Ai(ai::Args),
     /// Manage projects and their AI sessions on one device.
     Project(project::Args),
-    RegisterAccount {
-        #[arg(long)]
-        username: String,
-    },
-    Login {
-        /// Prompt for the username on an interactive terminal if omitted.
-        #[arg(long)]
-        username: Option<String>,
-    },
-    Me,
-    Logout,
-    Devices,
+    // 展平模块命令，保留 login、devices 等顶层调用方式。
+    #[command(flatten)]
+    Account(account::Command),
     /// Initialize or show this Runtime's persistent device identity (no login required).
     Identity,
     /// Run the node. Verified same-account devices automatically receive full access.
@@ -76,7 +71,7 @@ enum Command {
     /// Stop the Host for this data directory and wait for IPC cleanup.
     HostStop,
     #[command(flatten)]
-    Remote(Remote),
+    Remote(remote::Command),
     /// Open the native lobby and tray (requires a desktop build and a running host).
     Lobby,
     #[cfg(feature = "desktop")]
@@ -101,277 +96,55 @@ enum Command {
         #[arg(long, default_value = "", allow_hyphen_values = true)]
         name: String,
     },
-    /// Send one immediate heartbeat for this host.
-    Heartbeat,
-    /// Obtain this host's stable device code without signing in.
-    DeviceCode,
-    /// Bind this host to the current account.
-    BindDevice,
-    ShowDevice {
-        device_code: String,
-    },
-    RenameDevice {
-        device_code: String,
-        #[arg(long)]
-        name: String,
-    },
-    UnbindDevice {
-        device_code: String,
-    },
+    #[command(flatten)]
+    Device(device::Command),
 }
 
+/// 离线预览和桌面内部命令在创建 Tokio 运行时之前执行。
 pub(crate) fn run() -> Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let load = |args: &HostArgs| {
-        RuntimeConfig::load(
-            &matches,
-            &cli.server,
-            cli.data_dir.as_deref(),
-            cli.no_proxy,
-            args,
-        )
-    };
     if let Command::Config(ConfigCommand::Preview(args)) = &cli.command {
-        return print_json(load(args)?.local_snapshot());
-    }
-    #[cfg(feature = "desktop")]
-    if matches!(
-        &cli.command,
-        Command::Lobby | Command::Remote(Remote::View(_)) | Command::RcView { .. }
-    ) {
-        desktop_bridge::install()?;
-    }
-    #[cfg(feature = "desktop")]
-    if let Some(result) = view::run_internal(&cli.command) {
-        exit_command(result);
-    }
-    #[cfg(not(feature = "desktop"))]
-    if matches!(&cli.command, Command::Remote(Remote::View(_))) {
-        anyhow::bail!(
-            "view requires a desktop build: cargo build -p aidesk-runtime --features desktop --locked"
-        );
+        return config::execute_preview(&cli, &matches, args);
     }
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    platform::prepare_command_environment(&cli.command)?;
+    let runtime = create_async_runtime()?;
     match cli.command {
-        Command::Lobby => {
-            #[cfg(not(feature = "desktop"))]
-            anyhow::bail!(
-                "lobby requires a desktop build: cargo build -p aidesk-runtime --features desktop --locked"
-            );
-            #[cfg(feature = "desktop")]
-            {
-                let client = runtime.block_on(RuntimeClient::connect(cli.data_dir.as_deref()))?;
-                aidesk_runtime::lobby::run(&runtime, client)
-            }
-        }
-        Command::Remote(command) => exit_command(command.run(cli.data_dir.as_deref(), runtime)),
-        Command::Config(ConfigCommand::Show) => {
-            anyhow::ensure!(
-                !cli.no_proxy
-                    && matches.value_source("server")
-                        != Some(clap::parser::ValueSource::CommandLine),
-                "Use 'config preview' to inspect startup overrides"
-            );
-            runtime.block_on(async {
-                use anyhow::Context;
-                let client = RuntimeClient::connect(cli.data_dir.as_deref()).await
-                    .context("Cannot attach to the running Host. Use 'config preview' to inspect startup settings")?;
-                let snapshot = client.config().await.map_err(|error| {
-                    if error.downcast_ref::<aidesk_runtime::RemoteError>().is_some_and(|e| e.code == "method_not_found") {
-                        error.context("Host does not expose runtime.config. Restart with an updated Runtime Host")
-                    } else { error }
-                })?;
-                print_json(snapshot)
-            })
-        }
-        Command::HostStop => runtime.block_on(stop_host(cli.data_dir)),
-        Command::Host(ref args) => {
-            let config = load(args)?;
-            let run = move || runtime.block_on(run_host(config));
-            #[cfg(feature = "desktop")]
-            return aidesk_rc::host_process(run);
-            #[cfg(not(feature = "desktop"))]
-            run()
-        }
-        Command::Identity => {
-            let dir = aidesk_device::resolve_data_dir(cli.data_dir.as_deref())?;
-            let key_path = std::path::absolute(dir.join("device.key"))?;
-            let identity = aidesk_device::DeviceIdentity::load_or_create(&key_path)?;
-            print_json(aidesk_device::LocalDeviceInfo {
-                key_path,
-                endpoint_id: identity.endpoint_id(),
-            })
-        }
-        _ => runtime.block_on(run_account(cli)),
+        Command::Lobby => platform::execute_lobby(&runtime, cli.data_dir.as_deref()),
+        Command::Remote(command) => remote::execute_command(runtime, command, cli.data_dir.as_deref()),
+        Command::Config(ConfigCommand::Show) => runtime.block_on(config::execute_show(&cli, &matches)),
+        Command::HostStop => runtime.block_on(host::execute_stop(cli.data_dir)),
+        Command::Host(ref args) => host::execute_start(runtime, &cli, &matches, args),
+        Command::Identity => device::execute_identity(cli.data_dir.as_deref()),
+        _ => runtime.block_on(execute_host_client_command(cli)),
     }
 }
 
-fn exit_command(result: Result<i32>) -> ! {
+fn create_async_runtime() -> Result<Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread().enable_all().build()?)
+}
+
+/// 业务命令共用一次 Host 身份核验，登录与注册在连接成功后才读取密码。
+async fn execute_host_client_command(cli: Cli) -> Result<()> {
+    let client = RuntimeClient::connect_to_local_host(cli.data_dir.as_deref()).await?;
+    match cli.command {
+        Command::Project(args) => project::execute_command(&client, args).await,
+        Command::Ai(args) => ai::execute_command(&client, args).await,
+        Command::Account(command) => account::execute_command(&client, command).await,
+        Command::Status => host::execute_runtime_status(&client).await,
+        Command::HostStatus => host::execute_host_status(&client).await,
+        Command::Device(command) => device::execute_command(&client, command).await,
+        _ => unreachable!("command already handled before Host client dispatch"),
+    }
+}
+
+/// 保留远端命令的退出码，客户端执行出错时统一返回 255。
+fn exit_with_remote_command_result(result: Result<i32>) -> ! {
     std::process::exit(result.unwrap_or_else(|error| {
         eprintln!("{error:#}");
         255
     }))
-}
-
-async fn run_host(config: RuntimeConfig) -> Result<()> {
-    let snapshot = config.local_snapshot();
-    let summary = config.log_snapshot(&snapshot);
-    let console = crate::config::compact(&summary);
-    let _guard = crate::logging::init(
-        &config.dir.value,
-        config.stderr.value,
-        &config.filter.value,
-        summary,
-    );
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        ai_protocol = 2,
-        pid = std::process::id(),
-        "host.starting"
-    );
-    tracing::info!(name: "config.loaded", "{console}");
-    if !config.stderr.value && _guard.is_some() {
-        eprintln!("{console}");
-    }
-    let mut stage = "identity";
-    let result = async {
-        let store: Arc<dyn SessionStore> = match config.session_store.value {
-            SessionBackend::File => Arc::new(FileSessionStore::new(&config.dir.value)),
-            SessionBackend::Keyring => Arc::new(KeyringSessionStore),
-        };
-        let service =
-            DeviceService::with_data_dir(config.client.value, store, config.dir.value).await?;
-        stage = "shutdown_signal";
-        let shutdown = host_shutdown_signal()?;
-        stage = "node";
-        let host = Host::start_configured(
-            service,
-            &config.allow,
-            &config.allow_projects,
-            &config.allow_ai,
-            Some(config.relay.value),
-            config.agent,
-            Some(snapshot),
-        )
-        .await?;
-        let managed = config.managed.value;
-        stage = "running";
-        let (parent, closed) = tokio::sync::oneshot::channel();
-        if managed {
-            // A blocking Tokio stdin read could keep the runtime alive on IPC shutdown.
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-                let _ = parent.send(());
-            });
-            use std::io::Write;
-            let _ = writeln!(std::io::stdout(), "@host-ready");
-        } else {
-            eprintln!("AIDesk host ready: {} (Ctrl-C to stop)", host.endpoint_id());
-        }
-        let result = tokio::select! {
-            result = shutdown => result,
-            _ = closed, if managed => Ok(()),
-            _ = host.stop_requested() => Ok(()),
-        };
-        host.stop().await;
-        result
-    }
-    .await;
-    if result.is_err() {
-        tracing::error!(stage, "host.failed");
-    } else {
-        tracing::info!("host.stopped");
-    }
-    result
-}
-
-async fn stop_host(data_dir: Option<PathBuf>) -> Result<()> {
-    let dir = aidesk_device::resolve_data_dir(data_dir.as_deref())?;
-    let descriptor = dir.join("node-ipc.json");
-    if !descriptor.try_exists()? {
-        return Ok(());
-    }
-    let client = RuntimeClient::connect(Some(&dir)).await?;
-    client.request_stop().await?;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    // IPC drains before rc releases the device lock. Wait for both so a
-    // subsequent start can immediately reuse the same identity.
-    let lock = dir.join("device.key.online");
-    while descriptor.try_exists()? || node_locked(&lock)? {
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "Host shutdown timed out"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    Ok(())
-}
-
-fn node_locked(path: &std::path::Path) -> Result<bool> {
-    let file = match std::fs::OpenOptions::new().write(true).open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        #[cfg(windows)]
-        Err(e) if e.raw_os_error() == Some(32) => return Ok(true), // sharing violation
-        Err(e) => return Err(e.into()),
-    };
-    match file.try_lock() {
-        Ok(()) => Ok(false),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-    }
-}
-
-async fn run_account(cli: Cli) -> Result<()> {
-    let host = RuntimeClient::connect(cli.data_dir.as_deref()).await?;
-    let password = || {
-        eprintln!("Account server (Host): {}", host.server_origin());
-        rpassword::prompt_password("Account password (12-128 characters): ")
-    };
-    match cli.command {
-        Command::Project(args) => args.run(&host).await,
-        Command::Ai(args) => args.run(&host).await,
-        Command::RegisterAccount { username } => {
-            print_json(host.register(&username, &password()?).await?)
-        }
-        Command::Login { username } => {
-            use std::io::{IsTerminal, Write};
-            let username = match username {
-                Some(name) => name,
-                None => {
-                    let input = std::io::stdin();
-                    anyhow::ensure!(input.is_terminal(), "provide --username to log in");
-                    eprint!("Username: ");
-                    std::io::stderr().flush()?;
-                    let mut line = String::new();
-                    input.read_line(&mut line)?;
-                    line.trim().to_owned()
-                }
-            };
-            anyhow::ensure!(!username.trim().is_empty(), "username is required");
-            print_json(host.login(&username, &password()?).await?)
-        }
-        Command::Logout => host.logout().await,
-        Command::Status => print_json(host.status().await?),
-        Command::HostStatus => print_json(host.info().await?),
-        Command::Me => print_json(host.me().await?),
-        Command::Devices => print_json(host.list_devices().await?),
-        Command::DeviceCode => {
-            print_json(serde_json::json!({"device_code":host.get_device_code().await?}))
-        }
-        Command::BindDevice => print_json(host.bind_device().await?),
-        Command::ShowDevice { device_code } => print_json(host.device(&device_code).await?),
-        Command::RenameDevice { device_code, name } => {
-            print_json(host.rename_device(&device_code, &name).await?)
-        }
-        Command::UnbindDevice { device_code } => host.unbind_device(&device_code).await,
-        Command::Heartbeat => print_json(host.heartbeat().await?),
-        _ => unreachable!("non-account commands are dispatched before account requests"),
-    }
 }
 
 fn print_json(value: impl serde::Serialize) -> Result<()> {
@@ -379,20 +152,21 @@ fn print_json(value: impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-fn host_shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        Ok(async move {
-            tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
-            Ok(())
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        Ok(async { Ok(tokio::signal::ctrl_c().await?) })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_commands_keep_top_level_syntax() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("aidesk-runtime").chain(args.iter().copied())).map(|cli| cli.command);
+        assert!(matches!(parse(&["login"]), Ok(Command::Account(account::Command::Login { username: None }))));
+        assert!(matches!(
+            parse(&["rename-device", "123", "--name", "office"]),
+            Ok(Command::Device(device::Command::RenameDevice { device_code, name })) if device_code == "123" && name == "office"
+        ));
+        assert!(matches!(parse(&["shell", "123"]), Ok(Command::Remote(remote::Command::Shell { .. }))));
+        assert!(matches!(parse(&["identity"]), Ok(Command::Identity)));
+        assert!(parse(&["account", "login"]).is_err());
+        assert!(parse(&["device", "devices"]).is_err());
     }
 }
