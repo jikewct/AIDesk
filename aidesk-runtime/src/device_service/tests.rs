@@ -238,8 +238,9 @@ impl Fixture {
             Arc::new(|line| Ok(format!("ok\t{line}"))),
             &identity.key_path,
             identity.endpoint_id,
-            Arc::new(crate::runtime::api::RuntimeApi::with_node(
+            Arc::new(crate::runtime::api::RuntimeApi::initialize_with_rc_node(
                 api.clone(),
+                crate::runtime::initialize_permission_service(&api),
                 Default::default(),
                 crate::AgentConfig::load()?,
                 config_snapshot,
@@ -710,10 +711,23 @@ async fn verified_membership_reaches_node_and_is_cleared_after_logout() -> Resul
     f.login().await?;
     f.api.refresh_account_peers().await;
     ensure!(updates.lock().unwrap().last() == Some(&vec!["11".repeat(32)]));
+    ensure!(f.api.is_account_peer(&"11".repeat(32)));
+    ensure!(!f.api.is_account_peer(&f.api.identity.endpoint_id));
+    f.mock.unavailable.store(true, Ordering::SeqCst);
+    ensure!(f.call("auth.me", json!({})).await?["error"].is_object());
+    ensure!(!f.api.is_account_peer(&"11".repeat(32)));
+    f.mock.unavailable.store(false, Ordering::SeqCst);
+    f.mock.bound.store(false, Ordering::SeqCst);
+    f.api.refresh_account_peers().await;
+    ensure!(!f.api.is_account_peer(&"11".repeat(32)));
+    f.mock.bound.store(true, Ordering::SeqCst);
+    f.api.refresh_account_peers().await;
+    ensure!(f.api.is_account_peer(&"11".repeat(32)));
     f.store.clear(&f.api.origin)?;
     ensure!(f.api.heartbeat_tick().await.unwrap().online);
     f.api.refresh_account_peers().await;
     ensure!(updates.lock().unwrap().last().unwrap().is_empty());
+    ensure!(!f.api.is_account_peer(&"11".repeat(32)));
     Ok(())
 }
 

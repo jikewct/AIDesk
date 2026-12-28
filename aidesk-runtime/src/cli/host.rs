@@ -61,9 +61,9 @@ async fn run_runtime_host_process(config: RuntimeConfig) -> Result<()> {
         // 返回后才向父进程报告就绪。下面的 select! 只等待退出信号，连接由后台任务接收。
         let host = Host::start_configured(
             service,
-            &config.allow,
-            &config.allow_projects,
-            &config.allow_ai,
+            &[],
+            &[],
+            &[],
             Some(config.relay.value),
             config.agent,
             Some(snapshot),

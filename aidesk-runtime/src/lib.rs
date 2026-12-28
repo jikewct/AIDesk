@@ -14,6 +14,7 @@ pub(crate) fn log_id(value: &str) -> String {
     )
 }
 mod device_service;
+mod permission_service;
 mod project_service;
 mod remote_service;
 mod runtime;

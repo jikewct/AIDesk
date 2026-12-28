@@ -9,7 +9,7 @@ export function bindProjects(
 ) {
   const projectErrors: Record<string, string> = {
     method_not_found: 'Runtime 版本过旧，请升级并重启 Host。',
-    forbidden: '目标设备未授权项目访问，请检查 --allow-projects。',
+    forbidden: '请确认两台设备已绑定到同一账号，且目标设备已登录。',
     network_error: '无法连接项目服务，请检查目标设备及 Runtime 版本。',
     path_unavailable: '项目目录不存在或不可访问。',
     project_store_error: '项目数据库不可用，请检查 Runtime 数据目录。',

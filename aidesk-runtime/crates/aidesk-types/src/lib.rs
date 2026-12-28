@@ -1,6 +1,36 @@
 //! Data shared by the Agent, journal, and Runtime. No service or I/O dependencies.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Business actions shared by the Runtime policy and its transport adapters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Permission {
+    DeviceRead,
+    DeviceManage,
+    DesktopView,
+    DesktopControl,
+    TerminalOpen,
+    CommandExecute,
+    FileRead,
+    FileWrite,
+    FileDelete,
+    ProjectRead,
+    ProjectCreate,
+    ProjectUpdate,
+    ProjectDelete,
+    SessionRead,
+    SessionCreate,
+    SessionUpdate,
+    SessionDelete,
+    AiHistory,
+    AiExecute,
+    AiCancel,
+    AiUseLocalIdentity,
+    RuntimeRead,
+    RuntimeManage,
+    PermissionManage,
+}
+
 pub struct SessionContext {
     pub root: String,
     pub provider: Option<String>,

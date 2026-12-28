@@ -5,9 +5,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use aidesk_device::{AuthClient, ClientConfig};
-use aidesk_rc::embedded::{EndpointId, RelayOptions};
+use aidesk_rc::embedded::RelayOptions;
 use aidesk_runtime::AgentConfig;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use clap::{ArgMatches, parser::ValueSource};
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,15 +36,6 @@ pub struct HostArgs {
     /// Store sessions under data-dir (file, default) or in the OS keyring.
     #[arg(long, value_enum)]
     session_store: Option<SessionBackend>,
-    /// Persistently authorize this controller endpoint ID (repeatable).
-    #[arg(long)]
-    allow: Vec<EndpointId>,
-    /// Grant access to projects and session summaries for this run (repeatable).
-    #[arg(long)]
-    allow_projects: Vec<EndpointId>,
-    /// Grant access to transcripts and turns (also requires --allow-projects).
-    #[arg(long)]
-    allow_ai: Vec<EndpointId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -81,9 +72,6 @@ pub struct RuntimeConfig {
     pub relay: ConfigValue<RelayOptions>,
     pub managed: ConfigValue<bool>,
     pub session_store: ConfigValue<SessionBackend>,
-    pub allow: Vec<String>,
-    pub allow_projects: Vec<String>,
-    pub allow_ai: Vec<String>,
     pub stderr: ConfigValue<bool>,
     pub filter: ConfigValue<String>,
     timeout_secs: u64,
@@ -124,12 +112,6 @@ impl RuntimeConfig {
         no_proxy: bool,
         args: &HostArgs,
     ) -> Result<Self> {
-        ensure!(
-            args.allow_ai
-                .iter()
-                .all(|id| args.allow_projects.contains(id)),
-            "--allow-ai also requires --allow-projects for the same endpoint"
-        );
         let dir = std::path::absolute(aidesk_device::resolve_data_dir(data)?)?;
         let mut http = ClientConfig::new(server.to_owned());
         http.use_proxy_env = !no_proxy;
@@ -145,7 +127,6 @@ impl RuntimeConfig {
         tracing_subscriber::EnvFilter::try_new(&filter)
             .map_err(|_| anyhow!("invalid RUST_LOG filter"))?;
         let (relay, relay_source) = relay::load(&dir, args.relay.clone())?;
-        let ids = |v: &[EndpointId]| v.iter().map(ToString::to_string).collect();
         Ok(Self {
             dir: setting(dir, source(matches, "data_dir")),
             client: setting(client, source(matches, "server")),
@@ -156,9 +137,6 @@ impl RuntimeConfig {
                 args.session_store.unwrap_or(SessionBackend::File),
                 specified(args.session_store.is_some(), Cli),
             ),
-            allow: ids(&args.allow),
-            allow_projects: ids(&args.allow_projects),
-            allow_ai: ids(&args.allow_ai),
             proxy: setting(!no_proxy, specified(no_proxy, Cli)),
             timeout_secs,
             stderr,
@@ -187,7 +165,6 @@ impl RuntimeConfig {
                 specified(path.is_some(), Env),
             )
         };
-        let count = |ids: &[String]| setting(ids.len(), specified(!ids.is_empty(), Cli));
         let a = &self.agent.launchers;
         let network = &self.relay.value;
         let urls: Vec<_> = network
@@ -244,10 +221,11 @@ impl RuntimeConfig {
                 "remote_claude_bin": bin(&a.remote_claude,"unset"),
             },
             "security": {
+                // Keep the diagnostics response shape. Host no longer accepts explicit grants.
+                "allow_count": setting(0, Builtin),
+                "allow_projects_count": setting(0, Builtin),
+                "allow_ai_count": setting(0, Builtin),
                 "account_codex": setting(self.agent.account_codex.unwrap_or(false),specified(self.agent.account_codex.is_some(),Env)),
-                "allow_count": count(&self.allow),
-                "allow_projects_count": count(&self.allow_projects),
-                "allow_ai_count": count(&self.allow_ai),
             },
         })
     }

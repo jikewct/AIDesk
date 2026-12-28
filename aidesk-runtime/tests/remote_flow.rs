@@ -11,9 +11,9 @@ use tokio::time::{sleep, timeout};
 static PAIR_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn remote_projects_require_separate_authorization() -> Result<()> {
+async fn remote_projects_and_ai_require_verified_membership() -> Result<()> {
     let _pair = PAIR_TEST.lock().await;
-    for grant in [false, true] {
+    for member in [false, true] {
         let dir = tempfile::tempdir()?;
         let target = common::service(&dir.path().join("target")).await?;
         let target_id = target.local_device_info();
@@ -21,9 +21,12 @@ async fn remote_projects_require_separate_authorization() -> Result<()> {
             controller_with_target(&dir.path().join("controller"), &target_id).await?;
         let id = service.local_device_info();
         let controller = Host::start(service, &[]).await?;
-        let peers = std::slice::from_ref(&id.endpoint_id);
-        let host =
-            Host::start_with_projects(target, peers, if grant { peers } else { &[] }).await?;
+        let (host, account) = if member {
+            let (host, http) = pairing::member_host(&dir.path().join("target"), &id).await?;
+            (host, Some(http))
+        } else {
+            (Host::start(target, &[]).await?, None)
+        };
         pair(&id, &target_id).await?;
         let client = RuntimeClient::connect(id.key_path.parent()).await?;
         let remote = client
@@ -40,19 +43,14 @@ async fn remote_projects_require_separate_authorization() -> Result<()> {
             "conflict"
         );
         let result = remote.open(dir.path().to_str().unwrap()).await;
-        if grant {
+        if member {
             let p = result?;
             let s = remote.create_session(&p.id, Some("remote")).await?;
-            let denied = client
+            client
                 .ai(Some(CODE))
                 .session(&p.id, &s.id)
                 .history(serde_json::json!({}))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                denied.downcast::<aidesk_runtime::RemoteError>()?.code,
-                "forbidden"
-            );
+                .await?;
             assert!(dir.path().join("target/projects.db").is_file());
             assert!(!dir.path().join("controller/projects.db").exists());
             assert!(
@@ -60,9 +58,30 @@ async fn remote_projects_require_separate_authorization() -> Result<()> {
                     .join(format!(".ai/sessions/{}.jsonl", s.id))
                     .is_file()
             );
-            assert_eq!(remote.list_sessions(&p.id).await?, vec![s]);
+            assert_eq!(remote.list_sessions(&p.id).await?, vec![s.clone()]);
             let local = RuntimeClient::connect(target_id.key_path.parent()).await?;
             assert_eq!(local.projects(None).get(&p.id).await?, p);
+            local.logout().await?;
+            assert_eq!(
+                remote
+                    .list()
+                    .await
+                    .unwrap_err()
+                    .downcast::<aidesk_runtime::RemoteError>()?
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(
+                client
+                    .ai(Some(CODE))
+                    .session(&p.id, &s.id)
+                    .history(serde_json::json!({}))
+                    .await
+                    .unwrap_err()
+                    .downcast::<aidesk_runtime::RemoteError>()?
+                    .code,
+                "forbidden"
+            );
         } else {
             assert_eq!(
                 result
@@ -78,6 +97,9 @@ async fn remote_projects_require_separate_authorization() -> Result<()> {
         controller.stop().await;
         host.stop().await;
         http.abort();
+        if let Some(account) = account {
+            account.abort();
+        }
     }
     Ok(())
 }
@@ -92,11 +114,7 @@ async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Res
         controller_with_target(&dir.path().join("controller"), &host_id).await?;
     let controller_id = controller_service.local_device_info();
     let controller = Host::start(controller_service, &[]).await?;
-    let host = Host::start(
-        host_service,
-        std::slice::from_ref(&controller_id.endpoint_id),
-    )
-    .await?;
+    let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
     let connect = || RuntimeClient::connect(controller_id.key_path.parent());
     let checks = async {
         pair(&controller_id, &host_id).await?;
@@ -190,28 +208,26 @@ async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Res
             structured_operations(&client, dir.path()),
         )
         .await??;
-        ask(&host_id, &format!("auto\t{}\t0", controller.endpoint_id()))?;
-        // Elevated requests must fail without a grant, without waiting for a desktop prompt.
+        // A persisted rc auto-accept grant must not survive account logout as authorization.
+        ask(&host_id, &format!("auto\t{}\t1", controller.endpoint_id()))?;
+        RuntimeClient::connect(host_id.key_path.parent())
+            .await?
+            .logout()
+            .await?;
         let denied = timeout(
             Duration::from_secs(20),
-            remote.exec(
-                CODE,
-                "echo must-not-run",
-                ExecOptions {
-                    admin: true,
-                    ..Default::default()
-                },
-            ),
+            remote.exec(CODE, "echo must-not-run", Default::default()),
         )
         .await?;
         ensure!(
             denied.is_err(),
-            "host accepted a command without auto-accept authorization"
+            "host accepted a command after account logout"
         );
         Ok::<_, anyhow::Error>(())
     }
     .await;
     tokio::join!(controller.stop(), host.stop());
+    account.abort();
     http.abort();
     checks?;
     ensure!(
@@ -233,11 +249,7 @@ async fn copy_round_trips_nested_binary_files_and_reports_failures() -> Result<(
     let controller_id = controller_service.local_device_info();
     let host_id = host_service.local_device_info();
     let controller = Host::start(controller_service, &[]).await?;
-    let host = Host::start(
-        host_service,
-        std::slice::from_ref(&controller_id.endpoint_id),
-    )
-    .await?;
+    let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
     let connect = || RuntimeClient::connect(controller_id.key_path.parent());
     let checks = async {
         pair(&controller_id, &host_id).await?;
@@ -312,6 +324,7 @@ async fn copy_round_trips_nested_binary_files_and_reports_failures() -> Result<(
     }
     .await;
     tokio::join!(controller.stop(), host.stop());
+    account.abort();
     checks
 }
 
@@ -478,7 +491,7 @@ async fn shell_restores_terminal_after_exit_and_disconnect() -> Result<()> {
     let (service, http) = controller_with_target(&dir.path().join("controller"), &host_id).await?;
     let controller_id = service.local_device_info();
     let controller = Host::start(service, &[]).await?;
-    let host = Host::start(target, std::slice::from_ref(&controller_id.endpoint_id)).await?;
+    let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
     pair(&controller_id, &host_id).await?;
     let client = RuntimeClient::connect(controller_id.key_path.parent()).await?;
     let remote = client.remote();
@@ -490,6 +503,7 @@ async fn shell_restores_terminal_after_exit_and_disconnect() -> Result<()> {
     });
     controller.stop().await;
     http.abort();
+    account.abort();
     ensure!(result.is_err());
     println!("Enter restored to verify terminal input");
     let mut line = String::new();

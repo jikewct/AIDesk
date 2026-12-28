@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'aidesk-runtime/**'
+      - 'third_party/remote-control'
       - 'aidesk-desktop/**'
       - 'sdk/aidesk-runtime/**'
       - 'tests/aidesk-runtime/**'
@@ -28,5 +29,12 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
+      - run: cargo test --locked -p aidesk-runtime --features desktop --test remote_flow
+      - name: Verify embedded and native rc authorization
+        run: >-
+          cargo test --locked --manifest-path third_party/remote-control/Cargo.toml
+          -p remote-control --no-default-features --features embedded --lib --
+          embedding_policy_replaces_grants account_membership_auto_accepts
+          terminal_and_admin_writes_require
       - run: npm run test:host
       - run: npm run smoke

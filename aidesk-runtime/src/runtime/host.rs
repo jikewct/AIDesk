@@ -1,8 +1,11 @@
 //! Runtime owns the local IPC transport and the node it serves.
 use crate::device_service::Devices;
+use crate::permission_service::{Permission, PermissionRequest, Subject};
 use aidesk_rc::{NodeIdentity, RcService};
 use anyhow::Result;
 use std::sync::Arc;
+
+pub(super) type RemoteProjectApi = Arc<tokio::sync::RwLock<Option<Arc<crate::runtime::api::RuntimeApi>>>>;
 
 pub struct Host {
     remote_projects: Arc<tokio::sync::RwLock<Option<Arc<crate::runtime::api::RuntimeApi>>>>,
@@ -20,7 +23,7 @@ impl Host {
         Self::start_with_projects(service, allowed, &[]).await
     }
 
-    /// Explicit grants supplement account membership for this Host invocation.
+    /// 兼容旧调用方，授权由同账号设备关系决定。
     pub async fn start_with_projects(
         service: aidesk_device::DeviceService,
         allowed: &[String],
@@ -56,25 +59,12 @@ impl Host {
         agent: crate::AgentConfig,
         startup_config: Option<serde_json::Value>,
     ) -> Result<Self> {
-        let ai_peers = ai_peers
-            .iter()
-            .map(|p| {
-                p.parse::<aidesk_rc::embedded::EndpointId>()
-                    .map(|p| p.to_string())
-            })
-            .collect::<Result<std::collections::HashSet<_>, _>>()?;
-        let peers = project_peers
-            .iter()
-            .map(|peer| {
-                peer.parse::<aidesk_rc::embedded::EndpointId>()
-                    .map(|p| p.to_string())
-            })
-            .collect::<Result<std::collections::HashSet<_>, _>>()?;
         anyhow::ensure!(
-            ai_peers.is_subset(&peers),
-            "--allow-ai also requires --allow-projects for the same endpoint"
+            allowed.is_empty() && project_peers.is_empty() && ai_peers.is_empty(),
+            "explicit grants are unsupported; bind both devices to the same account"
         );
-        let devices = Devices::new(service);
+        let devices = Arc::new(Devices::new(service));
+        let permissions = super::initialize_permission_service(&devices);
         // Acquire the node identity lock before publishing the descriptor, so a
         // duplicate launch cannot overwrite another host's live IPC endpoint.
         let identity = devices.identity();
@@ -82,11 +72,14 @@ impl Host {
             key_path: identity.key_path.clone(),
             endpoint_id: identity.endpoint_id.clone(),
         };
-        let rc = Arc::new(RcService::start_with_relay(&node_identity, allowed, relay).await?);
-
-        let devices = Arc::new(devices);
-        let api = Arc::new(crate::runtime::api::RuntimeApi::with_node(
+        let policy = permissions.clone();
+        let authorize: aidesk_rc::AuthorizeFn = Arc::new(move |peer, permission| {
+            policy.check(PermissionRequest::new(&Subject::Remote(peer), permission))
+        });
+        let rc = Arc::new(RcService::start_with_authorization(&node_identity, relay, authorize).await?);
+        let api = Arc::new(crate::runtime::api::RuntimeApi::initialize_with_rc_node(
             devices.clone(),
+            permissions,
             Arc::downgrade(&rc),
             agent,
             startup_config,
@@ -95,31 +88,17 @@ impl Host {
         let stop_requested = api.stop_requested.clone();
         let remote_projects = Arc::new(tokio::sync::RwLock::new(Some(api.clone())));
         let incoming = remote_projects.clone();
-        let node = Arc::downgrade(&rc);
-        let stream_node = node.clone();
         let stream_api = Arc::downgrade(&api);
-        let grants = ai_peers.clone();
         rc.serve_projects_with_ai(
-            move |peer, bytes| {
-                let member = node.upgrade().is_some_and(|rc| rc.is_account_peer(&peer));
-                let incoming = incoming.clone();
-                let allowed = member || peers.contains(&peer);
-
-                async move {
-                    let gate = incoming.read().await;
-                    crate::runtime::routing::receive(gate.as_ref(), allowed, bytes).await
-                }
-            },
+            move |peer, bytes| crate::runtime::routing::handle_remote_project_request(incoming.clone(), peer, bytes),
             move |peer, stream| {
                 let api = stream_api.upgrade();
-                let allowed = grants.contains(&peer);
-                let node = stream_node.clone();
                 async move {
                     if let Some(api) = api {
                         let identity = Some(Arc::from(peer.as_str()));
+                        let permissions = api.permissions.clone();
                         let auth = move || {
-                            node.upgrade()
-                                .is_some_and(|n| allowed || n.is_account_peer(&peer))
+                            permissions.check(PermissionRequest::new(&Subject::Remote(&peer), Permission::AiHistory))
                         };
                         if crate::runtime::transport::ai_stream::serve(
                             stream,

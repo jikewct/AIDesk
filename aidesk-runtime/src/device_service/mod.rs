@@ -1,4 +1,4 @@
-//! Serialize foreground device operations and coordinate presence and account peers.
+//! 协调前台账号操作、本机在线状态和同一账号下的设备成员。
 pub(crate) mod heartbeat;
 use crate::ServiceError;
 use aidesk_device::{DeviceService, Error, LocalDeviceInfo};
@@ -19,6 +19,7 @@ pub(crate) struct Devices {
     identity: LocalDeviceInfo,
     pub(crate) origin: String,
     snapshot: std::sync::RwLock<Snapshot>,
+    account_peers: std::sync::RwLock<std::collections::HashSet<String>>,
     peer_sync: std::sync::RwLock<Option<PeerSync>>,
 }
 
@@ -40,6 +41,7 @@ impl Devices {
 
             identity,
             origin,
+            account_peers: Default::default(),
             peer_sync: std::sync::RwLock::new(None),
         }
     }
@@ -52,6 +54,7 @@ impl Devices {
         &self.identity
     }
 
+    /// 项目和 AI 路由共用设备查询，核对返回的设备码后才使用端点。
     pub(crate) async fn resolve_endpoint(
         &self,
         device_code: String,
@@ -73,6 +76,7 @@ impl Devices {
             .ok_or_else(|| ServiceError::new("protocol_error", "Missing endpoint ID"))
     }
 
+    /// 身份与心跳状态直接读快照。其余操作串行访问设备服务，并在账号变化后同步成员。
     pub(crate) async fn execute(
         &self,
         operation: Operation,
@@ -82,8 +86,7 @@ impl Devices {
             Operation::HeartbeatStatus => return Ok(json!(self.heartbeat_status())),
             _ => {}
         }
-        // Concurrent project and AI RPCs each resolve the target via device.get.
-        // Queue these reads, but still reject competing writes before side effects.
+        // 并发项目和 AI 请求都要查询设备，允许 device.get 排队。其余操作遇到竞争立即返回 busy。
         let _request = if matches!(operation, Operation::Get(_)) {
             self.requests.lock().await
         } else {
@@ -102,12 +105,17 @@ impl Devices {
             Operation::Register(p) => Ok(json!(service.register(&p.username, &p.password).await?)),
             _ => {
                 let may_enroll = matches!(operation, Operation::Login(_) | Operation::BindDevice);
+                let refresh = matches!(
+                    operation,
+                    Operation::List | Operation::Directory | Operation::Restore | Operation::Me
+                );
                 let result = self.account_request(&mut service, operation).await;
                 self.update_account(&service, may_enroll);
                 if may_enroll && result.is_ok() {
                     self.peers_changed.notify_one();
                 }
                 if service.current_user().is_none()
+                    || (refresh && result.is_err())
                     || result
                         .as_ref()
                         .is_err_and(|e| e.code == "credential_store_error")
@@ -119,7 +127,7 @@ impl Devices {
         }
     }
 
-    /// Account operations share credentials but never drive device presence.
+    /// 登录和登出直接处理凭据。其余操作先恢复或同步账号，会话切换时撤销旧成员。
     async fn account_request(
         &self,
         service: &mut DeviceService,
@@ -131,6 +139,7 @@ impl Devices {
             if previous.as_deref() != service.current_user().map(|u| u.id.as_str()) {
                 self.sync_account_peers(&[])?;
             }
+            // 登录成功后绑定仍可能失败，分别返回账号信息与绑定结果。
             let login = result?;
             return Ok(json!({
                 "user": login.user,
@@ -169,6 +178,7 @@ impl Devices {
                 Ok(json!(service.rename_device(&p.device_code, &p.name).await?))
             }
             Operation::Unbind(p) => {
+                // 先清空成员再触发刷新，避免解绑后继续使用旧目录授权。
                 service.unbind_device(&p.device_code).await?;
                 self.sync_account_peers(&[])?;
                 self.peers_changed.notify_one();
@@ -220,6 +230,7 @@ impl Devices {
     }
 
     /// Revalidate remote-control membership even when the lobby is closed.
+    /// 后台更新账号设备成员，供远端授权和节点会话管理使用。
     pub(crate) async fn refresh_account_peers(&self) {
         let mut service = self.service.lock().await;
         let devices = match service.sync_session().await {
@@ -232,6 +243,11 @@ impl Devices {
         }
     }
 
+    pub(crate) fn is_account_peer(&self, peer: &str) -> bool {
+        self.account_peers.read().unwrap().contains(peer)
+    }
+
+    // Discovery and session teardown only. The node is not the source of authorization.
     pub(crate) fn set_peer_sync(&self, sync: Option<PeerSync>) {
         let mut current = self.peer_sync.write().unwrap();
         if let Some(previous) = current.take() {
@@ -264,10 +280,18 @@ impl Devices {
     }
 
     fn sync_account_peers(&self, peers: &[String]) -> std::result::Result<(), ServiceError> {
-        if let Some(sync) = self.peer_sync.read().unwrap().as_ref() {
-            sync(peers).map_err(|_| {
-                ServiceError::new("identity_error", "Cannot update account peer discovery")
-            })?;
+        // Never hold the membership lock while entering rc. Its admission callback
+        // can query membership under the node lock.
+        *self.account_peers.write().unwrap() = peers.iter().cloned().collect();
+        if let Some(sync) = self.peer_sync.read().unwrap().as_ref()
+            && sync(peers).is_err()
+        {
+            self.account_peers.write().unwrap().clear();
+            let _ = sync(&[]);
+            return Err(ServiceError::new(
+                "identity_error",
+                "Cannot update account peer discovery",
+            ));
         }
         Ok(())
     }

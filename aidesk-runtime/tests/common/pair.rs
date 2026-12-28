@@ -104,8 +104,17 @@ pub async fn controller_with_target(
     )?;
     let device = json!({"id":"2","device_code":CODE,"name":"Target","platform":std::env::consts::OS,
         "endpoint_id":target.endpoint_id,"runtime_version":"1","created_at":"now"});
-    let page = json!({"devices":[device],"next_cursor":null});
+    let service = DeviceService::with_data_dir(client, store, path).await?;
+    let mut local = device.clone();
+    local["endpoint_id"] = json!(service.local_device_info().endpoint_id);
+    local["device_code"] = json!("0123456788");
+    local["id"] = json!("1");
+    let page = json!({"devices":[local,device],"next_cursor":null});
     let app = Router::new()
+        .route(
+            "/api/v1/auth/logout",
+            axum::routing::post(|| async { Json(()) }),
+        )
         .route("/api/v1/auth/me", get(move || async move { Json(user) }))
         .route("/api/v1/devices", get(move || async move { Json(page) }))
         .route(
@@ -113,8 +122,19 @@ pub async fn controller_with_target(
             get(move || async move { Json(device) }),
         );
     let http = tokio::spawn(async move { axum::serve(listener, app).await });
-    Ok((
-        DeviceService::with_data_dir(client, store, path).await?,
-        http,
-    ))
+    Ok((service, http))
+}
+
+pub async fn member_host(
+    path: &std::path::Path,
+    controller: &LocalDeviceInfo,
+) -> Result<(
+    aidesk_runtime::Host,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+)> {
+    let (service, http) = controller_with_target(path, controller).await?;
+    let host = aidesk_runtime::Host::start(service, &[]).await?;
+    let client = aidesk_runtime::RuntimeClient::connect(Some(path)).await?;
+    ensure!(client.list_devices().await?.len() == 2);
+    Ok((host, http))
 }

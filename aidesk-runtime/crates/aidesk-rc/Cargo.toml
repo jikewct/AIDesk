@@ -8,7 +8,9 @@ publish.workspace = true
 desktop = ["remote-control/desktop"]
 
 [dependencies]
+aidesk-types = { path = "../aidesk-types" }
 anyhow = "1"
+iroh = { version = "1.4.1", default-features = false }
 zeroize = "1"
 remote-control = { path = "../../../third_party/remote-control/apps/remote-control", default-features = false, features = ["embedded"] }
 rc-ident.workspace = true

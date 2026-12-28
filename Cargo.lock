@@ -117,7 +117,9 @@ dependencies = [
 name = "aidesk-rc"
 version = "0.1.0"
 dependencies = [
+ "aidesk-types",
  "anyhow",
+ "iroh",
  "rc-ident",
  "rc-net",
  "rc-node",

@@ -1,10 +1,10 @@
 use crate::{
+    permission_service::Subject,
     runtime::api::device::validate_code,
     runtime::api::project::Operation,
     runtime::api::{ApiError, RuntimeApi},
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 fn invalid() -> ApiError {
     ApiError::new("invalid_params", "Invalid project request")
@@ -17,7 +17,8 @@ fn protocol() -> ApiError {
 }
 
 impl RuntimeApi {
-    pub(crate) async fn route_request(
+    /// 先剥离路由字段，再解析项目操作。无设备码时本机执行，否则校验端点后只转发操作本身。
+    pub(crate) async fn route_project_request(
         &self,
         method: String,
         mut params: Value,
@@ -32,7 +33,9 @@ impl RuntimeApi {
         let request = {
             let op: Operation = serde_json::from_value(body).map_err(|_| invalid())?;
             if code.is_none() {
-                return op.execute(&self.projects).await;
+                return op
+                    .authorize_and_execute_project_operation(self, Subject::Local)
+                    .await;
             }
             serde_json::to_vec(&op)
         }
@@ -60,6 +63,7 @@ impl RuntimeApi {
             .request_project(&target, &request)
             .await
             .map_err(|_| network())?;
+        // 远端只返回业务结果或错误码，由本机重建面向客户端的错误信息。
         let reply: Value = serde_json::from_slice(&response).map_err(|_| protocol())?;
         match (
             reply.get("result"),
@@ -87,20 +91,19 @@ impl RuntimeApi {
     }
 }
 
-/// The wire type cannot express forwarding, device requests or shell commands.
-pub(crate) async fn receive(
-    service: Option<&Arc<RuntimeApi>>,
-    allowed: bool,
+/// 用连接提供的对端身份执行项目操作。报文类型不包含二次转发、设备管理或终端命令。
+pub(super) async fn handle_remote_project_request(
+    remote_project_api: super::host::RemoteProjectApi,
+    remote_endpoint_id: String,
     bytes: Vec<u8>,
 ) -> Vec<u8> {
+    // 持有读锁直到操作结束并生成应答，关闭流程取得写锁后会撤下入口。
+    let project_api_guard = remote_project_api.read().await;
     let result = async {
-        if !allowed {
-            tracing::warn!(error_code = "forbidden", "project.access_denied");
-            return Err(ApiError::new("forbidden", "Project access denied"));
-        }
-        let service = service.ok_or_else(network)?;
+        let service = project_api_guard.as_ref().ok_or_else(network)?;
         let op: Operation = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        op.execute(&service.projects).await
+        op.authorize_and_execute_project_operation(service, Subject::Remote(&remote_endpoint_id))
+            .await
     }
     .await;
     let reply = match result {

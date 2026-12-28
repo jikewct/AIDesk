@@ -124,6 +124,26 @@ fn viewer_reports_missing_build_or_host_and_keeps_internal_commands_hidden() -> 
 }
 
 #[test]
+fn host_rejects_legacy_grants() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for flag in ["--allow", "--allow-projects", "--allow-ai"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(["host", flag, "invalid"])
+            .output()?;
+        let message = String::from_utf8_lossy(&output.stderr);
+        ensure!(
+            !output.status.success()
+                && message.contains("unexpected argument")
+                && message.contains(flag),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn config_commands_keep_preview_offline_and_reject_show_overrides_before_connecting() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let data = dir.path().join("missing");

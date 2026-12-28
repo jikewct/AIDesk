@@ -563,10 +563,9 @@ async fn exercise() -> Result<()> {
     let (controller, http) =
         pairing::controller_with_target(&dir.path().join("controller"), &identity).await?;
     let cid = controller.local_device_info();
-    let peers = std::slice::from_ref(&cid.endpoint_id);
     let controller = Host::start(controller, &[]).await?;
     let remote = RuntimeClient::connect(cid.key_path.parent()).await?;
-    let host = Host::start_with_ai(service, &[], peers, peers).await?;
+    let (host, account) = pairing::member_host(&target, &cid).await?;
     let local = RuntimeClient::connect(Some(&target)).await?;
     let stopped = local
         .ai(None)
@@ -627,8 +626,26 @@ async fn exercise() -> Result<()> {
         ),
         "forbidden"
     );
+    // A subscription opened before logout must not deliver later local changes.
+    let mut feed = chat.subscribe(None).await?;
+    feed.next().await?;
+    local.logout().await?;
+    local
+        .ai(None)
+        .session(&p.id, &sessions[0].0)
+        .configure(ConfigPatch {
+            model: Some(Some("after-logout".into())),
+            reasoning_effort: None,
+        })
+        .await?;
+    let err = tokio::time::timeout(Duration::from_secs(8), feed.next())
+        .await?
+        .err()
+        .expect("revoked stream received an event");
+    assert_eq!(code(err), "forbidden");
     host.stop().await;
     controller.stop().await;
+    account.abort();
     http.abort();
     let text = fs::read_to_string(log.path())?;
     for private in [

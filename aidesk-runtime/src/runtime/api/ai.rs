@@ -1,4 +1,4 @@
-//! Runtime owns resource resolution and composition of project and agent operations.
+//! 将 AI 协议请求映射到项目资源和智能体操作。
 use super::{ApiError, RuntimeApi, history::*};
 use crate::ai_service::{self, Operation as Op, Peer};
 use aidesk_types::Provider;
@@ -76,6 +76,7 @@ fn unsupported() -> ApiError {
 }
 type Feed = (V, Option<watch::Receiver<()>>);
 impl RuntimeApi {
+    /// 逐次检查方法、调用方和资源权限，再分别处理提供方、模型和会话请求。
     pub(crate) async fn ai_request(
         self: &Arc<Self>,
         m: String,
@@ -86,6 +87,24 @@ impl RuntimeApi {
         if !METHODS.contains(&m.as_str()) {
             return Err(unsupported());
         }
+        use crate::permission_service::{Permission, PermissionRequest, Resource, Subject};
+        let action = match m.as_str() {
+            "ai.session.create" => Permission::SessionCreate,
+            "ai.session.update" => Permission::SessionUpdate,
+            "ai.session.remove" => Permission::SessionDelete,
+            "ai.session.get" | "ai.session.list" => Permission::SessionRead,
+            "ai.session.send" => Permission::AiExecute,
+            "ai.session.cancel" => Permission::AiCancel,
+            _ => Permission::AiHistory,
+        };
+        let resource = p["session_id"]
+            .as_str()
+            .map(Resource::Session)
+            .or_else(|| p["project_id"].as_str().map(Resource::Project))
+            .unwrap_or(Resource::Global);
+        self.permissions.require(
+            PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
+        )?;
         if m.starts_with("ai.provider.") {
             let get = m.ends_with("get");
             fields(&p, if get { "provider refresh" } else { "refresh" })?;
@@ -163,7 +182,7 @@ impl RuntimeApi {
         let api = self.clone();
         let span = tracing::Span::current();
         tokio::task::spawn_blocking(move || {
-            span.in_scope(|| api.session_request(&m, &p, peer, previous))
+            span.in_scope(|| api.handle_ai_session_request(&m, &p, peer, previous))
         })
         .await
         .map_err(|_| ai_service::error("provider_error"))?
@@ -269,7 +288,8 @@ impl RuntimeApi {
         });
         Ok(json!({"sessions":sessions,"page":{"has_before":more,"before_cursor":cursor}}))
     }
-    fn session_request(
+    /// 列表和创建按项目处理，已有会话先核对所属项目，再执行配置、轮次或历史操作。
+    fn handle_ai_session_request(
         self: &Arc<Self>,
         m: &str,
         p: &V,

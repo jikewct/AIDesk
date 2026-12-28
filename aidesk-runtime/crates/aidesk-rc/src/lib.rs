@@ -7,9 +7,11 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "desktop")]
 pub use embedded::{LobbyDevice, LobbyDirectory};
-pub use remote_control::embedded;
 #[cfg(feature = "desktop")]
 pub use remote_control::embedded::desktop_bridge;
+pub use remote_control::{AccessPolicy, PeerAccess, embedded};
+mod authorization;
+pub use authorization::AuthorizeFn;
 mod project;
 pub use project::AiStream;
 mod terminal;
@@ -51,6 +53,25 @@ impl RcService {
         allowed: &[String],
         relay: Option<embedded::RelayOptions>,
     ) -> Result<Self> {
+        Self::start_with_policy(identity, allowed, relay, None).await
+    }
+
+    /// Install the application's authorizer before the node starts listening.
+    pub async fn start_with_authorization(
+        identity: &NodeIdentity,
+        relay: Option<embedded::RelayOptions>,
+        authorize: AuthorizeFn,
+    ) -> Result<Self> {
+        let policy = authorization::adapt(authorize);
+        Self::start_with_policy(identity, &[], relay, Some(policy)).await
+    }
+
+    pub async fn start_with_policy(
+        identity: &NodeIdentity,
+        allowed: &[String],
+        relay: Option<embedded::RelayOptions>,
+        policy: Option<AccessPolicy>,
+    ) -> Result<Self> {
         let key_path = identity.key_path.clone();
         // Node can create missing keys; AIDesk must only use the prepared identity.
         let endpoint_id = tokio::task::spawn_blocking(move || {
@@ -80,7 +101,9 @@ impl RcService {
             .iter()
             .map(|id| id.parse())
             .collect::<Result<_, _>>()?;
-        let node = Node::start_with_relay(options, relay)
+        // 进入 rc 的 node/lifecycle.rs，创建网络端点并启动 serve_endpoint。
+        // 本机 IPC 由上层 Host 在注册应用协议后单独启动。
+        let node = Node::start_with_policy(options, relay, policy)
             .await
             .context("start AIDesk node")?;
         if node.id().to_string() != identity.endpoint_id {
@@ -93,6 +116,7 @@ impl RcService {
     /// Supplies node requests to the owning application's transport.
     pub fn request_handler(&self) -> embedded::NodeRequest {
         let node = self.node.clone();
+        // Host 把此闭包交给 IPC Server。只有通过本机鉴权和白名单检查的 rc 文本才进入 Node::request。
         std::sync::Arc::new(move |request| Ok(node.request(request)))
     }
 

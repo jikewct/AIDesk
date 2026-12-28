@@ -15,7 +15,7 @@
     "test": "npm run test:ui && npm run test:runtime",
     "test:ui": "npm test -w aidesk && npm run test:unit -w @aidesk/runtime-sdk",
     "test:sdk": "npm test -w @aidesk/runtime-sdk",
-    "test:runtime": "node aidesk-runtime/scripts/check-boundaries.mjs && cargo test --locked -p aidesk-runtime -p aidesk-agent -p aidesk-storage -p aidesk-types --features aidesk-runtime/desktop --lib --bin aidesk-runtime --test terminal_cli --test ai_flow --test projects",
+    "test:runtime": "node aidesk-runtime/scripts/check-boundaries.mjs && cargo test --locked -p aidesk-runtime -p aidesk-rc -p aidesk-agent -p aidesk-storage -p aidesk-types --features aidesk-runtime/desktop --lib --bin aidesk-runtime --test terminal_cli --test ai_flow --test projects",
     "test:host": "node scripts/desktop.mjs host",
     "smoke": "node scripts/desktop.mjs smoke",
     "smoke:ai": "node scripts/desktop.mjs smoke:ai",

@@ -1,4 +1,5 @@
-//! JSON IPC shared by device and project operations.
+//! 组织 Host 的业务服务，处理普通 JSON 请求，并为 AI 流提供业务入口。
+use crate::permission_service::{Permission, PermissionRequest, PermissionService, Subject};
 use crate::{device_service::Devices, project_service::ProjectService};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,20 +17,23 @@ pub(crate) struct RuntimeApi {
     pub stop_requested: Arc<tokio::sync::Notify>,
     pub ai: Arc<crate::ai_service::AIService>,
     pub devices: Arc<Devices>,
+    pub permissions: Arc<PermissionService>,
     pub projects: Arc<ProjectService>,
 }
 impl RuntimeApi {
     #[cfg(test)]
     pub(crate) fn new(devices: Arc<Devices>) -> Self {
-        Self::with_node(
-            devices,
+        Self::initialize_with_rc_node(
+            devices.clone(),
+            super::initialize_permission_service(&devices),
             Default::default(),
             crate::AgentConfig::load().unwrap(),
             None,
         )
     }
-    pub(crate) fn with_node(
+    pub(crate) fn initialize_with_rc_node(
         devices: Arc<Devices>,
+        permissions: Arc<PermissionService>,
         node: std::sync::Weak<aidesk_rc::RcService>,
         agent: crate::AgentConfig,
         startup_config: Option<Value>,
@@ -37,9 +41,10 @@ impl RuntimeApi {
         let path = devices.identity().key_path.with_file_name("projects.db");
         let projects = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(path)));
         let account_codex = agent.account_codex.unwrap_or(false);
-        let access_node = node.clone();
+        let access = permissions.clone();
         Self {
             startup_config,
+            permissions,
             ai: Arc::new(crate::ai_service::AIService::new(
                 Arc::new(super::sessions::ProjectSessions(projects.clone())),
                 projects.history(),
@@ -51,9 +56,10 @@ impl RuntimeApi {
                         None => Access::Local,
                         Some(peer)
                             if account_codex
-                                && access_node
-                                    .upgrade()
-                                    .is_some_and(|n| n.is_account_peer(peer)) =>
+                                && access.check(PermissionRequest::new(
+                                    &Subject::Remote(peer),
+                                    Permission::AiUseLocalIdentity,
+                                )) =>
                         {
                             Access::Account
                         }
@@ -120,11 +126,12 @@ fn empty_params() -> Value {
 }
 
 impl RuntimeApi {
+    /// 解析普通 JSON 请求并校验 ID 和版本。项目在执行端授权，其余方法先检查本地权限。
     pub(crate) async fn request(&self, text: &str) -> String {
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(_) => {
-                return Self::reply(
+                return Self::build_json_response(
                     None,
                     Err(ApiError::new("invalid_request", "Invalid JSON request")),
                 );
@@ -166,9 +173,23 @@ impl RuntimeApi {
             }
             if request.method.starts_with("project.") && METHODS.contains(&request.method.as_str())
             {
-                return self.route_request(request.method, request.params).await;
+                return self
+                    .route_project_request(request.method, request.params)
+                    .await;
             }
-            self.dispatch(&request.method, request.params).await
+            let action = match request.method.as_str() {
+                "runtime.stop" => Permission::RuntimeManage,
+                "runtime.status" | "runtime.info" | "runtime.config" => Permission::RuntimeRead,
+                "auth.login" | "auth.logout" | "auth.register" | "auth.restore" | "device.bind"
+                | "device.rename" | "device.unbind" | "device.heartbeat" => {
+                    Permission::DeviceManage
+                }
+                _ => Permission::DeviceRead,
+            };
+            self.permissions
+                .require(PermissionRequest::new(&Subject::Local, action))?;
+            self.dispatch_runtime_and_device_request(&request.method, request.params)
+                .await
         }
         .instrument(span.clone())
         .await;
@@ -197,10 +218,14 @@ impl RuntimeApi {
             Ok(_) if duration_ms >= 1000 => tracing::warn!(parent:&span,duration_ms,"ipc.slow"),
             Ok(_) => tracing::debug!(parent:&span,duration_ms,"ipc.completed"),
         }
-        Self::reply(id, result)
+        Self::build_json_response(id, result)
     }
 
-    fn reply(id: Option<String>, result: std::result::Result<Value, ApiError>) -> String {
+    /// 沿用请求 ID 封装结果，超限时返回可识别的错误，避免截断 JSON。
+    fn build_json_response(
+        id: Option<String>,
+        result: std::result::Result<Value, ApiError>,
+    ) -> String {
         let response = match result {
             Ok(result) => json!({"version": VERSION, "id": id, "result": result}),
             Err(error) => json!({"version": VERSION, "id": id, "error": error}),
@@ -215,7 +240,12 @@ impl RuntimeApi {
 }
 
 impl RuntimeApi {
-    async fn dispatch(&self, method: &str, value: Value) -> Result<Value, ApiError> {
+    /// 本地诊断直接读取快照或节点状态，账号与设备请求先解析成具体操作再交给 Devices。
+    async fn dispatch_runtime_and_device_request(
+        &self,
+        method: &str,
+        value: Value,
+    ) -> Result<Value, ApiError> {
         match method {
             "runtime.status" => {
                 device::validate_empty(value)?;
@@ -249,7 +279,7 @@ impl RuntimeApi {
             }
             "runtime.stop" => {
                 device::validate_empty(value)?;
-                // IPC drains this response and all accepted writes before closing.
+                // 这里只通知主循环退出，IPC 会在关闭前完成本次应答和已受理的写入。
                 self.stop_requested.notify_one();
                 Ok(Value::Null)
             }
