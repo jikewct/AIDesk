@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { compact, diagnostics, loadDesktopConfig } from '../src/main/config'
 
 const dev = { packaged: false, resourcesPath: '.', appPath: '.' }
@@ -41,5 +42,21 @@ test('Desktop defers unspecified account server to Host and rejects credentials'
   assert.throws(
     () => loadDesktopConfig(dev, { AIDESK_SERVER_URL: 'https://user:pass@host' }),
     /Invalid AIDESK_SERVER_URL/
+  )
+})
+
+test('background test windows are opt-in and unavailable in packaged apps', (t) => {
+  const resourcesPath = mkdtempSync(resolve(tmpdir(), 'aidesk-config-'))
+  t.after(() => rmSync(resourcesPath, { recursive: true, force: true }))
+  writeFileSync(
+    resolve(resourcesPath, process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'),
+    ''
+  )
+  const env = { AIDESK_TEST_BACKGROUND: '1' }
+  assert.equal(loadDesktopConfig(dev, {}).desktop.testBackground.value, false)
+  assert.equal(loadDesktopConfig(dev, env).desktop.testBackground.value, true)
+  assert.equal(
+    loadDesktopConfig({ ...dev, packaged: true, resourcesPath }, env).desktop.testBackground.value,
+    false
   )
 })

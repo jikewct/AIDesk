@@ -1,4 +1,4 @@
-const { _electron } = require('playwright-core')
+const { launchElectron } = require('./electron.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -10,7 +10,7 @@ async function main() {
     ...(await require('./runtime-fixture.cjs')(dir, false)),
     AIDESK_TEST_HOST: path.join(dir, 'host')
   }
-  const app = await _electron.launch({
+  const app = await launchElectron({
     args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + path.join(dir, 'profile')],
     env
   })

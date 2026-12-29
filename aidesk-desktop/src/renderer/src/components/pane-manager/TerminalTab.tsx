@@ -1,13 +1,20 @@
 import { ProviderIcon } from '../chat/ProviderIcon'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
-import { SquareTerminal, MessageSquare, FileCode2 } from 'lucide-react'
+import { SquareTerminal, MessageSquare, FileCode2, RefreshCw } from 'lucide-react'
 import { TabCloseGlyph } from '../tab-bar/strip/TabCloseGlyph'
+import { runKey, useRunStates } from '../../store/sessions'
 import { useDesk } from '../../store/workspace'
 
 export function TerminalTab({ api }: IDockviewPanelHeaderProps) {
   const tab = useDesk((s) => s.tabs.find((t) => t.id === api.id))
   const ended = tab?.ended
   const chat = tab?.kind === 'ai'
+  const key = useDesk((s) => {
+    if (!chat || !tab.sessionId) return
+    const task = s.tasks.find((t) => t.id === tab.taskId)
+    return task && runKey(task, tab.sessionId)
+  })
+  const running = useRunStates((states) => !!key && states[key] === 'running')
   const file = tab?.kind === 'file'
   return (
     <div
@@ -15,6 +22,7 @@ export function TerminalTab({ api }: IDockviewPanelHeaderProps) {
       title={(tab?.title ?? api.title) + (ended ? ' · 已结束' : '')}
       onClick={() => api.setActive()}
     >
+      {running && <RefreshCw className="spin tab-running" aria-label="执行中" />}
       {file ? (
         <FileCode2 />
       ) : chat ? (

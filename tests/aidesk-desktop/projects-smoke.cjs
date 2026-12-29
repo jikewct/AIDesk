@@ -1,4 +1,4 @@
-const { _electron } = require('playwright-core')
+const { launchElectron } = require('./electron.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -17,7 +17,7 @@ async function main() {
   const { url: server, close } = await startDeviceServer()
   const client = new AIDeskClient({ executable, dataDir, server, autoStart: false })
   const launch = (profile) =>
-    _electron.launch({
+    launchElectron({
       args: [
         path.resolve(__dirname, '../../aidesk-desktop'),
         '--disable-gpu',
@@ -117,15 +117,39 @@ async function main() {
       12: richReply
     }
     const records = []
+    // 目录跨越 100 条摘要的分页边界，正文仍只加载最近 10 轮。
+    for (let n = 1; n <= 100; n++) {
+      const turn_id = require('node:crypto').randomUUID()
+      for (const [type, text] of [['turn.accepted','历史问题 '+n],['assistant.delta','历史回答 '+n],['turn.completed']]) {
+        records.push(JSON.stringify({ v: 1, seq: records.length + 1, turn_id, ts: 450, type, text }))
+      }
+    }
     for (let n = 1; n <= 12; n++) {
       const turn_id = require('node:crypto').randomUUID()
       for (const type of ['turn.accepted', 'assistant.delta', 'turn.completed']) {
+        if (n === 8 && type === 'assistant.delta') {
+          // 首次只加载最后 50 项，唯一失败步骤位于上一页。
+          for (let i = 1; i <= 52; i++) {
+            records.push(JSON.stringify({
+              v: 1, seq: records.length + 1, turn_id, ts: 500, type: 'tool.finished',
+              tool: 'commandExecution', item_key: i, text: 'npm test -- case-' + i,
+              activity: { kind: 'tool', action: 'test', exit_code: i === 1 ? 1 : 0, outcome: i === 1 ? 'failed' : 'completed' }
+            }))
+          }
+        }
         if (n === 9 && type === 'assistant.delta') {
+          const emit = (type, fields) => records.push(JSON.stringify({
+            v: 1, seq: records.length + 1, turn_id, ts: 500, type, ...fields
+          }))
+          emit('turn.started', {})
+          emit('assistant.replace', { item_key: 11, text: '正在查找项目资料', activity: { kind: 'commentary' } })
           for (const item_key of [1, 2]) {
             for (const event of ['tool.started', 'tool.finished']) {
               records.push(JSON.stringify({
                 v: 1, seq: records.length + 1, turn_id, ts: 500, type: event,
                 tool: 'webSearch', item_key,
+                activity: { kind: 'tool', action: 'web_search',
+                  outcome: event === 'tool.started' ? null : item_key === 1 ? 'failed' : 'completed' },
                 text: item_key === 1 && event === 'tool.finished' ? 'Orca GitHub 搜索' : undefined
               }))
             }
@@ -138,7 +162,8 @@ async function main() {
               ? (replies[n] ?? '回复 ' + n)
               : undefined
         records.push(
-          JSON.stringify({ v: 1, seq: records.length + 1, turn_id, ts: 500, type, text })
+          JSON.stringify({ v: 1, seq: records.length + 1, turn_id,
+            ts: n === 9 && type === 'turn.completed' ? 947 : 500, type, text })
         )
       }
     }
@@ -149,7 +174,72 @@ async function main() {
     await page.locator('.project-session').filter({ hasText: '会话重命名' }).click()
     const visible = page.locator('.ai-chat:visible')
     await visible.getByText('回复 12', { exact: true }).waitFor()
-    const searches = visible.locator('details.chat-tool')
+    const rail = visible.getByRole('navigation', { name: '会话轮次' })
+    const directory = rail.getByRole('dialog', { name: '会话目录' })
+    const mark = (no) => rail.getByRole('button', { name: `跳到第 ${no} 轮`, exact: true })
+    const width = (no) => mark(no).locator('i').evaluate(el => el.getBoundingClientRect().width)
+    assert.ok(await width(109) <= 10)
+    await rail.getByRole('button', { name: '搜索会话' }).click()
+    await rail.getByRole('status').filter({hasText:'会话搜索暂未实现'}).waitFor()
+    await mark(109).hover()
+    await directory.locator('.preview strong').filter({ hasText: /^问题 9$/ }).waitFor()
+    await page.waitForFunction(() =>
+      document.querySelector('.chat-outline.outline-expanded .outline-mark[data-selected=true] i')
+        ?.getBoundingClientRect().width === 21
+    )
+    assert.ok(await width(109) > await width(110))
+    assert.ok(await width(110) > await width(112))
+    assert.deepEqual(await rail.locator('.outline-count').allTextContents(), ['108', '3'])
+    await mark(111).hover()
+    await directory.locator('.preview strong').filter({ hasText: /^问题 11$/ }).waitFor()
+    await directory.getByText('共 112 轮').waitFor()
+    await directory.locator('.outline-page').filter({hasText:'更早的轮次'}).click()
+    const target = directory.locator('[data-outline-no="4"]')
+    await target.hover()
+    await target.getByText('历史回答 4', { exact: true }).waitFor()
+    await target.click()
+    await visible.locator('.chat-turn[data-turn-no="4"]').waitFor()
+    await rail.locator('.outline-mark[aria-current]').filter({visible:true}).waitFor()
+    assert.equal(await rail.locator('[aria-current].outline-mark').getAttribute('aria-label'), '跳到第 4 轮')
+    assert.equal(await visible.locator('.chat-turn[data-turn-no="112"]').count(),0)
+    const offset = () => visible.locator('[data-turn-no="4"]').evaluate(el =>
+      el.getBoundingClientRect().top - el.closest('.chat-transcript').getBoundingClientRect().top)
+    assert.ok(Math.abs(await offset() - 15) <= 1)
+    await row('我的项目').hover()
+    await page.getByTitle('在 我的项目 新建对话').click()
+    await visible.locator('.chat-welcome').waitFor()
+    await page.locator('.aidesk-tab:visible').filter({hasText:'会话重命名'}).click()
+    await visible.locator('.chat-turn[data-turn-no="4"]').waitFor()
+    assert.ok(Math.abs(await offset() - 15) <= 1)
+    await visible.getByText('加载后续对话').click()
+    await visible.locator('.chat-turn[data-turn-no="21"]').waitFor()
+    await rail.getByTitle('回到最新').click()
+    await visible.locator('.chat-turn[data-turn-no="112"]').waitFor()
+    const paged = visible.locator('.chat-turn').filter({ hasText: '问题 8' })
+    await paged.getByTitle('定位失败步骤').click()
+    await paged.locator('.command-row.failed:focus').waitFor()
+    assert.equal(await paged.locator('.command-block summary').count(), 1)
+    assert.equal(await paged.locator('.command-row').count(), 52)
+    assert.equal(await paged.locator('.command-row.failed code').innerText(), 'npm test -- case-1')
+    await paged.locator('.command-row.failed').getByText('退出码 1').waitFor()
+    await paged.locator('.command-block summary').click()
+    await paged.locator('.command-row').first().waitFor({ state: 'hidden' })
+    await paged.getByTitle('定位失败步骤').click()
+    await paged.locator('.command-row.failed:focus').waitFor()
+    await paged.locator('.activity-toggle').click()
+    const activity = visible.locator('.chat-turn').filter({ hasText: '问题 9' })
+    const toggle = activity.getByRole('button', { name: '工作了 7 分 27 秒' })
+    await toggle.waitFor()
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    await activity.getByRole('link', { name: 'stablyai/orca' }).waitFor()
+    await activity.getByText('· 1 项失败').click()
+    await activity.getByText('正在查找项目资料').waitFor()
+    assert.equal(await activity.getByText('搜索网页').count(), 2)
+    await activity.locator('.chat-tool.failed').waitFor()
+    await toggle.click()
+    await activity.locator('.activity-timeline').waitFor({ state: 'hidden' })
+    await toggle.click()
+    const searches = activity.locator('details.chat-tool')
     await searches.first().locator('summary').click()
     await searches.first().getByText('Orca GitHub 搜索').waitFor()
     await searches.last().locator('summary').click()
@@ -178,6 +268,26 @@ async function main() {
     await visible.getByText('图表', { exact: true }).click()
     const plus = page.locator('.task-workspace:visible .new-tab-trigger')
     assert.ok((await plus.boundingBox()).y < 36)
+    const historyButton = page.locator('.task-workspace:visible .aidesk-group-actions [title="历史会话"]')
+    const centerY = async (locator) => {
+      const rect = await locator.boundingBox()
+      return rect.y + rect.height / 2
+    }
+    const tabY = await centerY(page.locator('.task-workspace:visible .dv-active-tab .aidesk-tab'))
+    for (const action of [plus, historyButton]) {
+      const iconY = await centerY(action.locator('svg'))
+      assert.ok(Math.abs(iconY - tabY) <= 1, `Icon center ${iconY} vs tab center ${tabY}`)
+    }
+    await historyButton.click()
+    const historyDialog = page.getByRole('dialog', { name: 'AI 历史会话' })
+    await historyDialog.getByText('会话重命名').waitFor()
+    const anchorBox = await historyButton.boundingBox()
+    const dialogBox = await historyDialog.boundingBox()
+    const viewportWidth = await page.evaluate(() => window.innerWidth)
+    assert.ok(Math.abs(dialogBox.x - Math.min(anchorBox.x, viewportWidth - dialogBox.width - 8)) <= 1)
+    assert.ok(dialogBox.y >= anchorBox.y + anchorBox.height)
+    await historyDialog.getByTitle('关闭历史').click()
+    await historyDialog.waitFor({ state: 'hidden' })
     await plus.click()
     const menu = page.getByRole('menu', { name: '新建标签页' })
     await menu.getByRole('searchbox').fill('会话重命名')
@@ -188,7 +298,9 @@ async function main() {
     await visible.getByText('问题 1', { exact: true }).waitFor()
     await visible.locator('textarea').fill('未发送草稿')
     await visible.getByTitle('重新同步最近对话').click()
+    await visible.locator('.chat-turn[data-turn-no="101"]').waitFor({ state: 'detached' })
     await visible.getByText('加载更早的对话').waitFor()
+    await activity.getByText('正在查找项目资料').waitFor()
     assert.equal(await visible.locator('.chat-user').count(), 10)
     assert.equal(await visible.locator('textarea').inputValue(), '未发送草稿')
     await visible.getByTitle('选择 AI 和模型').click()
@@ -280,7 +392,7 @@ async function main() {
       )
     )
     assert.ok(
-      events.some((e) => e.message === 'history.loaded' && e.mode === 'page' && e.turn_count === 2)
+      events.some((e) => e.message === 'history.loaded' && e.mode === 'page' && e.turn_count === 11)
     )
     assert.ok(!events.some((e) => e.message === 'message.received'))
     for (const secret of [

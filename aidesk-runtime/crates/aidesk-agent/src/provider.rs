@@ -32,6 +32,7 @@ pub struct Update {
     pub text: Option<String>,
     pub tool: Option<String>,
     pub item_key: Option<u64>,
+    pub activity: Option<Activity>,
 }
 
 fn executable(path: &Path) -> bool {
@@ -270,6 +271,7 @@ impl Stream {
                 text: None,
                 tool: None,
                 item_key: None,
+                activity: None,
                 model: model.as_str().map(str::to_owned),
                 reasoning_effort: effort.as_str().map(str::to_owned),
             })
@@ -303,6 +305,7 @@ impl Stream {
         text: Option<&str>,
         tool: Option<&str>,
         item_key: Option<u64>,
+        activity: Option<Activity>,
     ) -> Result<()> {
         self.tx
             .send(Update {
@@ -310,13 +313,14 @@ impl Stream {
                 text: text.map(str::to_owned),
                 tool: tool.map(|s| s.chars().take(128).collect()),
                 item_key,
+                activity,
                 reasoning_effort: None,
                 model: None,
             })
             .await
             .map_err(|_| failed())
     }
-    pub async fn delta(&self, mut text: &str, key: Option<u64>, mut replace: bool) -> Result<()> {
+    pub async fn delta(&self, mut text: &str, key: Option<u64>, mut replace: bool, phase: Option<Activity>) -> Result<()> {
         while !text.is_empty() {
             let n = text.floor_char_boundary(16384.min(text.len()));
             self.emit(
@@ -328,6 +332,7 @@ impl Stream {
                 Some(&text[..n]),
                 None,
                 key,
+                phase,
             )
             .await?;
             replace = false;

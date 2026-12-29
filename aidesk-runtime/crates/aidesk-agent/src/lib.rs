@@ -1,10 +1,11 @@
 //! Native Agent processes and provider protocols.
+mod activity;
 mod claude_code;
 mod codex;
 mod codex_pool;
 mod process;
 pub mod provider;
-use aidesk_types::{ModelInfo, Provider, ProviderInfo, SessionContext, TokenUsage};
+use aidesk_types::{Activity, ModelInfo, Provider, ProviderInfo, SessionContext, TokenUsage};
 pub use codex_pool::Pool;
 use serde_json::{Value, json};
 use std::{

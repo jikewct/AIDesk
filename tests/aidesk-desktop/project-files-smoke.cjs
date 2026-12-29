@@ -1,4 +1,4 @@
-const { _electron } = require('playwright-core')
+const { launchElectron } = require('./electron.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'),
   os = require('node:os'),
@@ -16,7 +16,7 @@ async function main() {
   fs.writeFileSync(path.join(project, '.hidden'), 'hidden')
   fs.writeFileSync(path.join(project, 'image.bin'), Buffer.from([0, 255, 4]))
   fs.writeFileSync(path.join(other, 'other.txt'), 'another project')
-  const app = await _electron.launch({
+  const app = await launchElectron({
     args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + path.join(dir, 'profile')],
     env: {
       ...process.env,

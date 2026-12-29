@@ -47,7 +47,7 @@ fn ordinal(v: &V) -> Result<u64> {
         .filter(|x| *x > 0 && *x < END)
         .ok_or_else(invalid)
 }
-fn page(prefix: &str, min: u64, max: u64, first: u64, last: u64) -> V {
+pub(super) fn page(prefix: &str, min: u64, max: u64, first: u64, last: u64) -> V {
     let before = first > min;
     let after = last < max;
     json!({"has_before":before,"has_after":after,"before_cursor":before.then(||format!("{prefix}.before.{first}")),"after_cursor":after.then(||format!("{prefix}.after.{last}"))})
@@ -227,6 +227,15 @@ pub(super) fn history(v: &View, p: &V, scope: &str, cursor: &str) -> Result<V> {
             .last()
             .and_then(|x| x["order"].as_u64())
             .unwrap_or(max);
+        // 长轮次的首条请求可能在上一页，仍给折叠栏保留简短上下文。
+        if a > min {
+            let first = v.item(min)?;
+            if first["type"] == "user_message"
+                && let Some(text) = first["content"]["text"].as_str()
+            {
+                turn["prompt_preview"] = json!(text.chars().take(240).collect::<String>());
+            }
+        }
         turn["items_page"] = page(&format!("{ip}.{n}"), min, max, a, b);
         turn["items"] = V::Array(items);
         if n < center {

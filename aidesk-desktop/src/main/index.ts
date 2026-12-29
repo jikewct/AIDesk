@@ -19,7 +19,9 @@ const config = loadDesktopConfig(
   },
   process.env
 )
-const { profile, renderer } = config.desktop
+const { profile, renderer, testBackground } = config.desktop
+// 测试在创建窗口前切换激活策略，避免 macOS 启动时激活应用或切换桌面。
+if (testBackground.value && process.platform === 'darwin') app.setActivationPolicy('accessory')
 if (profile.value) app.setPath('userData', profile.value)
 const runtimeBin = config.host.runtimeBin.value
 const client = createRuntime(config)
@@ -47,11 +49,13 @@ function createWindow() {
     minHeight: 500,
     title: 'AIDesk',
     ...fullWindowChromeOptions(),
+    ...(testBackground.value ? { show: false, focusable: false, skipTaskbar: true } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      ...(testBackground.value ? { backgroundThrottling: false } : {})
     }
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

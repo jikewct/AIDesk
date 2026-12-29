@@ -1,18 +1,17 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { IDockviewPanelProps } from 'dockview-react'
-import { MarkdownMessage } from './MarkdownMessage'
+import { ChatOutline } from './outline/ChatOutline'
+import { useTurnNavigation } from './outline/useTurnNavigation'
+import { TurnActivity } from './TurnActivity'
 import {
   ArrowUp,
   Check,
-  ChevronDown,
   Copy,
   MessageSquare,
   Monitor,
   Folder,
-  Globe,
   RefreshCw,
-  Square,
-  Terminal
+  Square
 } from 'lucide-react'
 import { useDesk } from '../../store/workspace'
 import { useTaskContext } from '../pane-manager/TaskContext'
@@ -44,8 +43,10 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
   const [sending, setSending] = useState(false)
   const [copied, setCopied] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const scroll = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
+  const navigation = useTurnNavigation(runtime, visible, scroll, follow)
   const anchor = useRef<number | undefined>(undefined)
   function older(cursor?: string) {
     const node = scroll.current
@@ -83,7 +84,7 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
   const working = connecting || sending || session?.status === 'running'
   const connected = runtime.ready && !connecting
   function retry() {
-    follow.current = true
+    navigation.latest()
     setError('')
     runtime.retry()
   }
@@ -93,7 +94,7 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
     setSending(true)
     setError('')
     setDraft('')
-    follow.current = true
+    navigation.latest()
     try {
       await runtime.send(text)
     } catch (error) {
@@ -104,81 +105,79 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
       input.current?.focus()
     }
   }
-  const notice = error || runtime.notice || session?.error
+  const notice = error || runtime.notice
   return (
     <div
       className="ai-chat"
       data-chat-tab={tab.id}
       data-chat-status={connecting ? 'connecting' : (session?.status ?? 'error')}
     >
-      <div
-        className="chat-transcript scrollbar-sleek"
-        ref={scroll}
-        onScroll={() => {
-          const node = scroll.current
-          if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 90
-        }}
-      >
-        {!session?.items.length && (
-          <div className="chat-welcome">
-            <span className="empty-icon">
-              <MessageSquare />
-            </span>
-            <h2>今天想完成什么？</h2>
-            <p>{'在 ' + runtime.device?.name + ' 上使用 ' + label + '，从当前项目开始'}</p>
-            <span title={tab.cwd}>{tab.cwd}</span>
-          </div>
-        )}
-        <div className="chat-messages">
-          {runtime.before && (
-            <button className="chat-more" disabled={runtime.paging} onClick={() => older()}>
-              加载更早的对话
-            </button>
-          )}
-          {session?.items.map((item) => (
-            <Fragment key={item.id}>
-              {item.earlier && (
-                <button
-                  className="chat-more"
-                  disabled={runtime.paging}
-                  onClick={() => older(item.earlier!)}
-                >
-                  加载本轮更早的消息
-                </button>
-              )}
-              {item.kind === 'tool' ? (
-                <ToolActivity item={item} expand={runtime.expand} />
-              ) : (
-                <article className={'chat-message chat-' + item.kind} key={item.id}>
-                  {item.kind === 'assistant' ? (
-                    <MarkdownMessage text={item.text || (working ? '…' : '')} />
-                  ) : (
-                    <div className="user-message-text">{item.text}</div>
-                  )}
-                </article>
-              )}
-              {item.kind !== 'tool' && item.detail && (
-                <button
-                  className="chat-more"
-                  onClick={() => void runtime.expand(item.id, item.revision)}
-                >
-                  展开完整内容
-                </button>
-              )}
-            </Fragment>
-          ))}
-          {session?.status === 'running' && (
-            <div className="chat-working">
-              <i className="chat-pulse" />
-              {label} 正在执行…
+      <div className="chat-reading-area">
+        <div
+          className="chat-transcript scrollbar-sleek"
+          ref={scroll}
+          onScroll={navigation.onScroll}
+        >
+          {!session?.items.length && (
+            <div className="chat-welcome">
+              <span className="empty-icon">
+                <MessageSquare />
+              </span>
+              <h2>今天想完成什么？</h2>
+              <p>{'在 ' + runtime.device?.name + ' 上使用 ' + label + '，从当前项目开始'}</p>
+              <span title={tab.cwd}>{tab.cwd}</span>
             </div>
           )}
-          {session?.status === 'interrupted' && (
-            <p className="chat-stopped">已停止。可以继续发送消息。</p>
-          )}
+          <div className="chat-messages">
+            {runtime.before && (
+              <button className="chat-more" disabled={runtime.paging} onClick={() => older()}>
+                加载更早的对话
+              </button>
+            )}
+            {session.turns.map((turn) => (
+              <TurnActivity
+                key={turn.id}
+                turn={turn}
+                clockOffset={session.clockOffset}
+                expanded={expanded[turn.id]}
+                onExpand={(value) => {
+                  follow.current = false
+                  setExpanded((previous) => ({ ...previous, [turn.id]: value }))
+                }}
+                paging={runtime.paging}
+                older={older}
+                newer={(cursor) => void runtime.more(cursor, true)}
+                expand={runtime.expand}
+              />
+            ))}
+            {runtime.after && (
+              <button
+                className="chat-more"
+                disabled={runtime.paging}
+                onClick={() => void runtime.more(undefined, true)}
+              >
+                加载后续对话
+              </button>
+            )}
+          </div>
         </div>
+        {visible && runtime.latestNo > 1 && (
+          <ChatOutline
+            key={tab.sessionId}
+            chat={runtime}
+            current={navigation.current}
+            jump={navigation.jump}
+            latest={navigation.latest}
+          />
+        )}
       </div>
       <div className="chat-composer-area">
+        {runtime.navigationError && (
+          <div className="chat-error" role="alert">
+            {runtime.navigationError}
+            <button onClick={runtime.clearNavigationError}>关闭</button>
+          </div>
+        )}
         {notice && (
           <div className="chat-error" role="alert">
             <span>{notice}</span>
@@ -222,8 +221,14 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(
-                      session.items
-                        .filter((i) => i.kind !== 'tool')
+                      session.turns
+                        .flatMap((turn) => [
+                          ...(turn.prompt ? [turn.prompt] : []),
+                          ...((expanded[turn.id] ?? (turn.running || !!turn.error))
+                            ? turn.steps.filter((i) => i.kind !== 'tool')
+                            : []),
+                          ...turn.answers
+                        ])
                         .map((i) => i.text)
                         .join('\n\n')
                     )
@@ -275,76 +280,5 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
         </div>
       </div>
     </div>
-  )
-}
-
-type Chat = ReturnType<typeof useRuntimeChat>
-
-function ToolActivity({
-  item,
-  expand
-}: {
-  item: Chat['view']['items'][number]
-  expand: Chat['expand']
-}) {
-  const [open, setOpen] = useState(false)
-  const [loading, setLoading] = useState(false)
-  // 工具从执行中转为完成时修订号可能改变，展开状态下读取最新详情。
-  const read = useRef(expand)
-  read.current = expand
-  useEffect(() => {
-    if (!open || !item.detail) return
-    let live = true
-    setLoading(true)
-    void read.current(item.id, item.revision).finally(() => {
-      if (live) setLoading(false)
-    })
-    return () => {
-      live = false
-    }
-  }, [open, item.id, item.revision, item.detail])
-  const running = item.state === 'running'
-  return (
-    <details
-      className={'chat-tool ' + item.state}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        {item.webSearch ? <Globe /> : <Terminal />}
-        <span>{item.title}</span>
-        <small>
-          {running
-            ? '执行中'
-            : item.state === 'failed'
-              ? '失败'
-              : item.state === 'interrupted'
-                ? '已停止'
-                : '完成'}
-        </small>
-        <ChevronDown />
-      </summary>
-      {open && (
-        <div className="tool-body">
-          <small>
-            {item.webSearch ? '网页搜索' : '工具调用'} · {new Date(item.createdAt).toLocaleString()}
-          </small>
-          {item.text ? (
-            <pre>{item.text}</pre>
-          ) : (
-            <p>
-              {item.detail
-                ? loading
-                  ? '正在读取详情…'
-                  : '未能读取详情，请收起后重试。'
-                : running
-                  ? '正在执行，等待详情…'
-                  : item.webSearch
-                    ? '本次搜索未记录搜索词。'
-                    : '本次调用未记录详情。'}
-            </p>
-          )}
-        </div>
-      )}
-    </details>
   )
 }

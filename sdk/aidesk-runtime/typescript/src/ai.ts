@@ -50,7 +50,18 @@ export type AIItem = {
   created_at: number
   updated_at: number
   state: string
-  content: { text?: string; summary?: string; name?: string; format?: string }
+  content: {
+    text?: string
+    summary?: string
+    name?: string
+    format?: string
+    phase?: 'commentary' | 'final_answer'
+    action?: string
+    label?: string
+    command?: string
+    exit_code?: number
+    started?: boolean
+  }
   has_detail: boolean
 }
 export type AIPage = {
@@ -59,7 +70,19 @@ export type AIPage = {
   has_after: boolean
   after_cursor: string | null
 }
+export type AIActivity = {
+  total: number
+  running: number
+  completed: number
+  failed: number
+  cancelled: number
+  interrupted: number
+  unknown: number
+}
 export type AITurn = {
+  accepted_at?: number
+  activity?: AIActivity
+  prompt_preview?: string
   turn_id: string
   turn_no: number
   session_id: string
@@ -94,11 +117,30 @@ export type AIHistoryQuery = {
   limit?: number
   item_limit?: number
 }
+export type AIOutlineQuery = Pick<AIHistoryQuery, 'before' | 'after' | 'around_turn' | 'limit'>
+export type AIOutlineEntry = Pick<
+  AITurn,
+  'turn_id' | 'turn_no' | 'state' | 'started_at' | 'finished_at'
+> & {
+  question: string
+  answer_preview: string
+  failed: number
+}
+export type AIOutline = {
+  session_id: string
+  total: number
+  turns: AIOutlineEntry[]
+  page: AIPage
+}
 export type AIChange =
   | { op: 'session.updated'; fields: Partial<AISession> }
   | { op: 'item.created' | 'item.replaced'; item: AIItem }
   | { op: 'turn.started' | 'turn.updated' | 'turn.completed'; turn: AITurn }
-export type AIMessage = { subscription_id: string; cursor: string } & (
+export type AIMessage = {
+  subscription_id: string
+  cursor: string
+  server_time_ms?: number
+} & (
   | { mode: 'snapshot' | 'reset'; snapshot: AISnapshot; reason?: string }
   | { mode: 'resume'; session: AISession }
   | { kind: 'batch'; from_cursor: string; data: { changes: AIChange[] } }
@@ -145,6 +187,8 @@ export function aiClient(channel: AIConnection) {
         update: (patch: { title?: string; config?: AIConfig }) =>
           call<AISession>('session.update', { ...ids, patch }),
         remove: () => call<{ removed: boolean }>('session.remove', ids),
+        outline: (query: AIOutlineQuery = {}) =>
+          call<AIOutline>('session.outline', { ...query, ...ids }),
         history: (query: AIHistoryQuery = {}) =>
           call<AIHistory>('session.history', { ...query, ...ids }),
         item: (

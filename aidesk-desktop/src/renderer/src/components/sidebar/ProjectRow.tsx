@@ -33,6 +33,8 @@ export function ProjectRow({task,online,query}:{task:Task;online:boolean;query:s
  const sessions=task.sessions??[]
  const filtered=query?sessions.filter(s=>s.title.toLowerCase().includes(query.toLowerCase())):sessions
  const shown=!!query||expanded
+ // 收起项目后也要同步已打开标签的状态，避免后台会话结束后图标仍在旋转。
+ const watchSessions=shown||tabs.some(t=>t.taskId===task.id&&t.kind==='ai'&&t.sessionId)
  const recent=(all||query?filtered:filtered.slice(0,5))
  const active=tabs.find(t=>t.id===activeByTask[task.id])?.sessionId
  function toggle(value:boolean){expand(value);localStorage.setItem(key,value?'1':'0')}
@@ -45,7 +47,7 @@ export function ProjectRow({task,online,query}:{task:Task;online:boolean;query:s
   return ()=>{live=false}
  },[task.projectId,task.endpointId,scope,aiReady,expanded])
   useEffect(() => {
-    if (!aiReady || !shown || !task.projectId) return
+    if (!aiReady || !watchSessions || !task.projectId) return
     const owner = aiContext(task)
     return window.desk.ai.watch(
       owner,
@@ -73,7 +75,7 @@ export function ProjectRow({task,online,query}:{task:Task;online:boolean;query:s
       },
       (e) => setError(projectError(e))
     )
-  }, [task.projectId, task.endpointId, scope, shown, aiReady])
+  }, [task.projectId, task.endpointId, scope, watchSessions, aiReady])
  useEffect(()=>{if(edit)dialog.current?.showModal()},[edit])
  function openMenu(e:React.MouseEvent<HTMLButtonElement>,session?:ProjectSession){
   e.preventDefault()

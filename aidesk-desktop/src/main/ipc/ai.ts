@@ -5,6 +5,7 @@ import type {
   AIProvider,
   AISession,
   AIHistoryQuery,
+  AIOutlineQuery,
   AIMessage,
   AIHistory,
   AIItem,
@@ -135,6 +136,19 @@ export function bindAi(
   bind('remove', (c: ChatContext, route) => chat(c, route).remove())
   bind('send', (c: ChatContext, route, options: AISend) => chat(c, route).send(options))
   bind('cancel', (c: ChatContext, route, id: string) => chat(c, route).cancel(id))
+  bind('outline', async (c: ChatContext, route, q: AIOutlineQuery) => {
+    try {
+      return await chat(c, route).outline(q)
+    } catch (error) {
+      // 仅缺少目录能力时允许桌面端改用已授权的历史分页。
+      if (
+        error instanceof RuntimeError &&
+        ['unsupported_method', 'method_not_found'].includes(error.code)
+      )
+        return null
+      throw error
+    }
+  })
   bind('history', (c: ChatContext, route, q: AIHistoryQuery) => chat(c, route).history(q))
   bind('item', (c: ChatContext, route, id: string, revision: number, offset: number) =>
     chat(c, route).item(id, { include_detail: true, revision, offset })

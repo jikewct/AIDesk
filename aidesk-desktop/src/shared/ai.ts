@@ -2,6 +2,8 @@ import type {
   AIChat,
   AIConfig,
   AIHistoryQuery,
+  AIOutlineQuery,
+  AIOutline,
   AIMessage,
   AIModel,
   AIProvider,
@@ -28,6 +30,7 @@ export interface DesktopAI {
   send(c: ChatContext, options: AISend): ReturnType<AIChat['send']>
   models(c: AIContext, provider: AIProvider, refresh?: boolean): Promise<AIModel[]>
   configure(c: ChatContext, config: AIConfig): Promise<AISession>
+  outline(c: ChatContext, q: AIOutlineQuery): Promise<AIOutline | null>
   history(c: ChatContext, q: AIHistoryQuery): ReturnType<AIChat['history']>
   item(c: ChatContext, id: string, revision: number, offset: number): ReturnType<AIChat['item']>
   subscribe(

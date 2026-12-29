@@ -9,6 +9,7 @@ use std::sync::Arc;
 mod ai;
 pub(crate) mod device;
 mod history;
+mod outline;
 pub(crate) mod methods;
 pub(super) mod project;
 pub(crate) use super::ApiError;

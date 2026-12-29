@@ -30,6 +30,7 @@
 15. [`ai.session.send`](#15-aisessionsend)
 16. [`ai.session.cancel`](#16-aisessioncancel)
 17. [`ai.session.respond`](#17-aisessionrespond)
+18. [`ai.session.outline`](#18-aisessionoutline)
 
 ## 1. `ai.connect`
 
@@ -99,6 +100,7 @@
       "ai.session.update",
       "ai.session.remove",
       "ai.session.history",
+      "ai.session.outline",
       "ai.session.item.get",
       "ai.session.subscribe",
       "ai.session.unsubscribe",
@@ -1054,4 +1056,18 @@
     "turn_id": "1c218e55-666e-4775-bd54-f67e08284517"
   }
 }
+```
+
+## 18. `ai.session.outline`
+
+按轮次升序读取当前会话的目录，沿用历史读取权限。必填 `session_id`，可选 `limit` 为 1 至 100，默认 100。默认返回最近一页。`around_turn`（从 1 开始的轮次号）、`before`、`after` 三选一或均省略。翻页使用上次响应中对应方向的游标，跨设备、会话、索引代次或混用历史消息游标返回 `invalid_cursor`。
+
+问题最多 100 字，回答预览最多 200 字，可能为空。目录不含工具详情。点击条目时将 `turn_no` 作为 `ai.session.history` 的 `around_turn` 读取正文。
+
+```json
+{"type":"request","id":"q18","method":"ai.session.outline","params":{"session_id":"s1","around_turn":1}}
+```
+
+```json
+{"type":"response","id":"q18","result":{"session_id":"s1","total":1,"turns":[{"turn_id":"t1","turn_no":1,"question":"如何查看报表？","answer_preview":"打开项目中的报表文件。","state":"completed","failed":0,"started_at":1700000000000,"finished_at":1700000001000}],"page":{"before_cursor":null,"after_cursor":null,"has_before":false,"has_after":false}}}
 ```

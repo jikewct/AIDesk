@@ -443,6 +443,7 @@ fn event(j: &Journal, id: Uuid, kind: &str) -> AiEvent {
         error_code: None,
         tool: None,
         item_key: None,
+        activity: None,
         usage: None,
     }
 }

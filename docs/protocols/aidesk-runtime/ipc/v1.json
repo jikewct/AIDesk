@@ -97,6 +97,7 @@
           "ai.session.update",
           "ai.session.remove",
           "ai.session.history",
+          "ai.session.outline",
           "ai.session.item.get",
           "ai.session.send",
           "ai.session.cancel",

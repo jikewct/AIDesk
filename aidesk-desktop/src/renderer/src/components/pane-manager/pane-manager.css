@@ -76,6 +76,9 @@
   stroke-width: 1.7;
   flex-shrink: 0;
 }
+.aidesk-tab .tab-running {
+  color: #00a874;
+}
 .aidesk-tab-title {
   white-space: nowrap;
   overflow: hidden;
@@ -104,6 +107,7 @@
 /* 分组标签条右侧的操作（新建 / 重新连接）。 */
 .aidesk-group-actions {
   display: flex;
+  height: 100%;
   align-items: center;
   gap: 2px;
   -webkit-app-region: no-drag;

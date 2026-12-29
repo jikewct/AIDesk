@@ -59,6 +59,7 @@ declare_methods!(AI_METHODS, ai_permission, {
     "ai.session.update" => SessionUpdate,
     "ai.session.remove" => SessionDelete,
     "ai.session.history" => AiHistory,
+    "ai.session.outline" => AiHistory,
     "ai.session.item.get" => AiHistory,
     "ai.session.send" => AiExecute,
     "ai.session.cancel" => AiCancel,

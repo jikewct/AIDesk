@@ -78,7 +78,11 @@ export function loadDesktopConfig(app: Installation, env: NodeJS.ProcessEnv) {
     server: Object.freeze({ url: setting(server, server ? 'env' : 'host') }),
     desktop: Object.freeze({
       profile: setting(profile, profile ? 'env' : 'electron'),
-      renderer: setting(renderer, renderer ? 'env' : 'builtin')
+      renderer: setting(renderer, renderer ? 'env' : 'builtin'),
+      testBackground: setting(
+        dev && env.AIDESK_TEST_BACKGROUND === '1',
+        dev && env.AIDESK_TEST_BACKGROUND !== undefined ? 'env' : 'builtin'
+      )
     }),
     logging: Object.freeze({
       level: setting(logLevel(env.RUST_LOG), env.RUST_LOG ? 'env' : 'builtin'),
@@ -109,7 +113,8 @@ export function diagnostics(
     },
     desktop: {
       profile_id: setting(id(profile) ?? null, desktop.profile.from),
-      renderer: setting(desktop.renderer.value ? 'dev' : 'file', desktop.renderer.from)
+      renderer: setting(desktop.renderer.value ? 'dev' : 'file', desktop.renderer.from),
+      test_background: desktop.testBackground
     },
     logging
   } satisfies Record<string, ConfigGroup>

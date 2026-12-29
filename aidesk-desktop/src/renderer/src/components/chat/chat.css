@@ -217,17 +217,6 @@
   font-size: 11px;
   line-height: 1.6;
 }
-.chat-working {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #aaa;
-  font-size: 11px;
-  padding-top: 2px;
-}
-.chat-stopped {
-  font-size: 11px;
-}
 .chat-composer-area {
   width: min(828px, 100%);
   align-self: center;

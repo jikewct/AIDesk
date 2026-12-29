@@ -212,6 +212,7 @@ async fn consume(
     completed: &mut bool,
 ) -> Result<()> {
     io.started(model, effort).await?;
+    let mut phases = HashMap::new();
 
     loop {
         let msg = route.rx.recv().await.ok_or_else(failed)?;
@@ -238,27 +239,42 @@ async fn consume(
             }
             "item/agentMessage/delta" => {
                 let key = p["itemId"].as_str().map(|id| io.key(id));
-                io.delta(p["delta"].as_str().ok_or_else(failed)?, key, false)
+                let phase = key.and_then(|id| phases.get(&id).copied());
+                io.delta(p["delta"].as_str().ok_or_else(failed)?, key, false, phase)
                     .await?;
             }
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let end = msg["method"] == "item/completed";
                 match item["type"].as_str().unwrap_or_default() {
-                    "agentMessage" if end => {
+                    "agentMessage" => {
                         let key = item["id"].as_str().map(|id| io.key(id));
-                        io.delta(item["text"].as_str().unwrap_or_default(), key, true)
+                        let phase = match item["phase"].as_str() {
+                            Some("commentary") => Some(Activity::Commentary),
+                            Some("final_answer") => Some(Activity::FinalAnswer),
+                            _ => None,
+                        };
+                        // 阶段可能只出现在开始事件中，流式增量和最终替换沿用同一标记。
+                        if !end {
+                            if let (Some(key), Some(phase)) = (key, phase) {
+                                phases.insert(key, phase);
+                            }
+                            continue;
+                        }
+                        let initial = key.and_then(|id| phases.remove(&id));
+                        io.delta(item["text"].as_str().unwrap_or_default(), key, true, phase.or(initial))
                             .await?;
                     }
                     tool @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch"
                     | "dynamicToolCall") => {
                         let key = item["id"].as_str().map(|id| io.key(id));
-                        let detail = web_search_detail(item);
+                        let detail = web_search_detail(item).or_else(|| activity::detail::codex(item));
                         io.emit(
                             if end { "tool.finished" } else { "tool.started" },
                             detail.as_deref(),
                             Some(tool),
                             key,
+                            Some(activity::codex_tool(item, end)),
                         )
                         .await?;
                     }

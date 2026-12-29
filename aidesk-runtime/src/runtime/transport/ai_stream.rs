@@ -483,6 +483,13 @@ async fn dispatch_ai_stream_request(
             } else {
                 cursor = value["cursor"].as_str().map(String::from)
             }
+            // 使用执行设备的时间校准跨设备实时计时，避免两台机器时钟偏差。
+            if follow && !list {
+                value["server_time_ms"] = json!(std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64);
+            }
             let msg = if first {
                 if follow {
                     value["subscription_id"] = json!(id)

@@ -20,6 +20,8 @@ export function HistoryButton({ onOpen }: { onOpen?: () => void }) {
       <button
         ref={anchor}
         title="历史会话"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         disabled={!task?.projectId}
         onClick={async () => {
           if (open) {
@@ -45,6 +47,7 @@ export function HistoryButton({ onOpen }: { onOpen?: () => void }) {
       {open && (
         <FloatingPopup
           anchor={anchor.current}
+          placement="bottom-start"
           label="AI 历史会话"
           role="dialog"
           width={350}

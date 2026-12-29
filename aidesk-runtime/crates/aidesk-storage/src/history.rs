@@ -1,6 +1,8 @@
 //! Materialized turn/item summaries and bounded replay. Long bodies are stored in separate chunks.
+mod activity;
+mod outline;
 use super::*;
-use aidesk_types::AiEvent;
+use aidesk_types::{Activity, AiEvent};
 use serde_json::{Value as V, json};
 use std::sync::Arc;
 use transcript::{Journal, Transcript};
@@ -267,12 +269,9 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
             turn["usage"]["scope"] = json!("session")
         }
     }
-    if e.kind.starts_with("turn.") {
-        db.execute(
-            "INSERT OR REPLACE INTO ai_turn VALUES(?,?,?,?)",
-            params![s, no, id, turn.to_string()],
-        )?;
-        changes.push(json!({"op":if accepted{"turn.started"}else if e.terminal(){"turn.completed"}else{"turn.updated"},"turn":turn}));
+    if accepted {
+        turn["accepted_at"] = json!(ts);
+        turn["activity"] = activity::new_counts();
     }
     let new_item = |kind: &str, state: &str, content: V| {
         json!({
@@ -330,6 +329,11 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
                 json!({"format":if accepted{"text"}else{"markdown"},"text":""}),
             )
         };
+        match e.activity {
+            Some(Activity::FinalAnswer) => item["content"]["phase"] = json!("final_answer"),
+            Some(Activity::Commentary) => item["content"]["phase"] = json!("commentary"),
+            _ => {}
+        }
         let ord = item["order"].as_u64().ok_or_else(storage_error)?;
         if e.kind == "assistant.replace" {
             db.execute(
@@ -374,7 +378,12 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
             )?
             .pop()
         };
-        let state = if done { "completed" } else { "running" };
+        let (action, outcome, exit_code) = match e.activity {
+            Some(Activity::Tool { action, outcome, exit_code }) => (action, outcome, exit_code),
+            _ => (None, None, None),
+        };
+        let prior = previous.as_ref().and_then(|item| item["state"].as_str());
+        let state = activity::record_tool(&mut turn["activity"], prior, done, outcome).to_owned();
         let mut item = if let Some(mut item) = previous {
             item["state"] = json!(state);
             item["revision"] = json!(item["revision"].as_u64().unwrap_or(0) + 1);
@@ -387,11 +396,20 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
                 "webSearch" | "WebSearch" => "web_search",
                 _ => "tool_call",
             };
-            new_item(kind, state, json!({"name":tool,"summary":tool}))
+            new_item(kind, &state, json!({"name":tool,"summary":tool}))
         };
-        if let Some(text) = &e.text
+        if !done { item["content"]["started"] = json!(true); }
+        if let Some(action) = action {
+            item["content"]["action"] = json!(action);
+        }
+        if item["type"] == "command_execution" {
+            activity::update_command(&mut item["content"], e.text.as_deref(), exit_code);
+        } else if let Some(text) = &e.text
             && !text.is_empty()
         {
+            if item["content"]["label"].is_null() || !text.starts_with("退出码 ") {
+                item["content"]["label"] = json!(text.lines().next().unwrap_or_default().chars().take(96).collect::<String>());
+            }
             item["has_detail"] = json!(true);
             db.execute(
                 "INSERT OR REPLACE INTO ai_content VALUES(?,?,0,?)",
@@ -407,10 +425,21 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
             params![s, no],
         )? {
             it["revision"] = json!(it["revision"].as_u64().unwrap_or(0) + 1);
-            it["state"] = turn["state"].clone();
+            if it["state"] == "running" {
+                it["state"] = json!(activity::finish_running_tool(&mut turn));
+            } else {
+                it["state"] = turn["state"].clone();
+            }
             it["updated_at"] = json!(ts);
             save_item(db, s, no, &it, &mut changes)?;
         }
+    }
+    if e.kind.starts_with("turn.") || e.kind.starts_with("tool.") {
+        db.execute(
+            "INSERT OR REPLACE INTO ai_turn VALUES(?,?,?,?)",
+            params![s, no, id, turn.to_string()],
+        )?;
+        changes.push(json!({"op":if accepted{"turn.started"}else if e.terminal(){"turn.completed"}else{"turn.updated"},"turn":turn}));
     }
     if live {
         db.execute(
@@ -428,6 +457,39 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_counts_survive_retries_replay_and_small_pages() {
+        for live in [false, true] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            db.execute_batch(include_str!("history.sql")).unwrap();
+            let id = uuid::Uuid::new_v4();
+            let events = [
+                ("turn.accepted", None, None),
+                ("tool.started", Some(1), None),
+                ("tool.finished", Some(1), Some("failed")),
+                ("tool.finished", Some(1), Some("failed")),
+                ("tool.finished", Some(2), Some("completed")),
+                ("tool.started", Some(3), None),
+                ("turn.failed", None, None),
+            ];
+            for (i, (kind, key, outcome)) in events.iter().enumerate() {
+                let event = serde_json::from_value(json!({
+                    "v":1,"ts":1,"seq":i+1,"turn_id":id,"type":kind,"item_key":key,
+                    "tool":"Bash","activity":{"kind":"tool","outcome":outcome}
+                })).unwrap();
+                apply(&db, "s", &event, live).unwrap();
+            }
+            let view = View { db: &db, s:"s", generation:"g".into(), seq:7, total:1 };
+            assert_eq!(view.items(1,0,100,false,1).unwrap().len(),1);
+            let counts = view.turn(1).unwrap()["activity"].clone();
+            assert_eq!(counts, json!({"total":3,"running":0,"failed":1,"completed":1,"unknown":0,"interrupted":1,"cancelled":0}));
+            if live {
+                assert_eq!(view.changes(6).unwrap()[0]["changes"].as_array().unwrap().last().unwrap()["turn"]["activity"], counts);
+            }
+        }
+    }
 
     #[test]
     fn keyed_items_survive_interleaved_tools_and_final_text_corrections() {
@@ -464,7 +526,11 @@ mod tests {
         assert_eq!(items[1]["content"]["text"], "final");
         assert_eq!(items[2]["type"], "command_execution");
         assert_eq!(items[2]["state"], "cancelled");
-        assert_eq!(items[3]["state"], "completed");
+        assert_eq!(items[3]["state"], "unknown");
+        let turn = view.turn(1).unwrap();
+        assert_eq!(turn["activity"]["cancelled"], 1);
+        assert_eq!(turn["activity"]["failed"], 0);
+        assert_eq!(turn["activity"]["unknown"], 1);
         assert_eq!(view.changes(4).unwrap().len(), 3);
     }
 }

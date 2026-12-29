@@ -140,6 +140,47 @@ pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
 }
+/// 只记录规范化动作和明确的结果，不保存命令行、工具参数或原始输出。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+    Unknown,
+}
+impl ToolOutcome {
+    pub fn state(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAction {
+    Read, List, Search, Test, Build, Install, GitStatus, GitDiff, Write, WebSearch,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Activity {
+    Commentary,
+    FinalAnswer,
+    Tool {
+        action: Option<ToolAction>,
+        outcome: Option<ToolOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiEvent {
     pub v: u8,
@@ -164,6 +205,8 @@ pub struct AiEvent {
     pub tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_key: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
 }

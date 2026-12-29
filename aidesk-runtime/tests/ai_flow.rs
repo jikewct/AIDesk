@@ -107,6 +107,13 @@ fn fake_codex() -> Result<()> {
                         "first".into()
                     };
                     *continued = true;
+                    if text == "override" {
+                        for method in ["item/started", "item/completed"] {
+                            send(json!({"method":method, "params":{"threadId":tid, "turnId":turn,
+                                "item":{"id":"check","type":"commandExecution","command":if method=="item/started" {Some("npm test -- --runInBand")} else {None}, "aggregatedOutput":"private",
+                                    "status":"completed","exitCode":1}}}));
+                        }
+                    }
                     if text != "wait" {
                         // A legal early notification must survive RPC response routing.
                         send(
@@ -114,6 +121,10 @@ fn fake_codex() -> Result<()> {
                         );
                     }
                     send(json!({"id":id,"result":{"turn":{"id":turn}}}));
+                    if text == "override" {
+                        send(json!({"method":"item/completed","params":{"threadId":tid,"turnId":turn,
+                            "item":{"id":"one","type":"agentMessage","phase":"final_answer","text":answer}}}));
+                    }
                     if text == "wait" {
                         continue;
                     }
@@ -154,6 +165,12 @@ fn fake_claude(args: &[String]) -> Result<()> {
         "first"
     };
     send(json!({"type":"system","subtype":"init","session_id":id,"model":"fixture"}));
+    if text == "override" {
+        send(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"check","name":"Read","input":{"file_path":"/private/报告.xlsx"}}]}}));
+        send(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"check","is_error":true,"content":"private"}]}}));
+    }
     if text == "wait" {
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -403,6 +420,37 @@ async fn exercise() -> Result<()> {
         consume(&chat, turn.turn_id, cursor, "turn.completed").await?;
         let page = chat.history(json!({"turn_id":turn.turn_id})).await?;
         assert_eq!(page["turns"][0]["reasoning_effort"], "high");
+        let completed = &page["turns"][0];
+        assert_eq!(completed["state"], "completed");
+        assert_eq!(completed["activity"]["failed"], 1);
+        assert_eq!(completed["activity"]["total"], 1);
+        assert_eq!(completed["items"][1]["state"], "failed");
+        if kind == Provider::Codex {
+            assert_eq!(completed["items"][1]["content"]["command"], "npm test -- --runInBand");
+            assert_eq!(completed["items"][1]["content"]["exit_code"], 1);
+            assert_eq!(completed["items"][1]["content"]["action"], "test");
+            assert_eq!(completed["items"][2]["content"]["phase"], "final_answer");
+        } else {
+            assert_eq!(completed["items"][1]["content"]["action"], "read");
+            assert_eq!(completed["items"][1]["content"]["label"], "报告.xlsx");
+        }
+        let outline = chat.outline(json!({"limit":1})).await?;
+        let entry = &outline["turns"][0];
+        assert_eq!(entry["question"], "override");
+        assert_eq!(entry["failed"], 1);
+        assert_eq!(entry["turn_id"], completed["turn_id"]);
+        assert!(entry["answer_preview"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(entry.get("items").is_none());
+        let before = &outline["page"]["before_cursor"];
+        let previous = chat.outline(json!({"limit":1,"before":before})).await?;
+        assert_eq!(previous["turns"][0]["turn_no"].as_u64().unwrap()+1,outline["total"]);
+        let next=chat.outline(json!({"after":previous["page"]["after_cursor"]})).await?;
+        assert_eq!(next["turns"][0],*entry);
+        assert!(chat.history(json!({"before":before})).await.is_err());
+        assert!(chat.outline(json!({"before":before,"after":before})).await.is_err());
+        let partial = chat.history(json!({"turn_id":turn.turn_id,"item_limit":1})).await?;
+        assert_eq!(partial["turns"][0]["activity"], completed["activity"]);
+        assert_eq!(partial["turns"][0]["prompt_preview"], "override");
         assert_eq!(
             chat.status().await?.reasoning_effort.as_deref(),
             Some("low")

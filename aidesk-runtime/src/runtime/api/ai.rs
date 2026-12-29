@@ -303,6 +303,7 @@ impl RuntimeApi {
             "update" => "patch",
             "send" => "input turn_id options provider",
             "cancel" => "turn_id",
+            "outline" => "limit before after around_turn",
             "history" => {
                 "limit before after around_turn around_item turn_id turn_no items_before items_after item_limit"
             }
@@ -425,6 +426,9 @@ impl RuntimeApi {
         session: &V,
         previous: Option<&str>,
     ) -> Result<V> {
+        if action == "outline" {
+            return super::outline::outline(v, p, scope);
+        }
         if action == "item.get" {
             return detail(v, p);
         }

@@ -119,6 +119,17 @@ type Turn = {
   state: TurnState
   model: string | null
   reasoning_effort: string | null
+  accepted_at?: number
+  prompt_preview?: string
+  activity?: {
+    total: number
+    running: number
+    completed: number
+    failed: number
+    cancelled: number
+    interrupted: number
+    unknown: number
+  }
   started_at: number | null
   finished_at: number | null
   usage: { scope: 'turn' | 'session', input_tokens: number, output_tokens: number } | null
@@ -130,7 +141,7 @@ type Item = {
   turn_id: string
   item_id: string
   type: string
-  state: 'pending' | 'running' | 'streaming' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
+  state: 'pending' | 'running' | 'streaming' | 'completed' | 'cancelled' | 'failed' | 'interrupted' | 'unknown'
   revision: number
   order: number
   created_at: number | null
@@ -167,12 +178,22 @@ type Interaction = {
 | Item.type | content 核心字段 | 归并规则 |
 | --- | --- | --- |
 | user_message、assistant_message | `format: text 或 markdown, text: string` | 同一个 Item 才能追加文本，不跨工具合并 |
-| command_execution | `name, summary`，经脱敏后可扩展 command、exit_code、output_size | 输出按字节分段，退出时更新状态 |
+| command_execution | `name, summary`，可选的 `command`、`exit_code` | 命令预览和退出码直接随消息返回，结束时保留开始阶段的命令 |
 | file_change | `name, summary`，经脱敏后可扩展 path、action、additions、deletions | 返回受控相对路径，Diff 按需取 |
 | tool_call、web_search | `name: string, summary: string` | 用稳定调用 ID 配对，同名并发不串线 |
 | plan | `steps: {text: string, state: string}[]` | 更新原计划 |
 | approval_request、user_input_request | `request_id: string, summary: string` | 通过 current_requests 获取可用操作 |
 | error、unknown | `summary: string, code?: string` | 展示安全摘要，不丢弃消息顺序 |
+
+### 轮次活动与计时
+
+`aidesk-agent/src/activity/mod.rs` 将 Codex 和 Claude Code 的工具事件转换为统一活动。该目录下的 `command.rs` 识别 Shell 命令，`outcome.rs` 判断工具结果。`aidesk-storage/src/history.rs` 负责匹配调用和读写历史，`history/activity.rs` 负责更新轮次统计和处理轮次结束时仍在运行的工具。
+
+- 时间戳为 Unix 毫秒，目前日志精度为秒。已启动轮次从 `started_at` 算到 `finished_at`，缺少开始时间时可退回 `accepted_at` 或用户消息时间。执行设备在会话订阅帧顶层返回 `server_time_ms`，用于校准运行中计时。主机时间不参与游标计算。
+- `activity` 是整轮工具统计，保存在 ai_turn 中。每次工具状态变化随 `turn.updated` 下发，终态随 `turn.completed` 下发。按调用 ID 替换上一次状态，重试用新 ID。取消、中断、未知结果不计入失败。整轮失败时尚未结束的调用记为中断。工具完成但缺少可靠结果时记为 unknown。旧索引可能没有统计，不能根据整轮结果推断每一步成败。
+- 日志沿用 v1 事件，新增可选的 `activity` 元数据。工具事件包含 `kind=tool` 和可选 action、outcome，正文事件可标注 commentary 或 final_answer。历史和推送的助手消息通过 `content.phase` 区分进度与最终答复。缺失时保留末尾连续正文，之前的消息随过程折叠。
+- 工具 `content.action` 可为 read、list、search、test、build、install、git_status、git_diff、write、web_search。优先采用提供方的结构化动作，只对单一命令应用本地规则。命令预览在本地生成并写入历史，最多 384 个字符，超长附加省略号。常见凭据参数、URL 和多行脚本会被隐藏，规则不能覆盖所有敏感信息。工具事件的可选字段 `activity.exit_code` 单独记录退出码。其他工具由 activity/detail.rs 提取文件名和查询词。可选的 `content.label` 是首行摘要，最多 96 字符。工具详情通过 item.get 按需读取。`content.started` 为真时可用更新时间与创建时间之差估算已结束步骤耗时。
+- 如果当前页缺少本轮最早的用户请求，`prompt_preview` 最多提供前 240 个字符。加载到完整消息后以原消息为准，向前翻页不回写较新的轮次统计。
 
 ## 4. 历史窗口与分页
 

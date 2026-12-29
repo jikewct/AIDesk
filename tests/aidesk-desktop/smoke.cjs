@@ -1,4 +1,4 @@
-const { _electron } = require('playwright-core')
+const { launchElectron } = require('./electron.cjs')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -14,7 +14,7 @@ async function main() {
     Object.assign(env, await require('./runtime-fixture.cjs')(dir))
     env.AIDESK_TEST_HOST = path.join(dir, 'host')
   }
-  const app = await _electron.launch({
+  const app = await launchElectron({
     args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + dir],
     env,
     timeout: 12000

@@ -47,6 +47,7 @@ const desktop: Desktop = {
     send: (c, options) => ipcRenderer.invoke('ai:send', c, options),
     models: (c, p, refresh = false) => ipcRenderer.invoke('ai:models', c, p, refresh),
     configure: (c, config) => ipcRenderer.invoke('ai:configure', c, config),
+    outline: (c, q) => ipcRenderer.invoke('ai:outline', c, q),
     history: (c, q) => ipcRenderer.invoke('ai:history', c, q),
     item: (c, id, revision, offset) => ipcRenderer.invoke('ai:item', c, id, revision, offset),
     subscribe: (c, receive, error, force) => watch(c, false, receive, error, force),

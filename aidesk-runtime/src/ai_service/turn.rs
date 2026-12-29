@@ -104,6 +104,7 @@ impl Task {
         let mut e = event(&state.journal, self.id, update.kind);
         e.text = update.text;
         e.tool = update.tool;
+        e.activity = update.activity;
         e.item_key = update.item_key;
         e.model = update.model;
         e.reasoning_effort = update.reasoning_effort;

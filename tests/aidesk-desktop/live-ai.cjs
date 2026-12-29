@@ -86,10 +86,13 @@ module.exports = async ({ page, client, projectId, executable, dataDir, launch }
     }
     await send('不要调用工具。请逐行列出 1 至 200 的平方。')
     await mirror.locator('.chat-send.stop').waitFor()
+    const spinner = page.locator('.dv-active-tab .aidesk-tab > .tab-running:first-child')
+    await spinner.waitFor()
     await mirror.locator('.chat-send.stop').click()
     await page
       .locator('.ai-chat[data-chat-status="interrupted"]:visible')
       .waitFor({ timeout: 18000 })
+    await spinner.waitFor({ state: 'hidden' })
     assert.equal((await session.get()).state, 'cancelled')
     await other.locator('.ai-chat[data-chat-status="interrupted"]:visible').waitFor()
     console.log('Cancelled from second window')

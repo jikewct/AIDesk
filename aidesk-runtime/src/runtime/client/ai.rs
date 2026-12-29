@@ -100,6 +100,10 @@ impl Chat<'_> {
         }
         self.call("ai.session.send", params).await
     }
+    pub async fn outline(&self, query: Value) -> Result<Value> {
+        anyhow::ensure!(query.is_object(), "expected outline parameters");
+        self.call("ai.session.outline", query).await
+    }
     pub async fn history(&self, query: Value) -> Result<Value> {
         anyhow::ensure!(query.is_object(), "expected history parameters");
         self.call("ai.session.history", query).await

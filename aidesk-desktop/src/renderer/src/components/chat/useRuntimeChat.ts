@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { AIProvider, AIProviderInfo, AIModel } from '@aidesk/runtime-sdk'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AIOutlineQuery, AIProvider, AIProviderInfo, AIModel } from '@aidesk/runtime-sdk'
 
 import { canOpenTerminal } from '../../../../shared/api'
 import { useDesk, type Tab } from '../../store/workspace'
@@ -11,12 +11,20 @@ import {
   stillCurrent
 } from '../../store/sessions'
 import { projectError } from '../../store/projects'
-import { applyMessage, mergeHistory, render, transcript } from './runtime-events'
+import {
+  applyMessage,
+  joinWindows,
+  mergeHistory,
+  render,
+  sessionStatus,
+  transcript
+} from './runtime-events'
 
 export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const task = useDesk((s) => s.tasks.find((t) => t.id === tab?.taskId))
   const device = useDesk((s) => s.machines.find((m) => m.id === task?.machineId))
   const scope = useDesk((s) => (tab?.machineId === 'local' ? undefined : s.account?.scope))
+  const historyOnly = useRef(false)
   const [providers, setProviders] = useState<AIProviderInfo[]>([])
   const [choice, choose] = useState<AIProvider>(tab?.provider ?? 'codex')
   const [model, setModel] = useState(tab?.initialModel ?? '')
@@ -36,7 +44,11 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const [probe, reprobe] = useState(0)
   const [data, setView] = useState(transcript)
   const cache = useRef(data)
-  const view = render(data)
+  // 跳到尚未加载的历史区间时保留实时窗口，避免新回复插入不连续的历史。
+  const tail = useRef<ReturnType<typeof transcript> | null>(null)
+  const [navigationError, setNavigationError] = useState('')
+  const [latestNo, setLatestNo] = useState(0)
+  const view = useMemo(() => render(data), [data])
   const id = tab?.sessionId
   const opened = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -120,6 +132,10 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   }, [provider, info?.installed, scope, online, task?.endpointId, refresh])
   useEffect(() => {
     generation.current++
+    tail.current = null
+    historyOnly.current = false
+    setLatestNo(0)
+    setNavigationError('')
     cache.current = transcript()
     setView(cache.current)
     setPaging(false)
@@ -140,14 +156,25 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
           setPaging(false)
         }
         try {
-          const next = applyMessage(cache.current, message)
-          cache.current = next
-          setView(next)
+          const next = applyMessage(tail.current ?? cache.current, message)
+          if (tail.current) {
+            tail.current = next
+            cache.current = {
+              ...cache.current,
+              session: next.session,
+              clockOffset: next.clockOffset
+            }
+          } else cache.current = next
+          const latest = next.turns.get(next.session?.last_turn_id ?? '')
+          setLatestNo(
+            latest?.turn_no ?? Math.max(0, ...Array.from(next.turns.values(), (t) => t.turn_no))
+          )
+          setView(cache.current)
           setProblem('')
           setLoading(false)
           setModel(next.session?.config.model ?? '')
           setEffort(next.session?.config.reasoning_effort ?? '')
-          recordRun(task, id, render(next).status)
+          recordRun(task, id, sessionStatus(next.session))
         } catch {
           reload((n) => n + 1)
         }
@@ -166,20 +193,80 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
       release()
     }
   }, [tab?.id, id, task?.projectId, task?.endpointId, scope, online, revision, visible])
-  async function more(inside?: string) {
-    if (!task || !id || paging) return
+  function latest() {
+    generation.current++
+    setPaging(false)
+    setNavigationError('')
+    if (tail.current) {
+      cache.current = tail.current
+      tail.current = null
+      setView(cache.current)
+    }
+  }
+
+  async function outline(query: AIOutlineQuery) {
+    if (!task || !id) throw Error('当前会话不可用')
+    const context = { ...aiContext(task, scope), sessionId: id }
+    if (!historyOnly.current) {
+      const result = await window.desk.ai.outline(context, query)
+      if (result) return result
+      historyOnly.current = true
+    }
+    // 旧设备的历史游标只交回 history，限制每轮读取的条目数。
+    const history = await window.desk.ai.history(context, { ...query, limit: 30, item_limit: 4 })
+    const turns = render(mergeHistory(transcript(), history)).turns
+    return {
+      session_id: id,
+      total: latestNo,
+      page: history.page,
+      turns: turns.map((turn, index) => ({
+        turn_id: turn.id,
+        turn_no: turn.no,
+        state: turn.state,
+        started_at: history.turns[index].started_at,
+        finished_at: history.turns[index].finished_at,
+        question: (turn.prompt?.text || turn.preview || '').slice(0, 100),
+        answer_preview: turn.answers[0]?.text.slice(0, 200) ?? '',
+        failed: turn.failed
+      }))
+    }
+  }
+
+  async function more(inside?: string, forward = false, target?: number) {
+    if (!task || !id || paging) return false
     const epoch = generation.current
     setPaging(true)
+    setNavigationError('')
     try {
       const page = await window.desk.ai.history(
         { ...aiContext(task, scope), sessionId: id },
-        inside ? { items_before: inside } : { before: cache.current.before ?? undefined }
+        target
+          ? { around_turn: target, limit: 11 }
+          : inside
+            ? forward
+              ? { items_after: inside }
+              : { items_before: inside }
+            : forward
+              ? { after: cache.current.after ?? undefined }
+              : { before: cache.current.before ?? undefined }
       )
-      if (epoch !== generation.current) return
-      cache.current = mergeHistory(cache.current, page, !!inside)
+      if (epoch !== generation.current) return false
+      const live = tail.current ?? cache.current
+      const historyWindow = mergeHistory(target ? transcript() : cache.current, page, !!inside, forward)
+      if (target || tail.current) {
+        const joined = joinWindows(historyWindow, live)
+        tail.current = joined ? null : live
+        cache.current = joined ?? {
+          ...historyWindow,
+          session: live.session,
+          clockOffset: live.clockOffset
+        }
+      } else cache.current = historyWindow
       setView(cache.current)
+      return true
     } catch (e) {
-      if (epoch === generation.current) setProblem(projectError(e))
+      if (epoch === generation.current) setNavigationError(projectError(e))
+      return false
     } finally {
       if (epoch === generation.current) setPaging(false)
     }
@@ -305,6 +392,12 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
     more,
     paging,
     before: data.before,
+    after: data.after,
+    latestNo,
+    latest,
+    outline,
+    navigationError,
+    clearNavigationError: () => setNavigationError(''),
     expand,
     select: (p: AIProvider) => {
       choose(p)

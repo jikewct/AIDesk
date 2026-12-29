@@ -220,6 +220,7 @@ pub(super) async fn run(
                             e["delta"]["text"].as_str().ok_or_else(failed)?,
                             Some(key),
                             false,
+                            None,
                         )
                         .await?;
 
@@ -238,6 +239,7 @@ pub(super) async fn run(
                                     block["text"].as_str().unwrap_or_default(),
                                     Some(key),
                                     true,
+                                    None,
                                 )
                                 .await?;
                                 emitted = true;
@@ -247,7 +249,9 @@ pub(super) async fn run(
                                 if let Some(key) = block["id"].as_str() {
                                     tools.insert(key.to_string(), name.to_string());
                                     let key = io.key(&format!("tool:{key}"));
-                                    io.emit("tool.started", None, Some(name), Some(key)).await?;
+                                    let detail = activity::detail::claude(name, &block["input"]);
+                                    io.emit("tool.started", detail.as_deref(), Some(name), Some(key),
+                                        Some(activity::claude_tool_use(name, block))).await?;
                                 }
                             }
                             "tool_result" => {
@@ -258,7 +262,8 @@ pub(super) async fn run(
                                         "tool:{}",
                                         block["tool_use_id"].as_str().unwrap_or_default()
                                     ));
-                                    io.emit("tool.finished", None, Some(&tool), Some(key))
+                                    io.emit("tool.finished", None, Some(&tool), Some(key),
+                                        Some(activity::claude_tool_result(block)))
                                         .await?;
                                 }
                             }
@@ -280,7 +285,7 @@ pub(super) async fn run(
                     });
                 }
                 if !emitted {
-                    io.delta(msg["result"].as_str().unwrap_or_default(), None, false)
+                    io.delta(msg["result"].as_str().unwrap_or_default(), None, false, Some(Activity::FinalAnswer))
                         .await?;
                 }
                 if msg["permission_denials"]
