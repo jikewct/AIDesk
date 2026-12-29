@@ -19,7 +19,8 @@ exit /b %RESULT%
 
 :waitReady
 for /l %%i in (1,1,30) do (
-  findstr /x /c:"@host-ready" "%AIDESK_LAUNCH_DIR%\ready" >nul 2>&1 && goto desktop
+  rem Runtime emits LF only. FINDSTR /x expects CRLF on Windows.
+  findstr /b /l /c:"@host-ready" "%AIDESK_LAUNCH_DIR%\ready" >nul 2>&1 && goto desktop
   ping -n 2 127.0.0.1 >nul
 )
 echo AIDesk Host startup timed out. Check the Runtime log. >&2

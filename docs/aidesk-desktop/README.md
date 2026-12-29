@@ -2,6 +2,8 @@
 
 Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS 上开发和验证。
 
+原始设计方案 · [项目、会话与文件视图及自由分栏](workspace-views-design.md)
+
 ## 启动
 
 以下启动命令在仓库根目录执行。使用 Node 22.12+（推荐 Node 22 LTS）和 npm。确保目标机器已配对并允许终端访问。可通过 `AIDESK_DATA_DIR` 和 `AIDESK_SERVER_URL` 配置数据目录及账号服务。新启动的 Host 继承 `AIDESK_RELAY_URL`，未设置时优先使用已保存的自建中继，再使用[内置中继](../aidesk-runtime/README.md#host-中继配置)。常规开发沿用已有的设备身份、项目和登录状态。

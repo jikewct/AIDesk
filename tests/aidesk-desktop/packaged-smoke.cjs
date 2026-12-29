@@ -123,7 +123,9 @@ async function main() {
     )
   } finally {
     server.close()
-    if (!existsSync(join(data, 'node-ipc.json'))) rmSync(root, { recursive: true, force: true })
+    // Windows 上 Electron 子进程可能稍后才释放工作目录。
+    if (!existsSync(join(data, 'node-ipc.json')))
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
     else console.warn('Preserved test directory:', root)
   }
 }
