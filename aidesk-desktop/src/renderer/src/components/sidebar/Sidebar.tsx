@@ -36,6 +36,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
     machines,
     account,
     tasks,
+    tabs,
     target,
     select,
     refresh,
@@ -86,6 +87,9 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
   useEffect(() => localStorage.setItem('aidesk-folded', JSON.stringify(folded)), [folded])
   const [sentinel, scrolled] = useScrolledUnder()
   const filter = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase())
+  const chats = tabs.filter((tab) => tab.kind === 'ai')
+  const matchesTask = (task: (typeof tasks)[number]) =>
+    filter(task.name) || chats.some((tab) => tab.taskId === task.id && filter(tab.title))
   return (
     <aside>
       <header className="titlebar-left">
@@ -126,11 +130,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
                 : '远程桌面'
           const children = tasks.filter((t) => t.machineId === m.id)
           const deviceMatch = filter([m.name, m.id, m.deviceCode].join(' '))
-          if (
-            !deviceMatch &&
-            !children.some((t) => filter(t.name) || t.sessions?.some((s) => filter(s.title)))
-          )
-            return null
+          if (!deviceMatch && !children.some(matchesTask)) return null
           const closed = folded.includes(m.id) && !query
           return (
             <section key={m.id} data-machine={local ? 'local' : 'remote'}>
@@ -209,18 +209,18 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
                     </div>
                   )}
                   {children
-                    .filter(
-                      (t) =>
-                        deviceMatch ||
-                        filter(t.name) ||
-                        t.sessions?.some((item) => filter(item.title))
-                    )
+                    .filter((task) => deviceMatch || matchesTask(task))
                     .map((task) => (
                       <ProjectRow
                         key={task.id}
                         task={task}
                         online={canOpenTerminal(m)}
-                        query={deviceMatch || filter(task.name) ? '' : query.trim()}
+                        chats={chats.filter(
+                          (tab) =>
+                            tab.taskId === task.id &&
+                            (deviceMatch || filter(task.name) || filter(tab.title))
+                        )}
+                        searching={!deviceMatch && !filter(task.name)}
                       />
                     ))}
                   {!children.length && !query && canOpenTerminal(m) && (
@@ -241,11 +241,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
           !machines.some(
             (m) =>
               filter([m.name, m.id, m.deviceCode].join(' ')) ||
-              tasks.some(
-                (t) =>
-                  t.machineId === m.id &&
-                  (filter(t.name) || t.sessions?.some((s) => filter(s.title)))
-              )
+              tasks.some((t) => t.machineId === m.id && matchesTask(t))
           ) && <p className="search-empty">没有匹配的设备或项目</p>}
       </div>
       {menu && selectedDevice && (

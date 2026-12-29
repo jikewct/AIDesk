@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { compact, diagnostics, loadDesktopConfig } from '../src/main/config'
 
 const dev = { packaged: false, resourcesPath: '.', appPath: '.' }
@@ -45,18 +45,31 @@ test('Desktop defers unspecified account server to Host and rejects credentials'
   )
 })
 
-test('background test windows are opt-in and unavailable in packaged apps', (t) => {
-  const resourcesPath = mkdtempSync(resolve(tmpdir(), 'aidesk-config-'))
-  t.after(() => rmSync(resourcesPath, { recursive: true, force: true }))
-  writeFileSync(
-    resolve(resourcesPath, process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'),
-    ''
+test('packaged desktop uses the sibling runtime, connects only and supports secondary display tests', (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), 'aidesk-config-'))
+  const resourcesPath = resolve(
+    root,
+    process.platform === 'darwin' ? 'desktop/AIDesk.app/Contents/Resources' : 'desktop/resources'
   )
-  const env = { AIDESK_TEST_BACKGROUND: '1' }
-  assert.equal(loadDesktopConfig(dev, {}).desktop.testBackground.value, false)
-  assert.equal(loadDesktopConfig(dev, env).desktop.testBackground.value, true)
+  const binary = resolve(
+    root,
+    'runtime',
+    process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'
+  )
+  mkdirSync(resolve(root, 'runtime'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const app = { ...dev, packaged: true, resourcesPath }
+  assert.throws(() => loadDesktopConfig(app, {}), /缺少 Runtime/)
+  writeFileSync(binary, '')
+  const cfg = loadDesktopConfig(app, { AIDESK_RUNTIME_BIN: 'ignored', AIDESK_MANAGED_HOST: '0' })
+  assert.equal(cfg.host.runtimeBin.value, binary)
+  assert.equal(cfg.host.autoStart.value, false)
+  const env = { AIDESK_TEST_SECONDARY_DISPLAY: '1' }
+  assert.equal(loadDesktopConfig(dev, {}).desktop.testSecondaryDisplay.value, false)
+  assert.equal(loadDesktopConfig(dev, env).desktop.testSecondaryDisplay.value, true)
   assert.equal(
-    loadDesktopConfig({ ...dev, packaged: true, resourcesPath }, env).desktop.testBackground.value,
-    false
+    loadDesktopConfig({ ...dev, packaged: true, resourcesPath }, env).desktop.testSecondaryDisplay
+      .value,
+    true
   )
 })

@@ -1,0 +1,2 @@
+deploy/aidesk-desktop/macos/*.command text eol=lf
+deploy/aidesk-desktop/windows/*.bat text eol=crlf

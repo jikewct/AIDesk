@@ -10,6 +10,7 @@ async function buildRuntime() {
     'cargo',
     [
       'build',
+      ...(mode === 'package' ? ['--release'] : []),
       '--locked',
       '-p',
       'aidesk-runtime',
@@ -55,6 +56,12 @@ async function npm(args, env) {
 }
 
 const mode = process.argv[2]
+if (mode === 'package') {
+  const supported = process.platform === 'darwin' ? ['arm64', 'x64'] : ['x64']
+  if (!['darwin', 'win32'].includes(process.platform) || !supported.includes(process.arch) ||
+      (process.argv[3] && process.argv[3] !== process.platform))
+    throw Error('请在目标 macOS (arm64/x64) 或 Windows (x64) 机器上打包')
+}
 const executable =
   mode === 'dev' && process.env.AIDESK_RUNTIME_BIN
     ? resolve(process.env.AIDESK_RUNTIME_BIN)
@@ -62,6 +69,13 @@ const executable =
 console.log('Runtime:', executable)
 const env = { ...process.env, AIDESK_RUNTIME_BIN: executable }
 switch (mode) {
+  case 'package': {
+    const { packageDesktop } = await import('./package-desktop.mjs')
+    await packageDesktop(executable, (output) =>
+      npm(['run', 'build', '-w', 'aidesk', '--', '--outDir', output], env)
+    )
+    break
+  }
   case 'build':
     break
   case 'upgrade-host': {

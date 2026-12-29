@@ -2,7 +2,7 @@ import { startLogging, stopLogging, log, logId } from './logging'
 import { loadDesktopConfig, diagnostics, compact } from './config'
 import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
 import { createRuntime } from './runtime/client'
@@ -19,10 +19,15 @@ const config = loadDesktopConfig(
   },
   process.env
 )
-const { profile, renderer, testBackground } = config.desktop
-// 测试在创建窗口前切换激活策略，避免 macOS 启动时激活应用或切换桌面。
-if (testBackground.value && process.platform === 'darwin') app.setActivationPolicy('accessory')
+const { profile, renderer, testSecondaryDisplay } = config.desktop
 if (profile.value) app.setPath('userData', profile.value)
+// 便携版重复双击时交给原窗口，避免第二个 UI 依赖首次启动脚本的 Host。
+if (app.isPackaged && !app.requestSingleInstanceLock()) app.exit(0)
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (win?.isMinimized()) win.restore()
+  win?.focus()
+})
 const runtimeBin = config.host.runtimeBin.value
 const client = createRuntime(config)
 startLogging(client.dataDir, config.logging.level.value)
@@ -42,20 +47,29 @@ app.on('will-quit', (event) => {
 })
 
 function createWindow() {
+  // 测试窗口首次显示就落在副屏，兼容副屏位于主屏左侧或上方的布局。
+  const area = testSecondaryDisplay.value
+    ? screen.getAllDisplays().find((display) => display.id !== screen.getPrimaryDisplay().id)
+        ?.workArea
+    : undefined
+  const width = Math.min(1380, area?.width ?? 1380)
+  const height = Math.min(880, area?.height ?? 880)
   const win = new BrowserWindow({
-    width: 1380,
-    height: 880,
+    width,
+    height,
+    ...(area && {
+      x: area.x + Math.floor((area.width - width) / 2),
+      y: area.y + Math.floor((area.height - height) / 2)
+    }),
     minWidth: 800,
     minHeight: 500,
     title: 'AIDesk',
     ...fullWindowChromeOptions(),
-    ...(testBackground.value ? { show: false, focusable: false, skipTaskbar: true } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false,
-      ...(testBackground.value ? { backgroundThrottling: false } : {})
+      nodeIntegration: false
     }
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

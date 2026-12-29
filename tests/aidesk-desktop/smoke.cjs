@@ -15,6 +15,7 @@ async function main() {
     env.AIDESK_TEST_HOST = path.join(dir, 'host')
   }
   const app = await launchElectron({
+    // 仅此测试需要读取 .xterm-rows，禁用 GPU 以使用终端的 DOM 渲染。
     args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + dir],
     env,
     timeout: 12000

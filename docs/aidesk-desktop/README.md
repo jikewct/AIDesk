@@ -11,7 +11,9 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 | `npm run dev` | 编译 Runtime 和 SDK，启动专属 Host，确认就绪后再打开 Electron。发现同目录已有 Host 时退出并保留该进程 |
 | `npm run dev -- --restart-host` | 显式停止同一数据目录的旧 Host，等待 IPC 和设备锁释放，再启动本次构建。会中断旧连接和运行中的任务，先保存工作 |
 | `npm run dev:isolated` | 使用临时数据目录和 Electron 配置，不影响原 Host。正常退出时清理临时目录，需保留的日志请提前复制 |
-| `npm run dev:ui`、`npm start`、正式版本 | SDK 复用已有 Host 或自动启动后台 Host。关闭 UI 时保留 Host |
+| `npm run dev:ui`、`npm start` | SDK 复用已有 Host 或自动启动后台 Host。关闭 UI 时保留 Host |
+
+正式版见[免安装部署](deployment.md)。双击脚本会复用已有 Host 或托管本次 Host，关闭窗口仅回收本次启动的 Host。
 
 前两种开发命令和隔离模式由开发脚本统一管理。关闭最后一个窗口、按 Ctrl+C 或 UI 启动失败都会结束本次 Host。Host 意外退出会结束开发 UI，避免 SDK 自动拉起另一版本。主进程热重载和页面刷新保留 Host。修改 Rust 后应结束开发进程并重新运行命令，重新编译才会生效。
 
@@ -37,7 +39,7 @@ AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev
 
 ## 启动配置
 
-[Desktop 配置模块](../../aidesk-desktop/src/main/config.ts) 在 Electron 主进程启动时读取一次环境，生成只读配置。开发版依次查找 `AIDESK_RUNTIME_BIN`、工作区 debug 和 release 产物、PATH。正式版只用随应用分发的 Runtime。开发版支持 `AIDESK_ELECTRON_PROFILE`，托管开发模式使用 `AIDESK_MANAGED_HOST=1` 禁止 SDK 再次拉起 Host。
+[Desktop 配置模块](../../aidesk-desktop/src/main/config.ts) 在 Electron 主进程启动时读取一次环境，生成只读配置。开发版依次查找 `AIDESK_RUNTIME_BIN`、工作区 debug 和 release 产物、PATH。正式版只连接已有 Host，查看器使用部署目录中的 Runtime。开发版支持 `AIDESK_ELECTRON_PROFILE`，托管开发模式使用 `AIDESK_MANAGED_HOST=1` 禁止 SDK 再次拉起 Host。
 
 检查 `logs/desktop.log` 的 `desktop.config_loaded` 和 `logs/runtime.log` 的 `config.loaded`。两端的 `fields.host.data_dir_id.value` 应一致。每个配置项都含 `value` 和 `from`。未指定账号服务时，Desktop 的 `fields.server.url` 为 `{"value":null,"from":"host"}`，实际地址见 Runtime 的 `fields.server.url.value`。SDK 连接前检查显式指定的账号服务、数据目录与设备身份。已有 Host 的网络、Agent 和日志配置保持到 Host 重启。
 
@@ -53,7 +55,7 @@ Desktop 将配置按 `host`、`server`、`desktop`、`logging` 分组，启动�
 2. 点击设备查看其任务概览，点击任务进入独立工作区。任务中的「打开终端」或顶部标签栏「+」菜单中的「新建终端」会在所属设备上启动终端。本地终端从项目目录启动，创建任务和启动终端时都会检查目录是否存在、是否为文件夹及是否可访问；目录失效时显示错误，不回退到默认目录。旧任务没有目录时继续使用本机主目录。远程目录通过 aidesk-runtime exec 读取和校验；远程终端连接后自动执行切换目录命令，收到成功回执后才允许输入，失败或超时会结束该连接并显示错误。旧版无目录的远程任务仍使用设备默认目录。旧版项目/工作区分组会自动迁移为任务。
 3. 每个任务拥有独立的 Tab 和 Dockview 布局。拖动 Tab 可以排序、上下左右分屏或合并到其他分组；拖动分隔线调整比例。切换任务或设备不会关闭后台终端，返回后保留输出、激活标签和分屏。macOS 使用 Cmd+T 新建终端、Cmd+W 关闭当前终端；其他平台使用 Ctrl+Shift+T/W。
 4. 关闭 Tab 会结束对应终端，任务仍保留。删除任务前会提示是否结束其运行中终端，不删除设备上的项目文件。终端退出后可通过标签栏新建连接。设备离线或目录刷新失败时，暂停建立新连接。
-5. 会话由项目所在设备的 Runtime 管理。可用的 AI 服务取决于目标设备安装的程序、登录状态和授权。
+5. 项目侧栏只显示当前窗口中该项目已打开的 AI 标签（含未发送的草稿），侧栏搜索范围相同。点击「N 个智能体」可收起为当前会话图标和其余数量，点击摘要可展开。关闭标签不会删除已保存的会话，可通过项目空白页或标签栏的「历史会话」重新打开。会话由项目所在设备的 Runtime 管理。可用的 AI 服务取决于目标设备安装的程序、登录状态和授权。
 6. AI 会话通过 SDK 的 AI V2 接口管理。默认加载最近 10 轮，支持上翻、展开长消息和重新同步。模型菜单支持按名称、模型 ID 或智能体搜索，点击模型立即应用。底部滑杆和闪电按钮控制同一项推理强度，Fast 对应 low。档位由模型提供，已绑定智能体的会话只能选择该智能体的模型。关闭视图释放订阅，运行中的任务由 Host 管理。
 7. 项目由目录所在设备的 Runtime 管理。AIDesk 在启动、设备上线、展开设备或手动刷新时读取项目。首次同步按路径导入旧任务，目录不可用时保留原记录。localStorage 保留按账号隔离的远程缓存、当前选择和界面偏好。关闭应用不恢复 Tab。移除项目仅隐藏记录，重新打开目录可恢复项目。
 8. 需要支持 `project.list` 的 Runtime Host。远程管理要求两台设备绑定同一账号，目标 Host 已登录且完成成员刷新。
@@ -79,11 +81,7 @@ AI 回复支持 Markdown 表格、引用、代码高亮和复制。使用 `merma
 
 本节中的 npm 命令在 aidesk-desktop 目录执行。
 
-桌面冒烟测试统一通过 `tests/aidesk-desktop/electron.cjs` 后台启动：自动设置仅开发版本生效的 `AIDESK_TEST_BACKGROUND=1`，窗口隐藏且不可获得系统焦点，关闭后台渲染节流。Playwright 通过 CDP 模拟页面焦点，继续验证键盘输入、点击、布局、截图和窗口坐标。正常开发启动和打包应用不受影响。
-
-macOS 额外使用临时 Electron 应用副本，在进程启动前设置 `LSUIElement` 和 `LSBackgroundOnly`，防止普通前台应用在 JS 初始化前激活。不会修改 `node_modules` 中的 Electron 或系统桌面设置。Swift 监听器在启动测试应用前订阅 NSWorkspace 系统激活通知，按测试应用路径过滤，并校验 Electron PID 确实属于被监听的副本；监听持续到进程退出后。任何测试应用激活记录都会使测试失败。应用内也检查窗口显示和焦点事件。先前只在 `firstWindow()` 后检查窗口的方式无法覆盖启动阶段，不能单独作为不抢焦点的证据。
-
-macOS 运行测试需要 Xcode Command Line Tools（`xcrun swiftc`）；副本、监听器及测试数据均使用临时目录。准备后台副本或系统监听器失败时直接停止测试，不回退到普通前台启动。后台测试仍需图形桌面会话，不验证真实的系统前台焦点切换和原生弹窗交互。
+桌面冒烟测试通过 `tests/aidesk-desktop/electron.cjs` 启动。开发版和打包版均响应 `AIDESK_TEST_SECONDARY_DISPLAY=1`，在第一块非主屏的工作区内创建可见窗口，测试入口会核对窗口所在显示器。单屏环境沿用默认窗口位置。测试使用原生焦点，多个显示器共享系统键盘焦点，运行时可能暂时切换当前应用。
 
 - [runtime-sdk](../aidesk-runtime/typescript-sdk.md) 封装 Runtime 的账号 IPC、远程命令、文件操作和交互终端。主进程按 endpointId 查找当前账号的在线设备，使用十位设备码调用 Runtime。退出账号或解绑后关闭相关终端并取消进行中的文件请求。
 - src/main/ipc 按账号、项目、AI、终端和查看器分开注册处理器；src/preload 仅暴露 src/shared/api.ts 定义的受限接口。chooseDirectory、listDirectory、createDirectory、inspectDirectory 和 open 均使用携带 machineId 的请求对象；open 另包含 sessionId、cwd、size 和可选 shell。

@@ -25,32 +25,17 @@ pub struct Pool {
     tasks: Mutex<tokio::task::JoinSet<()>>,
 }
 impl Pool {
-    pub(crate) async fn get(
-        &self,
-        exe: &Path,
-        remote: &Peer,
-        root: Option<&str>,
-    ) -> Result<Arc<Instance>> {
-        let key = Key {
-            executable: exe.into(),
-            peer: remote.clone(),
-            remote_root: remote.as_ref().and(root).map(PathBuf::from),
-        };
+    pub(crate) async fn get(&self, exe: &Path, remote: &Peer, root: Option<&str>) -> Result<Arc<Instance>> {
+        let key = Key { executable: exe.into(), peer: remote.clone(), remote_root: remote.as_ref().and(root).map(PathBuf::from) };
         let cell = {
             let mut entries = self.entries.lock().map_err(|_| failed())?;
-            entries.retain(|_, cell| {
-                cell.get().map_or_else(
-                    || Arc::strong_count(cell) > 1,
-                    |i| !i.tx.is_closed() && !i.stop.is_cancelled(),
-                )
-            });
+            entries.retain(|_, cell| cell.get().map_or_else(|| Arc::strong_count(cell) > 1, |i| !i.tx.is_closed() && !i.stop.is_cancelled()));
             if entries.len() >= 4 && !entries.contains_key(&key) {
                 let idle = entries
                     .iter()
                     .filter_map(|(k, c)| {
                         let i = c.get()?;
-                        (Arc::strong_count(c) == 1 && Arc::strong_count(i) == 1)
-                            .then(|| (k.clone(), i.last.load(Ordering::Relaxed)))
+                        (Arc::strong_count(c) == 1 && Arc::strong_count(i) == 1).then(|| (k.clone(), i.last.load(Ordering::Relaxed)))
                     })
                     .min_by_key(|(_, last)| *last)
                     .ok_or_else(busy)?
@@ -76,13 +61,7 @@ impl Pool {
         let (tx, rx) = mpsc::channel(32);
         let routes = Arc::new(Mutex::new(HashMap::new()));
         let stop = CancellationToken::new();
-        let instance = Arc::new(Instance {
-            tx,
-            stop: stop.clone(),
-            routes: routes.clone(),
-            loaded: Default::default(),
-            last: AtomicU64::new(0),
-        });
+        let instance = Arc::new(Instance { tx, stop: stop.clone(), routes: routes.clone(), loaded: Default::default(), last: AtomicU64::new(0) });
         let mut tasks = self.tasks.lock().map_err(|_| failed())?;
         while tasks.try_join_next().is_some() {}
         let weak = Arc::downgrade(&instance);
@@ -150,29 +129,12 @@ impl Instance {
             return Err(busy());
         }
         map.insert(id.into(), tx);
-        Ok(Route {
-            instance: self,
-            id: id.into(),
-            rx,
-        })
+        Ok(Route { instance: self, id: id.into(), rx })
     }
     pub async fn call(&self, method: &'static str, params: Value) -> Result<Value> {
         let (reply, rx) = oneshot::channel();
-        self.last.store(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            Ordering::Relaxed,
-        );
-        self.tx
-            .send(Request {
-                method,
-                params,
-                reply,
-            })
-            .await
-            .map_err(|_| failed())?;
+        self.last.store(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), Ordering::Relaxed);
+        self.tx.send(Request { method, params, reply }).await.map_err(|_| failed())?;
         timeout(Duration::from_secs(40), rx)
             .await
             .map_err(|_| {
@@ -182,12 +144,7 @@ impl Instance {
             .map_err(|_| failed())?
     }
 }
-async fn dispatch(
-    mut io: Wire,
-    mut requests: mpsc::Receiver<Request>,
-    routes: &Routes,
-    owner: std::sync::Weak<Instance>,
-) -> Result<()> {
+async fn dispatch(mut io: Wire, mut requests: mpsc::Receiver<Request>, routes: &Routes, owner: std::sync::Weak<Instance>) -> Result<()> {
     let mut pending = HashMap::<u64, Request>::new();
     let mut id = 1u64;
     let idle = Duration::from_secs(15 * 60);

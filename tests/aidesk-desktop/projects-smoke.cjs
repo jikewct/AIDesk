@@ -20,7 +20,6 @@ async function main() {
     launchElectron({
       args: [
         path.resolve(__dirname, '../../aidesk-desktop'),
-        '--disable-gpu',
         '--user-data-dir=' + path.join(dir, profile)
       ],
       env: {
@@ -98,14 +97,23 @@ async function main() {
       page.evaluate((c) => window.desk.ai.list(c), { ...context, endpointId: 'invalid' }),
       /设备不可用/
     )
-    // Cached expanded projects mount before the first device snapshot.
-    await page.locator('.project-session').filter({ hasText: '会话重命名' }).waitFor()
+    // 未打开的历史会话不进入侧栏，重载也不恢复标签。
+    const agents = page.locator('.project-session')
+    const toggle = page.locator('.session-toggle')
+    const history = async () => {
+      await page.locator('[title="历史会话"]:visible').first().click()
+      return page.locator('.chat-history [data-session-id="' + session.id + '"]')
+    }
+    await row('我的项目').click()
+    await (await history()).waitFor()
+    assert.deepEqual(await agents.locator('.session-title').allTextContents(), ['AI 对话'])
+    await click('关闭历史')
     await page.reload()
-    await row('我的项目').waitFor()
-    await client.ai().session(session.id, first.id).update({ title: '恢复后同步' })
-    await page.locator('.project-session').filter({ hasText: '恢复后同步' }).waitFor()
+    await row('我的项目').click()
+    // 首次进入项目会自动打开一个新的空白对话。
+    await click('关闭对话')
+    await toggle.waitFor({ state: 'detached' })
     assert.equal(await page.getByText(/ai:subscribe|设备不可用或账号已切换/).count(), 0)
-    await client.ai().session(session.id, first.id).update({ title: '会话重命名' })
     const richReply = [
       '回复 12', '', '```mermaid', 'flowchart LR', ' A[设备] --> B[项目]', '```',
       '', '```ts', 'const count = 42', '```'
@@ -171,7 +179,12 @@ async function main() {
       path.join(project, '.ai', 'sessions', session.id + '.jsonl'),
       records.join('\n') + '\n'
     )
-    await page.locator('.project-session').filter({ hasText: '会话重命名' }).click()
+    await (await history()).click()
+    await agents.filter({ hasText: '会话重命名' }).waitFor()
+    await client.ai().session(session.id, first.id).update({ title: '恢复后同步' })
+    await agents.filter({ hasText: '恢复后同步' }).waitFor()
+    await client.ai().session(session.id, first.id).update({ title: '会话重命名' })
+    await agents.filter({ hasText: '会话重命名' }).waitFor()
     const visible = page.locator('.ai-chat:visible')
     await visible.getByText('回复 12', { exact: true }).waitFor()
     const rail = visible.getByRole('navigation', { name: '会话轮次' })
@@ -228,17 +241,17 @@ async function main() {
     await paged.locator('.command-row.failed:focus').waitFor()
     await paged.locator('.activity-toggle').click()
     const activity = visible.locator('.chat-turn').filter({ hasText: '问题 9' })
-    const toggle = activity.getByRole('button', { name: '工作了 7 分 27 秒' })
-    await toggle.waitFor()
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    const activityToggle = activity.getByRole('button', { name: '工作了 7 分 27 秒' })
+    await activityToggle.waitFor()
+    assert.equal(await activityToggle.getAttribute('aria-expanded'), 'false')
     await activity.getByRole('link', { name: 'stablyai/orca' }).waitFor()
     await activity.getByText('· 1 项失败').click()
     await activity.getByText('正在查找项目资料').waitFor()
     assert.equal(await activity.getByText('搜索网页').count(), 2)
     await activity.locator('.chat-tool.failed').waitFor()
-    await toggle.click()
+    await activityToggle.click()
     await activity.locator('.activity-timeline').waitFor({ state: 'hidden' })
-    await toggle.click()
+    await activityToggle.click()
     const searches = activity.locator('details.chat-tool')
     await searches.first().locator('summary').click()
     await searches.first().getByText('Orca GitHub 搜索').waitFor()
@@ -311,6 +324,29 @@ async function main() {
     await search.press('Escape')
     await picker.waitFor({ state: 'hidden' })
     assert.equal(await visible.locator('textarea').inputValue(), '未发送草稿')
+    // 轮次跳转测试已从项目行打开第二个对话，再从标签菜单打开第三个。
+    assert.equal(await agents.count(), 2)
+    await plus.click()
+    await menu.getByRole('menuitem', { name: '新建 AI 对话' }).click()
+    await toggle.filter({ hasText: '3 个智能体' }).click()
+    assert.equal(await agents.count(), 0)
+    assert.equal(await toggle.innerText(), '+2')
+    await toggle.click()
+    assert.equal(await agents.count(), 3)
+    await agents.last().click()
+    assert.equal(await agents.last().getAttribute('aria-current'), 'page')
+    await agents.first().click()
+    assert.equal(await visible.locator('textarea').inputValue(), '未发送草稿')
+    assert.equal(await agents.count(), 3)
+    await page.locator('.aidesk-tab').filter({ hasText: '会话重命名' }).getByTitle('关闭对话').click()
+    assert.equal(await agents.count(), 2)
+    const sidebarSearch = page.getByLabel('搜索设备、项目或会话')
+    await sidebarSearch.fill('会话重命名')
+    await page.locator('.search-empty').waitFor()
+    await sidebarSearch.fill('')
+    await (await history()).click()
+    await agents.filter({ hasText: '会话重命名' }).waitFor()
+    assert.equal(await agents.count(), 3)
     await page.evaluate((c) => window.desk.ai.remove(c), chat)
     await open('测试项目')
     assert.equal(await row('我的项目').count(), 1)

@@ -4,6 +4,7 @@
 
 | 目录 | 验证内容 | 命令 |
 | --- | --- | --- |
+| [aidesk-desktop](aidesk-desktop/) | 免安装目录、双击脚本、关闭回收和独立 Host 复用 | `npm run package` 后运行 `npm run smoke:packaged` |
 | [aidesk-desktop](aidesk-desktop/) | Electron 自动启动隔离 Host，验证项目和会话操作 | `npm run smoke` |
 | [aidesk-desktop](aidesk-desktop/) | 模拟远端的账号、文件和终端操作 | 先运行 `npm run build:ui`，再分别运行 `npm run smoke:account -w aidesk`、`npm run smoke:files -w aidesk`、`npm run smoke -w aidesk` |
 | [aidesk-desktop](aidesk-desktop/) | 开发模式保护已有 Host、显式接管、UI 正常及异常退出、父进程管道关闭 | `npm run test:host` |

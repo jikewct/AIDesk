@@ -13,3 +13,5 @@ node-ipc.json
 /Microsoft/
 windows-*
 __pycache__/
+
+/dist/

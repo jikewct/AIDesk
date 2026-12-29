@@ -1,0 +1,115 @@
+import { packager } from '@electron/packager'
+import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  createReadStream,
+  readdirSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+
+const require = createRequire(new URL('../aidesk-desktop/package.json', import.meta.url))
+const mac = process.platform === 'darwin'
+const arch = process.arch
+
+// npm 安装和打包可能使用不同镜像。只复用与当前 Electron 校验清单一致的缓存。
+async function cachedElectronZip(version, checksums) {
+  const cache =
+    process.env.electron_config_cache ||
+    (mac
+      ? join(homedir(), 'Library/Caches/electron')
+      : join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'electron/Cache'))
+  if (!existsSync(cache)) return
+  const name = `electron-v${version}-${process.platform}-${arch}.zip`
+  for (const dir of readdirSync(cache)) {
+    const file = join(cache, dir, name)
+    if (!existsSync(file)) continue
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(file)) hash.update(chunk)
+    if (hash.digest('hex') === checksums[name]) return dirname(file)
+  }
+}
+
+// 仅携带目标平台的 PTY 二进制和 JS，SDK 已由 electron-vite 打入主进程。
+function stagePty(app) {
+  const source = dirname(require.resolve('node-pty/package.json'))
+  const dest = join(app, 'node_modules/node-pty')
+  const native = 'prebuilds/' + process.platform + '-' + arch
+  mkdirSync(dest, { recursive: true })
+  for (const part of ['package.json', 'LICENSE', 'lib', native])
+    cpSync(join(source, part), join(dest, part), {
+      recursive: true,
+      filter: (file) => !/\.(pdb|map|test\.js)$/.test(file)
+    })
+  if (mac) chmodSync(join(dest, native, 'spawn-helper'), 0o755)
+}
+
+export async function packageDesktop(runtime, buildUI) {
+  const output = resolve('dist', (mac ? 'mac-' : 'win-') + arch)
+  mkdirSync(output, { recursive: true })
+  const work = mkdtempSync(join(output, '.build-'))
+  const app = join(work, 'app')
+  const bundle = join(work, 'AIDesk')
+  try {
+    await buildUI(join(app, 'out'))
+    const { name, productName, version, main } = require('./package.json')
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))
+    stagePty(app)
+    const electronVersion = require('electron/package.json').version
+    const checksums = require('electron/checksums.json')
+    const [desktop] = await packager({
+      dir: app,
+      name: productName,
+      out: join(work, 'packaged'),
+      appBundleId: 'com.aidesk.desktop',
+      electronVersion,
+      electronZipDir: await cachedElectronZip(electronVersion, checksums),
+      download: { checksums },
+      asar: { unpackDir: 'node_modules/node-pty' },
+      prune: false
+    })
+    mkdirSync(join(bundle, 'runtime'), { recursive: true })
+    copyFileSync(runtime, join(bundle, 'runtime', mac ? 'aidesk-runtime' : 'aidesk-runtime.exe'))
+    renameSync(desktop, join(bundle, 'desktop'))
+    const entry = mac ? 'AIDesk.command' : 'AIDesk.bat'
+    copyFileSync(
+      join('deploy/aidesk-desktop', mac ? 'macos' : 'windows', entry),
+      join(bundle, entry)
+    )
+    if (mac) {
+      chmodSync(join(bundle, entry), 0o755)
+      execFileSync('codesign', [
+        '--force',
+        '--deep',
+        '--sign',
+        '-',
+        join(bundle, 'desktop/AIDesk.app')
+      ])
+    }
+    // 完成构建后再替换上次的输出，避免开发环境和发布包共用 out。
+    const dest = join(output, 'AIDesk')
+    if (existsSync(dest)) {
+      if (!existsSync(join(dest, entry))) throw Error('目标目录包含未知内容：' + dest)
+      renameSync(dest, join(work, 'previous'))
+    }
+    try {
+      renameSync(bundle, dest)
+    } catch (error) {
+      if (existsSync(join(work, 'previous'))) renameSync(join(work, 'previous'), dest)
+      throw error
+    }
+    console.log('AIDesk:', join(dest, entry))
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}

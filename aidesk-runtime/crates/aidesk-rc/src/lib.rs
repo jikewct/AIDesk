@@ -44,37 +44,17 @@ impl RcService {
         relay: Option<embedded::RelayOptions>,
         authorize: AuthorizeFn,
     ) -> Result<Self> {
-        let policy = authorization::adapt(authorize);
-        let key_path = identity.key_path.clone();
-        // Node can create missing keys; AIDesk must only use the prepared identity.
-        let endpoint_id = tokio::task::spawn_blocking(move || {
-            ensure!(
-                std::fs::symlink_metadata(&key_path)?.file_type().is_file(),
-                "node key must be a regular file"
-            );
-            let mut bytes = Zeroizing::new(Vec::with_capacity(33));
-            std::fs::File::open(key_path)?
-                .take(33)
-                .read_to_end(&mut bytes)?;
-            let key = Zeroizing::new(
-                <[u8; 32]>::try_from(bytes.as_slice())
-                    .context("node key must contain exactly 32 bytes")?,
-            );
-            Ok::<_, anyhow::Error>(rc_ident::SecretKey::from_bytes(&key).public().to_string())
-        })
-        .await
-        .context("load node identity worker failed")??;
-        ensure!(
-            endpoint_id == identity.endpoint_id,
-            "local device identity changed"
-        );
+        // RC 读取失败时会尝试生成新密钥。先确认磁盘身份与 DeviceService 准备的身份一致。
+        validate_device_key_before_node_start(identity).await?;
 
+        let policy = authorization::adapt(authorize);
         // 进入 rc 的 node/lifecycle.rs，创建网络端点并启动 serve_endpoint。
         // 本机 IPC 由上层 Host 在注册应用协议后单独启动。
         let options = NodeOptions::headless(identity.key_path.clone());
         let node = Node::start_with_policy(options, relay, Some(policy))
             .await
             .context("start AIDesk node")?;
+        // RC 会按路径重新读取密钥。若两次读取之间文件发生变化，立即停止身份不符的节点。
         if node.id().to_string() != identity.endpoint_id {
             node.stop().await;
             anyhow::bail!("node identity does not match the local device identity");
@@ -112,4 +92,32 @@ impl RcService {
     pub async fn stop(&self) {
         self.node.stop().await;
     }
+}
+
+/// 只读校验设备密钥，拒绝符号链接、非普通文件、长度错误和身份不匹配。
+async fn validate_device_key_before_node_start(identity: &NodeIdentity) -> Result<()> {
+    let key_path = identity.key_path.clone();
+    let disk_endpoint_id = tokio::task::spawn_blocking(move || {
+        ensure!(
+            std::fs::symlink_metadata(&key_path)?.file_type().is_file(),
+            "node key must be a regular file"
+        );
+        // 多读一个字节即可识别超长文件，避免将整个文件读入内存。
+        let mut bytes = Zeroizing::new(Vec::with_capacity(33));
+        std::fs::File::open(key_path)?
+            .take(33)
+            .read_to_end(&mut bytes)?;
+        let key = Zeroizing::new(
+            <[u8; 32]>::try_from(bytes.as_slice())
+                .context("node key must contain exactly 32 bytes")?,
+        );
+        Ok::<_, anyhow::Error>(rc_ident::SecretKey::from_bytes(&key).public().to_string())
+    })
+    .await
+    .context("load node identity worker failed")??;
+    ensure!(
+        disk_endpoint_id == identity.endpoint_id,
+        "local device identity changed"
+    );
+    Ok(())
 }

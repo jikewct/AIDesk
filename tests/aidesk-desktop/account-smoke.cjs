@@ -11,7 +11,7 @@ async function main() {
     AIDESK_TEST_HOST: path.join(dir, 'host')
   }
   const app = await launchElectron({
-    args: [path.resolve(__dirname, '../../aidesk-desktop'), '--disable-gpu', '--user-data-dir=' + path.join(dir, 'profile')],
+    args: [path.resolve(__dirname, '../../aidesk-desktop'), '--user-data-dir=' + path.join(dir, 'profile')],
     env
   })
   const page = await app.firstWindow()

@@ -32,7 +32,12 @@ type Installation = { packaged: boolean; appPath: string; resourcesPath: string 
 function binary(app: Installation, env: NodeJS.ProcessEnv) {
   const name = process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'
   if (app.packaged) {
-    const path = resolve(app.resourcesPath, name)
+    const path = resolve(
+      app.resourcesPath,
+      process.platform === 'darwin' ? '../../../..' : '../..',
+      'runtime',
+      name
+    )
     if (!existsSync(path)) throw Error('缺少 Runtime 程序：' + path)
     return setting(path, 'packaged')
   }
@@ -46,7 +51,7 @@ function binary(app: Installation, env: NodeJS.ProcessEnv) {
 
 export function loadDesktopConfig(app: Installation, env: NodeJS.ProcessEnv) {
   const dev = !app.packaged
-  const managed = dev && env.AIDESK_MANAGED_HOST === '1'
+  const managed = app.packaged || env.AIDESK_MANAGED_HOST === '1'
   const server = env.AIDESK_SERVER_URL || undefined
   if (server) {
     const url = URL.parse(server)
@@ -79,9 +84,9 @@ export function loadDesktopConfig(app: Installation, env: NodeJS.ProcessEnv) {
     desktop: Object.freeze({
       profile: setting(profile, profile ? 'env' : 'electron'),
       renderer: setting(renderer, renderer ? 'env' : 'builtin'),
-      testBackground: setting(
-        dev && env.AIDESK_TEST_BACKGROUND === '1',
-        dev && env.AIDESK_TEST_BACKGROUND !== undefined ? 'env' : 'builtin'
+      testSecondaryDisplay: setting(
+        env.AIDESK_TEST_SECONDARY_DISPLAY === '1',
+        env.AIDESK_TEST_SECONDARY_DISPLAY !== undefined ? 'env' : 'builtin'
       )
     }),
     logging: Object.freeze({
@@ -114,7 +119,7 @@ export function diagnostics(
     desktop: {
       profile_id: setting(id(profile) ?? null, desktop.profile.from),
       renderer: setting(desktop.renderer.value ? 'dev' : 'file', desktop.renderer.from),
-      test_background: desktop.testBackground
+      test_secondary_display: desktop.testSecondaryDisplay
     },
     logging
   } satisfies Record<string, ConfigGroup>

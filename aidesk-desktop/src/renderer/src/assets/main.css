@@ -996,15 +996,53 @@ footer {
 .directory-limit {
   margin: 4px 18px 12px;
 }
-.task-row .session-toggle{width:19px;min-height:26px;padding:2px;color:#999}
-.session-toggle svg{width:12px;height:12px}
-.session-toggle .expanded{transform:rotate(90deg)}
-.task-row .task-select{padding-left:2px}
-.project-session{display:flex;width:calc(100% - 32px);margin:1px 0 1px 32px;gap:6px;min-height:26px;padding:5px 7px;font-size:11px;color:#666;text-align:left}
-.project-session span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.project-session svg{width:12px;height:12px;color:#999}
-.project-session svg.spin{color:#00a874}
-.project-session svg[aria-label="失败"]{color:#c74638}
-.project-session time{font-size:10px;color:#999}
-.project-session.current{background:#e6e6e6;color:#222}
-.more-sessions{margin-left:42px;font-size:11px;color:#888}
+.open-chats {
+  margin: 2px 4px 8px 26px;
+}
+.open-chats button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  min-height: 25px;
+  padding: 4px 7px;
+  font-size: 11px;
+  color: #666;
+  text-align: left;
+}
+.open-chats .session-toggle {
+  justify-content: space-between;
+  background: #00000005;
+  font-weight: 500;
+  border: 1px solid transparent;
+}
+.open-chats .session-toggle[aria-expanded='false'] {
+  border-color: #0000000b;
+}
+.session-toggle > svg { width: 12px; height: 12px; }
+.session-toggle .expanded { transform: rotate(90deg); }
+.session-summary, .session-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.session-summary {
+  background: #ffffff82;
+  border-radius: 6px;
+  padding: 1px 5px;
+  color: #888;
+}
+.session-activity svg { width: 13px; height: 13px; color: #777; }
+.session-activity svg.spin { color: #00a874; }
+.session-activity svg[aria-label="失败"] { color: #c74638; }
+.project-session { margin-top: 1px; }
+.project-session .session-title, .project-session .session-model {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-session .session-title { flex: 1; }
+.project-session .session-model { max-width: 30%; }
+.project-session time { font-size: 10px; white-space: nowrap; }
+.project-session.current { background: #e3e3e3; color: #222; }
