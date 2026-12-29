@@ -1,6 +1,8 @@
 // One development session owns a Host and the Vite watcher. Electron itself
 // can be replaced by the watcher without ending the session.
 import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -40,6 +42,24 @@ function stopUI(ui) {
 }
 
 export async function runDev(env, restart, uiArgs = [vite, 'dev', '--watch']) {
+  if (unix) return runSession(env, restart, uiArgs)
+
+  // Windows 会锁住运行中的 exe。Host 和 UI 共用本次会话的副本，保留 Cargo 输出供下一次构建。
+  const directory = mkdtempSync(join(tmpdir(), 'aidesk-runtime-'))
+  const executable = join(directory, 'aidesk-runtime.exe')
+  try {
+    copyFileSync(env.AIDESK_RUNTIME_BIN, executable)
+    await runSession({ ...env, AIDESK_RUNTIME_BIN: executable }, restart, uiArgs)
+  } finally {
+    try {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5 })
+    } catch (error) {
+      console.warn('无法清理开发 Runtime 副本', directory, error.message)
+    }
+  }
+}
+
+async function runSession(env, restart, uiArgs) {
   const level = logLevel(env.RUST_LOG)
   const executable = env.AIDESK_RUNTIME_BIN
   const client = new AIDeskClient({

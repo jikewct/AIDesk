@@ -23,6 +23,13 @@ const checkUI = [
   `
   const assert = require('node:assert/strict')
   assert.equal(process.env.AIDESK_MANAGED_HOST, '1')
+  if (process.platform === 'win32') {
+    const fs = require('node:fs')
+    const runtime = process.env.AIDESK_RUNTIME_BIN
+    assert.notEqual(runtime, process.env.TEST_BUILD_RUNTIME)
+    assert.ok(fs.existsSync(runtime))
+    fs.writeFileSync(require('node:path').join(process.env.AIDESK_DATA_DIR, 'dev-runtime.txt'), runtime)
+  }
   assert.ok(require('node:fs').existsSync(require('node:path').join(process.env.AIDESK_DATA_DIR, 'node-ipc.json')))
 `
 ]
@@ -32,6 +39,7 @@ test(
   { timeout: 45000 },
   async (t) => {
     const env = await workspace(t)
+    env.TEST_BUILD_RUNTIME = executable
     const dataDir = env.AIDESK_DATA_DIR
     const client = new AIDeskClient({ dataDir, executable, server: env.AIDESK_SERVER_URL, autoStart: true })
     try {
@@ -42,6 +50,11 @@ test(
       await assert.rejects(runDev(env, false, checkUI), /--restart-host/)
       assert.ok(readFileSync(descriptor, 'utf8') === before)
       await runDev(env, true, checkUI)
+      if (process.platform === 'win32') {
+        const copy = readFileSync(join(dataDir, 'dev-runtime.txt'), 'utf8')
+        assert.ok(!existsSync(copy))
+        assert.ok(existsSync(executable))
+      }
       assert.ok(!existsSync(descriptor))
       assert.ok(readFileSync(join(dataDir, 'device.key')).equals(identity))
       const events = readFileSync(join(dataDir, 'logs', 'desktop.log'), 'utf8')
