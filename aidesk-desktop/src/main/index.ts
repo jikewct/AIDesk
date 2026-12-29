@@ -5,12 +5,26 @@ import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
+import { startTray } from './tray'
 import { createRuntime } from './runtime/client'
 import { bindAccount } from './ipc/account'
 import { bindProjects } from './ipc/projects'
 import { bindAi } from './ipc/ai'
 import { windowHandlers } from './ipc/handlers'
 
+import { mkdirSync } from 'node:fs'
+import { installedRelease } from './releases'
+import { desktopService } from './windows-service'
+
+const background = app.isPackaged && process.platform === 'win32'
+const release = background ? installedRelease(process.resourcesPath) : undefined
+if (release?.test) {
+  const profile = join(app.getPath('appData'), 'AIDeskTest')
+  mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  process.env.AIDESK_DATA_DIR = join(profile, 'host')
+  process.env.AIDESK_SERVER_URL = 'http://127.0.0.1:1'
+}
 const config = loadDesktopConfig(
   {
     packaged: app.isPackaged,
@@ -21,15 +35,29 @@ const config = loadDesktopConfig(
 )
 const { profile, renderer, testSecondaryDisplay } = config.desktop
 if (profile.value) app.setPath('userData', profile.value)
-// 便携版重复双击时交给原窗口，避免第二个 UI 依赖首次启动脚本的 Host。
-if (app.isPackaged && !app.requestSingleInstanceLock()) app.exit(0)
-app.on('second-instance', () => {
+let supervisor: ReturnType<typeof startTray> | undefined
+let quitting = false
+let showRequested = !background || !process.argv.includes('--background')
+function showMainWindow() {
+  showRequested = true
+  if (quitting || !app.isReady() || (background && !supervisor)) return
   const win = BrowserWindow.getAllWindows()[0]
-  if (win?.isMinimized()) win.restore()
-  win?.focus()
+  if (!win) return createWindow()
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+if (app.isPackaged && !app.requestSingleInstanceLock()) app.exit(0)
+if (background && process.argv.includes('--quit')) app.exit(0)
+app.on('second-instance', (_, argv) => {
+  if (background && argv.includes('--quit')) app.quit()
+  else if (!argv.includes('--background')) showMainWindow()
+})
+app.on('before-quit', () => {
+  quitting = true
 })
 const runtimeBin = config.host.runtimeBin.value
-const client = createRuntime(config)
+const client = createRuntime(config, background ? false : config.host.autoStart.value)
 startLogging(client.dataDir, config.logging.level.value)
 const summary = diagnostics(config, app.getPath('userData'), logId)
 log('desktop.config_loaded', summary)
@@ -39,11 +67,15 @@ app.on('will-quit', (event) => {
   if (draining) return
   event.preventDefault()
   draining = true
-  const timeout = setTimeout(() => app.exit(), 1500)
-  void stopLogging().finally(() => {
-    clearTimeout(timeout)
-    app.quit()
-  })
+  const timeout = setTimeout(() => app.exit(), supervisor ? 60000 : 1500)
+  supervisor?.tray.destroy()
+  void Promise.resolve(supervisor?.host.close())
+    .catch(() => log('desktop.host_stop_failed', {}, 'ERROR'))
+    .then(() => stopLogging())
+    .finally(() => {
+      clearTimeout(timeout)
+      app.quit()
+    })
 })
 
 function createWindow() {
@@ -72,10 +104,18 @@ function createWindow() {
       nodeIntegration: false
     }
   })
+  win.on('close', (event) => {
+    if (!quitting && supervisor && !supervisor.tray.isDestroyed()) {
+      event.preventDefault()
+      win.hide()
+    }
+  })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
+  if (background && !release?.test)
+    register('windows:service', (action: string) => desktopService(runtimeBin, action))
   // 只允许会话链接交给系统浏览器，窗口内仍禁止导航和弹窗。
   register('window:open-web-link', async (href: string) => {
     if (typeof href !== 'string' || !/^https?:\/\//i.test(href)) throw Error('不支持的链接')
@@ -93,7 +133,7 @@ function createWindow() {
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   Menu.setApplicationMenu(
     process.platform === 'win32'
       ? null
@@ -104,9 +144,20 @@ app.whenReady().then(() => {
           { role: 'windowMenu' }
         ])
   )
-  createWindow()
-  app.on('activate', () => {
-    if (!BrowserWindow.getAllWindows().length) createWindow()
-  })
+  if (background) {
+    supervisor = startTray(config, client, showMainWindow, release)
+    try {
+      await supervisor.host.refresh()
+    } catch {
+      supervisor.tray.displayBalloon({
+        title: 'AIDesk',
+        content: 'Host 暂时不可用，将自动重试。请从托盘查看日志。'
+      })
+    }
+  }
+  if (showRequested) showMainWindow()
+  app.on('activate', showMainWindow)
 })
-app.on('window-all-closed', () => app.quit())
+app.on('window-all-closed', () => {
+  if (!supervisor) app.quit()
+})

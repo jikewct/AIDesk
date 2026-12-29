@@ -41,6 +41,7 @@ export interface ClientOptions {
   dataDir?: string
   executable?: string
   autoStart?: boolean
+  desktopBuild?: string
   server?: string
   noProxy?: boolean
   timeoutMs?: number
@@ -113,7 +114,9 @@ export class AIDeskClient {
     if (options.server) args.push('--server', options.server)
     if (options.noProxy) args.push('--no-proxy')
     report(options.onDiagnostic, { event: 'runtime.starting' })
-    const child = spawn(options.executable || 'aidesk-runtime', [...args, 'host'], {
+    args.push('host')
+    if (options.desktopBuild) args.push('--desktop-build', options.desktopBuild)
+    const child = spawn(options.executable || 'aidesk-runtime', args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true

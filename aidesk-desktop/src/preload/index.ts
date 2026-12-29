@@ -35,6 +35,10 @@ const desktop: Desktop = {
       ipcRenderer.removeListener('file-jobs', receive)
     }
   },
+  windowsService:
+    process.platform === 'win32' && !process.defaultApp
+      ? (action) => ipcRenderer.invoke('windows:service', action)
+      : undefined,
   openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
     open: (owner) => ipcRenderer.invoke('viewer:open', owner),

@@ -61,6 +61,9 @@ export type ViewerUpdate = {
 export interface Desktop {
   files(command: import('./browser').FileCommand): Promise<import('./browser').FileResult>
   onTransfers(listener: (jobs: import('./browser').Transfer[]) => void): () => void
+  windowsService?(
+    action: 'status' | 'install' | 'uninstall'
+  ): Promise<{ installed: boolean; message: string }>
   openWebLink(url: string): Promise<void>
   viewer: {
     open(owner: ProjectOwner): Promise<void>

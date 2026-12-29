@@ -55,7 +55,7 @@ function stagePty(app) {
 }
 
 export async function packageDesktop(runtime, buildUI) {
-  const output = resolve('dist', (mac ? 'mac-' : 'win-') + arch)
+  const output = resolve(process.env.AIDESK_DIST_DIR || 'dist', (mac ? 'mac-' : 'win-') + arch)
   mkdirSync(output, { recursive: true })
   const work = mkdtempSync(join(output, '.build-'))
   const app = join(work, 'app')
@@ -78,15 +78,14 @@ export async function packageDesktop(runtime, buildUI) {
       asar: { unpackDir: 'node_modules/node-pty' },
       prune: false
     })
+    if (!mac) renameSync(desktop, bundle)
     mkdirSync(join(bundle, 'runtime'), { recursive: true })
     copyFileSync(runtime, join(bundle, 'runtime', mac ? 'aidesk-runtime' : 'aidesk-runtime.exe'))
-    renameSync(desktop, join(bundle, 'desktop'))
-    const entry = mac ? 'AIDesk.command' : 'AIDesk.bat'
-    copyFileSync(
-      join('deploy/aidesk-desktop', mac ? 'macos' : 'windows', entry),
-      join(bundle, entry)
-    )
-    if (!mac) {
+    const entry = mac ? 'AIDesk.command' : 'AIDesk.exe'
+    if (mac) {
+      renameSync(desktop, join(bundle, 'desktop'))
+      copyFileSync(join('deploy/aidesk-desktop/macos', entry), join(bundle, entry))
+    } else {
       for (const script of ['Install-Service.cmd', 'Uninstall-Service.cmd'])
         copyFileSync(join('deploy/aidesk-desktop/windows', script), join(bundle, script))
     }
@@ -103,7 +102,8 @@ export async function packageDesktop(runtime, buildUI) {
     // 完成构建后再替换上次的输出，避免开发环境和发布包共用 out。
     const dest = join(output, 'AIDesk')
     if (existsSync(dest)) {
-      if (!existsSync(join(dest, entry))) throw Error('目标目录包含未知内容：' + dest)
+      const oldWindowsBundle = !mac && existsSync(join(dest, 'AIDesk.bat')) && existsSync(join(dest, 'desktop', 'AIDesk.exe'))
+      if (!existsSync(join(dest, entry)) && !oldWindowsBundle) throw Error('目标目录包含未知内容：' + dest)
       renameSync(dest, join(work, 'previous'))
     }
     try {
@@ -113,6 +113,7 @@ export async function packageDesktop(runtime, buildUI) {
       throw error
     }
     console.log('AIDesk:', join(dest, entry))
+    return { path: dest, version }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

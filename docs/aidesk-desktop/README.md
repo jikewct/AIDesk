@@ -15,7 +15,7 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 | `npm run dev:isolated` | 使用临时数据目录和 Electron 配置，不影响原 Host。正常退出时清理临时目录，需保留的日志请提前复制 |
 | `npm run dev:ui`、`npm start` | SDK 复用已有 Host 或自动启动后台 Host。关闭 UI 时保留 Host |
 
-正式版见[免安装部署](deployment.md)。双击脚本会复用已有 Host 或托管本次 Host，关闭窗口仅回收本次启动的 Host。
+正式版见[桌面端部署](deployment.md)。Windows 可运行单文件安装程序，选择是否安装 Helper，并从 GitHub Releases 获取更新。免安装版双击包根目录的 `AIDesk.exe`，关闭窗口后由系统托盘管理后台 Host。macOS 通过启动脚本托管。
 
 Windows 锁屏远控可安装可选的[桌面系统服务](../aidesk-runtime/desktop-service-windows.md)：正式包双击 `Install-Service.cmd`，通过 UAC 授权后保持用户 Host 运行；卸载使用 `Uninstall-Service.cmd`。该服务只承接特权桌面操作，不提升文件、终端和 AI 的权限。
 
@@ -45,7 +45,7 @@ AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev
 
 ## 启动配置
 
-[Desktop 配置模块](../../aidesk-desktop/src/main/config.ts) 在 Electron 主进程启动时读取一次环境，生成只读配置。开发版依次查找 `AIDESK_RUNTIME_BIN`、工作区 debug 和 release 产物、PATH。正式版只连接已有 Host，查看器使用部署目录中的 Runtime。开发版支持 `AIDESK_ELECTRON_PROFILE`，托管开发模式使用 `AIDESK_MANAGED_HOST=1` 禁止 SDK 再次拉起 Host。
+[Desktop 配置模块](../../aidesk-desktop/src/main/config.ts) 在 Electron 主进程启动时读取一次环境，生成只读配置。开发版依次查找 `AIDESK_RUNTIME_BIN`、工作区 debug 和 release 产物、PATH。Windows 正式版由托盘负责拉起或复用用户 Host，macOS 正式版连接已有 Host。查看器使用部署目录中的 Runtime。开发版支持 `AIDESK_ELECTRON_PROFILE`，托管开发模式使用 `AIDESK_MANAGED_HOST=1` 禁止 SDK 再次拉起 Host。
 
 检查 `logs/desktop.log` 的 `desktop.config_loaded` 和 `logs/runtime.log` 的 `config.loaded`。两端的 `fields.host.data_dir_id.value` 应一致。每个配置项都含 `value` 和 `from`。未指定账号服务时，Desktop 的 `fields.server.url` 为 `{"value":null,"from":"host"}`，实际地址见 Runtime 的 `fields.server.url.value`。SDK 连接前检查显式指定的账号服务、数据目录与设备身份。已有 Host 的网络、Agent 和日志配置保持到 Host 重启。
 

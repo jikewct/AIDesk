@@ -33,6 +33,9 @@ pub struct HostArgs {
     relay: Option<String>,
     #[arg(long, hide = true)]
     managed: bool,
+    /// Windows 便携版启动后台 Host 时传入随包 Runtime 的 SHA-256 标识。
+    #[arg(long, hide = true, conflicts_with = "managed")]
+    desktop_build: Option<String>,
     /// Store sessions under data-dir (file, default) or in the OS keyring.
     #[arg(long, value_enum)]
     session_store: Option<SessionBackend>,
@@ -71,6 +74,7 @@ pub struct RuntimeConfig {
     pub agent: AgentConfig,
     pub relay: ConfigValue<RelayOptions>,
     pub managed: ConfigValue<bool>,
+    desktop_build: Option<String>,
     pub session_store: ConfigValue<SessionBackend>,
     pub stderr: ConfigValue<bool>,
     pub filter: ConfigValue<String>,
@@ -128,7 +132,11 @@ impl RuntimeConfig {
         tracing_subscriber::EnvFilter::try_new(&filter)
             .map_err(|_| anyhow!("invalid RUST_LOG filter"))?;
         let (relay, relay_source) = relay::resolve_relay_config(&data_dir, args.relay.clone())?;
+        if let Some(build) = &args.desktop_build {
+            anyhow::ensure!(build.len() == 64 && build.bytes().all(|b| b.is_ascii_hexdigit()), "invalid desktop build");
+        }
         Ok(Self {
+            desktop_build: args.desktop_build.clone(),
             data_dir: setting(data_dir, source(matches, "data_dir")),
             auth_client: setting(auth_client, source(matches, "server")),
             relay: setting(relay, relay_source),
@@ -193,6 +201,7 @@ impl RuntimeConfig {
             "host": {
                 "data_dir": self.data_dir.display(self.data_dir.value.to_string_lossy()),
                 "managed": self.managed,
+                "desktop_build": setting(self.desktop_build.as_deref().unwrap_or(""), specified(self.desktop_build.is_some(), Cli)),
                 "session_store": self.session_store.display(match self.session_store.value {
                     SessionBackend::File => "file", SessionBackend::Keyring => "keyring"
                 }),

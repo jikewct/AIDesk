@@ -97,6 +97,41 @@ function Slider({
     </label>
   )
 }
+function WindowsService() {
+  const [status, setStatus] = useState({ installed: false, message: '正在查询…' })
+  const [busy, setBusy] = useState(true)
+  async function request(action: 'status' | 'install' | 'uninstall') {
+    setBusy(true)
+    try {
+      setStatus(await window.desk.windowsService!(action))
+    } catch {
+      setStatus((old) => ({ ...old, message: '操作未完成，请检查管理员授权和服务状态。' }))
+    } finally {
+      setBusy(false)
+    }
+  }
+  useEffect(() => {
+    void request('status')
+  }, [])
+  return (
+    <Row title="Windows 桌面服务" hint={status.message}>
+      <div className="segments">
+        <button disabled={busy} onClick={() => void request('status')}>
+          刷新
+        </button>
+        <button disabled={busy} onClick={() => void request('install')}>
+          {status.installed ? '更新' : '安装'}
+        </button>
+        {status.installed && (
+          <button disabled={busy} onClick={() => void request('uninstall')}>
+            卸载
+          </button>
+        )}
+      </div>
+    </Row>
+  )
+}
+
 export function TerminalSettings({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [query, search] = useState('')
@@ -327,7 +362,17 @@ export function TerminalSettings({ close }: { close: () => void }) {
           />
         </>
       )
-    }
+    },
+    ...(window.desk.windowsService
+      ? [
+          {
+            title: 'Windows 远程控制',
+            hint: '可选的 Helper 支持锁屏和管理员窗口控制。安装、更新和卸载需要管理员授权。',
+            keywords: 'helper 服务 uac 安装 卸载 更新',
+            body: <WindowsService />
+          }
+        ]
+      : [])
   ].filter((g) =>
     (g.title + ' ' + g.hint + ' ' + g.keywords).toLowerCase().includes(query.trim().toLowerCase())
   )

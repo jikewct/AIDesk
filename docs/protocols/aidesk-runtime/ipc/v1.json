@@ -27,7 +27,8 @@
       "result": {
         "host": {
           "data_dir": { "value": "/example/aidesk", "from": "cli" },
-          "managed": { "value": true, "from": "cli" }
+          "managed": { "value": true, "from": "cli" },
+          "desktop_build": { "value": "", "from": "builtin" }
         },
         "network": { "relay_urls": { "value": ["https://relay.example.com:7843"], "from": "local" } }
       }

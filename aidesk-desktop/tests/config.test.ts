@@ -45,11 +45,11 @@ test('Desktop defers unspecified account server to Host and rejects credentials'
   )
 })
 
-test('packaged desktop uses the sibling runtime, connects only and supports secondary display tests', (t) => {
+test('packaged desktop resolves the bundled runtime and platform lifecycle and supports secondary display tests', (t) => {
   const root = mkdtempSync(resolve(tmpdir(), 'aidesk-config-'))
   const resourcesPath = resolve(
     root,
-    process.platform === 'darwin' ? 'desktop/AIDesk.app/Contents/Resources' : 'desktop/resources'
+    process.platform === 'darwin' ? 'desktop/AIDesk.app/Contents/Resources' : process.platform === 'win32' ? 'resources' : 'desktop/resources'
   )
   const binary = resolve(
     root,
@@ -63,7 +63,7 @@ test('packaged desktop uses the sibling runtime, connects only and supports seco
   writeFileSync(binary, '')
   const cfg = loadDesktopConfig(app, { AIDESK_RUNTIME_BIN: 'ignored', AIDESK_MANAGED_HOST: '0' })
   assert.equal(cfg.host.runtimeBin.value, binary)
-  assert.equal(cfg.host.autoStart.value, false)
+  assert.equal(cfg.host.autoStart.value, process.platform === 'win32')
   const env = { AIDESK_TEST_SECONDARY_DISPLAY: '1' }
   assert.equal(loadDesktopConfig(dev, {}).desktop.testSecondaryDisplay.value, false)
   assert.equal(loadDesktopConfig(dev, env).desktop.testSecondaryDisplay.value, true)

@@ -34,7 +34,7 @@ function binary(app: Installation, env: NodeJS.ProcessEnv) {
   if (app.packaged) {
     const path = resolve(
       app.resourcesPath,
-      process.platform === 'darwin' ? '../../../..' : '../..',
+      process.platform === 'darwin' ? '../../../..' : process.platform === 'win32' ? '..' : '../..',
       'runtime',
       name
     )
@@ -51,7 +51,7 @@ function binary(app: Installation, env: NodeJS.ProcessEnv) {
 
 export function loadDesktopConfig(app: Installation, env: NodeJS.ProcessEnv) {
   const dev = !app.packaged
-  const managed = app.packaged || env.AIDESK_MANAGED_HOST === '1'
+  const managed = app.packaged ? process.platform !== 'win32' : env.AIDESK_MANAGED_HOST === '1'
   const server = env.AIDESK_SERVER_URL || undefined
   if (server) {
     const url = URL.parse(server)

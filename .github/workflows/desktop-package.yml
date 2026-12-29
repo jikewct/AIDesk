@@ -5,10 +5,10 @@ on:
     paths:
       - 'deploy/aidesk-desktop/**'
       - 'scripts/desktop.mjs'
+      - 'scripts/windows/**'
+      - 'aidesk-desktop/src/main/**'
       - 'scripts/package-desktop.mjs'
       - 'tests/aidesk-desktop/packaged-smoke.cjs'
-      - 'aidesk-desktop/src/main/config.ts'
-      - 'aidesk-desktop/src/main/index.ts'
       - '.github/workflows/desktop-package.yml'
 permissions:
   contents: read
@@ -29,5 +29,10 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm run package
+        if: runner.os != 'Windows'
+      - run: npm run package:installer
+        if: runner.os == 'Windows'
+        env:
+          AIDESK_INSTALLER_TEST: '1'
       - run: npm run smoke:packaged
         timeout-minutes: 5

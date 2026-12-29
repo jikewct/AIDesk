@@ -12,6 +12,7 @@ node-ipc.json
 .device-key-*
 /Microsoft/
 windows-*
+!aidesk-desktop/src/main/windows-service.ts
 __pycache__/
 
 /dist/
