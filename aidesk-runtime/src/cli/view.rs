@@ -17,6 +17,9 @@ pub(crate) struct ViewArgs {
     no_public: bool,
     #[arg(long)]
     display: Option<String>,
+    /// Temporary Windows desktop size, restored on disconnect.
+    #[arg(long, value_parser = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"], conflicts_with = "view_only")]
+    desktop_resolution: Option<String>,
     #[arg(long)]
     fps: Option<u8>,
     #[arg(long)]
@@ -67,6 +70,7 @@ mod viewer {
                 addr: self.addr,
                 no_public: self.no_public,
                 display: self.display,
+                desktop_resolution: self.desktop_resolution,
                 fps: self.fps,
                 mbps: self.mbps,
                 seconds: self.seconds,

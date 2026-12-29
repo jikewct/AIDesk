@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { RuntimeError } from './protocol.js'
 
 export type ViewerState = 'connecting' | 'connected' | 'paused' | 'closed' | 'failed'
+export type DesktopResolution = '1280x720' | '1600x900' | '1920x1080' | '2560x1440' | '3840x2160'
 
 // Managed viewers reserve stdin for parent lifetime. Never write to this pipe:
 // EOF tells the viewer to close, including when the Electron process crashes.
@@ -12,13 +13,18 @@ export function startViewer(
   dataDir: string,
   endpoint: string,
   name: string,
-  notify: (state: ViewerState, error?: string) => void
+  notify: (state: ViewerState, error?: string) => void,
+  desktopResolution?: DesktopResolution
 ) {
   if (!/^[a-f0-9]{64}$/i.test(endpoint))
     throw new RuntimeError('invalid_params', '无效的设备身份。')
+  if (desktopResolution && !['1280x720', '1600x900', '1920x1080', '2560x1440', '3840x2160'].includes(desktopResolution))
+    throw new RuntimeError('invalid_params', '无效的桌面分辨率。')
+  const args = ['__rc-view', '--managed', endpoint, '--key', join(dataDir, 'device.key'), '--name=' + name]
+  if (desktopResolution) args.push('--desktop-resolution', desktopResolution)
   const child = spawn(
     executable,
-    ['__rc-view', '--managed', endpoint, '--key', join(dataDir, 'device.key'), '--name=' + name],
+    args,
     { windowsHide: true, stdio: 'pipe' }
   )
   let closing = false

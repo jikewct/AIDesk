@@ -86,6 +86,10 @@ export async function packageDesktop(runtime, buildUI) {
       join('deploy/aidesk-desktop', mac ? 'macos' : 'windows', entry),
       join(bundle, entry)
     )
+    if (!mac) {
+      for (const script of ['Install-Service.cmd', 'Uninstall-Service.cmd'])
+        copyFileSync(join('deploy/aidesk-desktop/windows', script), join(bundle, script))
+    }
     if (mac) {
       chmodSync(join(bundle, entry), 0o755)
       execFileSync('codesign', [

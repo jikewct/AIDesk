@@ -19,6 +19,8 @@ mod project;
 mod remote;
 mod terminal;
 mod view;
+#[cfg(all(windows, feature = "desktop"))]
+mod windows_service;
 
 #[derive(Parser)]
 #[command(about = "AIDesk device client and communication host")]
@@ -50,6 +52,9 @@ enum ConfigCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage the privileged Windows desktop service; the Host keeps user permissions.
+    #[cfg(all(windows, feature = "desktop"))]
+    WindowsService(windows_service::ServiceArgs),
     /// Send messages, read events and cancel AI turns.
     Ai(ai::Args),
     /// Manage projects and their AI sessions on one device.
@@ -104,6 +109,10 @@ enum Command {
 pub(crate) fn run() -> Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Command::WindowsService(args) = &cli.command {
+        return windows_service::execute_command(args);
+    }
     if let Command::Config(ConfigCommand::Preview(args)) = &cli.command {
         return config::execute_preview(&cli, &matches, args);
     }

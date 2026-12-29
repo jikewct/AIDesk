@@ -25,6 +25,8 @@ pub struct ViewOptions {
     pub addr: Vec<SocketAddr>,
     pub no_public: bool,
     pub display: Option<String>,
+    /// Temporary Windows desktop mode; None preserves the current mode.
+    pub desktop_resolution: Option<String>,
     pub fps: Option<u8>,
     pub mbps: Option<f64>,
     pub seconds: Option<u64>,
@@ -54,6 +56,7 @@ impl ViewOptions {
         }
         for (flag, value) in [
             ("--display", self.display),
+            ("--desktop-resolution", self.desktop_resolution),
             ("--fps", self.fps.map(|v| v.to_string())),
             ("--mbps", self.mbps.map(|v| v.to_string())),
             ("--seconds", self.seconds.map(|v| v.to_string())),
