@@ -1,4 +1,6 @@
+import { ConnectionIndicator, useConnections } from './ConnectionIndicator'
 import { projectError } from '../../store/projects'
+import { Sessions, DeviceTree } from './WorkspaceViews'
 import { ProjectRow } from './ProjectRow'
 import { useState, useEffect } from 'react'
 import {
@@ -22,7 +24,7 @@ import {
   type ViewerUpdate
 } from '../../../../shared/api'
 import { useScrolledUnder } from '../../lib/list-interaction/use-scrolled-under'
-import { useDesk } from '../../store/workspace'
+import { useDesk, views } from '../../store/workspace'
 
 export const labels = {
   online: '在线',
@@ -33,6 +35,8 @@ export const labels = {
 
 export function Sidebar({ hide, settings }: { hide: () => void; settings: () => void }) {
   const {
+    view,
+    switchView,
     machines,
     account,
     tasks,
@@ -46,6 +50,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
     warning,
     editTask
   } = useDesk()
+  const connections = useConnections(machines, account?.scope)
   const [viewers, setViewers] = useState<Record<string, ViewerUpdate>>({})
   useEffect(
     () =>
@@ -76,7 +81,14 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
     point: { x: number; y: number }
   }>()
   const selectedDevice = machines.find((m) => m.id === menu?.id)
-  const [query, search] = useState('')
+  const [queries, search] = useState<Record<string, string>>({})
+  const query = queries['项目'] ?? ''
+  const placeholder =
+    view === '文件'
+      ? '搜索设备或文件夹'
+      : view === '会话'
+        ? '搜索会话、项目或设备'
+        : '搜索设备、项目或会话'
   const [folded, fold] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('aidesk-folded') || '[]')
@@ -87,7 +99,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
   useEffect(() => localStorage.setItem('aidesk-folded', JSON.stringify(folded)), [folded])
   const [sentinel, scrolled] = useScrolledUnder()
   const filter = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase())
-  const chats = tabs.filter((tab) => tab.kind === 'ai')
+  const chats = tabs.filter((tab) => tab.view === '项目' && tab.kind === 'ai')
   const matchesTask = (task: (typeof tasks)[number]) =>
     filter(task.name) || chats.some((tab) => tab.taskId === task.id && filter(tab.title))
   return (
@@ -101,20 +113,43 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
       <label className="search">
         <Search />
         <input
-          aria-label="搜索设备、项目或会话"
-          placeholder="搜索设备、项目或会话"
-          value={query}
-          onChange={(e) => search(e.target.value)}
+          aria-label={placeholder}
+          placeholder={placeholder}
+          value={queries[view] ?? ''}
+          onChange={(e) => search({ ...queries, [view]: e.target.value })}
         />
         <kbd>⌕</kbd>
       </label>
-      <div className="heading device-heading">
+      <div className="view-switch">
+        {views.map((v) => (
+          <button key={v} aria-pressed={v === view} onClick={() => switchView(v)}>
+            {v}
+          </button>
+        ))}
+      </div>
+      <div className="tree scrollbar-sleek" hidden={view !== '会话'}>
+        <Sessions visible={view === '会话'} query={queries['会话'] ?? ''} />
+      </div>
+      <div className="tree scrollbar-sleek" hidden={view !== '文件'}>
+        {machines.map((m) => (
+          <DeviceTree
+            key={(account?.scope ?? '') + m.id}
+            machine={m}
+            connection={connections?.get(m.id)}
+            query={queries['文件'] ?? ''}
+          />
+        ))}
+      </div>
+      <div hidden={view !== '项目'} className="heading device-heading">
         <b>设备</b>
         <button title="刷新设备" onClick={() => refresh()}>
           <RefreshCw className={busy ? 'spin' : ''} />
         </button>
       </div>
-      <div className={'tree scrollbar-sleek ' + (scrolled ? 'scrolled' : '')}>
+      <div
+        hidden={view !== '项目'}
+        className={'tree scrollbar-sleek ' + (scrolled ? 'scrolled' : '')}
+      >
         <div ref={sentinel} />
         {machines.map((m) => {
           const local = m.id === LOCAL_MACHINE.id
@@ -171,6 +206,7 @@ export function Sidebar({ hide, settings }: { hide: () => void; settings: () => 
                   {local && <small className="device-badge">本机</small>}
                   {m.pending && <small className="device-badge">待关联</small>}
                 </button>
+                <ConnectionIndicator connection={connections?.get(m.id)} />
                 {!local && (
                   <button
                     className={'device-viewer' + (active ? ' active' : '')}

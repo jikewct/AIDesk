@@ -53,12 +53,31 @@ export async function request<T>(
 ) {
   const id = randomUUID()
   const payload = Buffer.from(JSON.stringify({ version: 1, id, method, params }))
+  const bytes = await exchange(host, timeout, payload)
+  let raw: unknown
+  try {
+    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch {
+    throw new RuntimeError('invalid_response', 'Invalid response JSON')
+  }
+  const response = object(raw)
+  check(
+    response.id === id && response.version === 1 && 'result' in response !== 'error' in response
+  )
+  if ('error' in response) {
+    const error = failure(response.error)
+    throw new RuntimeError(error.code, error.message, error.status)
+  }
+  return decode(response.result)
+}
+
+async function exchange(host: Host, timeout: number, payload: Buffer) {
   if (payload.length > 65536)
     throw new RuntimeError('request_too_large', 'Runtime request exceeds 64 KiB')
   const header = Buffer.alloc(36)
   host.token.copy(header)
   header.writeUInt32BE(payload.length, 32)
-  const bytes = await new Promise<Buffer>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const socket = createConnection({ host: host.host, port: host.port })
     const timer = setTimeout(
       () => socket.destroy(new RuntimeError('timeout', 'Runtime request timed out')),
@@ -105,19 +124,40 @@ export async function request<T>(
       }
     })
   })
-  let raw: unknown
-  try {
-    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-  } catch {
-    throw new RuntimeError('invalid_response', 'Invalid response JSON')
+}
+
+// peek 只读本机节点快照，不登记大厅窗口或文件接收心跳。
+export async function readConnections(host: Host, timeout: number) {
+  const bytes = await exchange(host, timeout, Buffer.from('peek'))
+  return parseConnections(bytes.toString('utf8'), host.endpointId)
+}
+
+export type DeviceConnection = {
+  endpointId: string
+  route: 'direct' | 'relay' | 'public'
+  rttMs?: number
+  lan: boolean
+}
+
+export function parseConnections(snapshot: string, localId: string) {
+  const lines = snapshot.split('\n')
+  check(lines[0].startsWith('ok\tme\t' + localId + '\t'))
+  const connections: DeviceConnection[] = []
+  for (const line of lines) {
+    if (!line.startsWith('dev\t')) continue
+    const [, endpointId, , , , status, rtt, code, lan] = line.split('\t', 9)
+    if (status !== 'online' || !/^[a-f0-9]{64}$/.test(endpointId) || endpointId === localId)
+      continue
+    const route =
+      code === '1' ? 'direct' : code === '2' ? 'relay' : code === '3' ? 'public' : undefined
+    if (!route || (lan !== '0' && lan !== '1')) continue
+    const ms = Number(rtt)
+    connections.push({
+      endpointId,
+      route,
+      lan: lan === '1',
+      rttMs: Number.isFinite(ms) && ms > 0 ? ms : undefined
+    })
   }
-  const response = object(raw)
-  check(
-    response.id === id && response.version === 1 && 'result' in response !== 'error' in response
-  )
-  if ('error' in response) {
-    const error = failure(response.error)
-    throw new RuntimeError(error.code, error.message, error.status)
-  }
-  return decode(response.result)
+  return connections
 }

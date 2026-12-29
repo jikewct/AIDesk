@@ -1,3 +1,4 @@
+import { bindFiles } from './files'
 import { log, logId, errorCode, machine, operation } from '../logging'
 import type { RuntimeDevice } from '@aidesk/runtime-sdk'
 import type {
@@ -53,7 +54,9 @@ export function bindTerminal(
   }
   const local = new LocalDeviceBackend()
   const remotes = new Map<string, string>()
+  const restrictFiles = bindFiles(win, remoteFor)
   function restrict(ids: Set<string>, changed: boolean) {
+    restrictFiles(ids, changed)
     for (const [id, machine] of remotes)
       if (changed || !ids.has(machine)) {
         close(id)
@@ -153,7 +156,7 @@ export function bindTerminal(
     )
       throw Error('目录列表参数无效')
     return files(request.machineId, 'directory.list_loaded', () =>
-      backend(request.machineId).listDirectory(request.path)
+      backend(request.machineId).listDirectory(request.path, request.showHidden)
     )
   })
   ipcMain.handle('create-directory', (event, request: CreateDirectoryRequest) => {

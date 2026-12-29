@@ -19,7 +19,8 @@ import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { discover, request, type Host } from './ipc.js'
+export type { DeviceConnection } from './ipc.js'
+import { discover, readConnections, request, type Host } from './ipc.js'
 import * as protocol from './protocol.js'
 import { RuntimeError } from './protocol.js'
 export { RuntimeError }
@@ -179,11 +180,17 @@ export class AIDeskClient {
     params: object = {},
     retryRead = false
   ): Promise<T> {
+    return this.#withHost((host) => {
+      if (method.startsWith('project.') && !host.methods.includes(method))
+        throw new RuntimeError('method_not_found', 'Runtime does not support ' + method)
+      return request(host, this.#timeout, method, params, decode)
+    }, retryRead)
+  }
+
+  async #withHost<T>(read: (host: ConnectedHost) => Promise<T>, retryRead = false): Promise<T> {
     const host = this.#host ?? (await this.#ensure())
-    if (method.startsWith('project.') && !host.methods.includes(method))
-      throw new RuntimeError('method_not_found', 'Runtime does not support ' + method)
     try {
-      return await request(host, this.#timeout, method, params, decode)
+      return await read(host)
     } catch (error) {
       if (
         error instanceof RuntimeError &&
@@ -196,7 +203,7 @@ export class AIDeskClient {
             errorCode: error.code
           })
         }
-        if (retryRead && error.code !== 'timeout') return this.#call(method, decode, params)
+        if (retryRead && error.code !== 'timeout') return this.#withHost(read)
       }
       throw error
     }
@@ -267,7 +274,7 @@ export class AIDeskClient {
     info: () => this.#call('runtime.info', protocol.info, {}, true),
     config: async () => {
       // Diagnostics must not start a missing Host, even when autoStart is enabled.
-      const host = this.#host ?? await this.#attach(this.#timeout)
+      const host = this.#host ?? (await this.#attach(this.#timeout))
       if (!host.methods.includes('runtime.config'))
         throw new RuntimeError('method_not_found', 'Host does not support runtime.config')
       return this.#call('runtime.config', protocol.config)
@@ -290,6 +297,8 @@ export class AIDeskClient {
     logout: () => this.#call('auth.logout', protocol.empty)
   }
   readonly devices = {
+    connections: () =>
+      this.#withHost((host) => readConnections(host, Math.min(this.#timeout, 3000))),
     identity: () => this.#call('device.identity', protocol.identity, {}, true),
     code: () => this.#call('device.code', protocol.deviceCode),
     bind: () => this.#call('device.bind', protocol.device),

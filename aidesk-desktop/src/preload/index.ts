@@ -27,6 +27,14 @@ function watch<T>(
   }
 }
 const desktop: Desktop = {
+  files: (command) => ipcRenderer.invoke('device-files', command),
+  onTransfers(listener) {
+    const receive = (_: unknown, jobs: import('../shared/browser').Transfer[]) => listener(jobs)
+    ipcRenderer.on('file-jobs', receive)
+    return () => {
+      ipcRenderer.removeListener('file-jobs', receive)
+    }
+  },
   openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
     open: (owner) => ipcRenderer.invoke('viewer:open', owner),
@@ -71,6 +79,7 @@ const desktop: Desktop = {
     logout: () => ipcRenderer.invoke('account:logout')
   },
   devices: {
+    connections: () => ipcRenderer.invoke('devices:connections'),
     list: () => ipcRenderer.invoke('devices:list'),
     bind: () => ipcRenderer.invoke('devices:bind'),
     rename: (code, name) => ipcRenderer.invoke('devices:rename', code, name),

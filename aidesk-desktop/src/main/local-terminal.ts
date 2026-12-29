@@ -1,3 +1,4 @@
+import { listVisibleEntries } from './visible-entries'
 import { homedir, userInfo } from 'node:os'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { spawn } from 'node-pty'
@@ -56,16 +57,41 @@ export async function openLocalTerminal({ cols, rows }: Size, selected?: string,
   return spawn(shell, args, { cwd: directory.path, name: 'xterm-256color', cols, rows })
 }
 
-export async function listLocalDirectory(path?: string): Promise<DirectoryListing> {
+async function localRoots(path: string) {
+  if (process.platform === 'win32') {
+    const drives = await Promise.all(
+      Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', async (letter) => {
+        const root = letter + ':\\'
+        return await access(root).then(
+          () => ({ path: root, name: letter + ':' }),
+          () => undefined
+        )
+      })
+    )
+    return drives.filter((d) => d !== undefined)
+  }
+  const roots = [{ path: parse(path).root, name: parse(path).root }]
+  if (process.platform === 'darwin') {
+    for (const entry of await readdir('/Volumes', { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory() && !entry.name.startsWith('.'))
+        roots.push({ name: entry.name, path: join('/Volumes', entry.name) })
+    }
+  }
+  return roots
+}
+export async function listLocalDirectory(path?: string, showHidden = true): Promise<DirectoryListing> {
   const dir = await inspectLocalDirectory(path ?? homedir())
-  const entries = (await readdir(dir.path, { withFileTypes: true })).filter((entry) =>
+  const entries = (await listVisibleEntries(dir.path, showHidden)).filter((entry) =>
     entry.isDirectory()
   )
   return {
     ...dir,
     parentPath: dirname(dir.path) === dir.path ? null : dirname(dir.path),
     homePath: homedir(),
-    roots: [{ path: parse(dir.path).root, name: parse(dir.path).root }],
+    roots:
+      path === undefined
+        ? await localRoots(dir.path)
+        : [{ path: parse(dir.path).root, name: parse(dir.path).root }],
     entries: entries
       .slice(0, 1000)
       .map((entry) => ({ name: entry.name, path: join(dir.path, entry.name) })),

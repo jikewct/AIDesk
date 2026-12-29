@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react'
 import { History, MessageSquare, X } from 'lucide-react'
-import type {ProjectSession} from '@aidesk/runtime-sdk'
-import {refreshSessions} from '../../store/sessions'
+import type { ProjectSession } from '@aidesk/runtime-sdk'
+import { refreshSessions } from '../../store/sessions'
 import { useDesk } from '../../store/workspace'
 import { useTaskContext } from '../pane-manager/TaskContext'
 import { FloatingPopup } from '../ui/FloatingPopup'
 import './chat.css'
 
-export function HistoryButton({ onOpen }: { onOpen?: () => void }) {
-  const { taskId } = useTaskContext()
+export function HistoryButton({ onOpen, project }: { project?: string; onOpen?: () => void }) {
+  const context = useTaskContext()
+  const taskId = project ?? context.taskId
   const task = useDesk((state) => state.tasks.find((item) => item.id === taskId))
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -32,9 +33,7 @@ export function HistoryButton({ onOpen }: { onOpen?: () => void }) {
           setLoading(true)
           setError('')
           try {
-            setItems(
-              await refreshSessions(task!)
-            )
+            setItems(await refreshSessions(task!))
           } catch (error) {
             setError(String((error as Error).message))
           } finally {
@@ -80,7 +79,7 @@ export function HistoryButton({ onOpen }: { onOpen?: () => void }) {
                 <MessageSquare />
                 <span>
                   <strong>{item.title}</strong>
-                  <small>{new Date(item.updatedAt*1000).toLocaleString()}</small>
+                  <small>{new Date(item.updatedAt * 1000).toLocaleString()}</small>
                 </span>
               </button>
             ))

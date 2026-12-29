@@ -23,6 +23,7 @@ try {
 - runtime 还提供 info、status、stop。disconnect 释放连接缓存，后续调用可重新连接。stop 明确请求关闭共享 Host，返回表示已受理。
 - auth 提供 register、login、restore、me、logout。注册和登录接收 { username, password }。登录结果中的 deviceBound 和 bindingError 表示本机绑定结果。
 - devices 提供 identity、code、bind、list、directory、get、rename、unbind、heartbeat、heartbeatStatus。get 和 unbind 接收十位字符串设备码，rename 另接收新名称。用 endpointId 关联本地项目。
+- `await client.devices.connections()` 通过本机 IPC 读取 Remote Control 的 `peek` 快照，返回有已知路径的在线节点。每项包含 `endpointId`、`route`（`direct`、`relay` 或 `public`）、`lan` 和可选的 `rttMs`。按账号展示时，请用当前设备目录的 `endpointId` 过滤结果。
 - RuntimeError 保留 code、message 和可选的 HTTP status。断线后只对只读查询重连重试一次。写操作超时或断线时先查询结果，避免重复提交。
 - `npm run test:sdk` 运行协议测试。根目录 `npm run test:host` 构建 Runtime 并使用临时目录和本机模拟账号服务运行真实 Host 测试。
 - 项目和 AI 请求检查 runtime.info.methods，目标 Host 不支持时返回 method_not_found。共享协议样例见 [v1.json](../protocols/aidesk-runtime/ipc/v1.json)。

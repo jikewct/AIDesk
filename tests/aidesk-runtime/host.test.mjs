@@ -85,6 +85,7 @@ test(
       await Promise.all([client.connect(), client.connect()])
       const info = await client.runtime.info()
       assert.ok(info.methods.includes('device.list'))
+      assert.deepEqual(await client.devices.connections(), [])
       await peer.connect()
       client.disconnect()
       assert.equal((await peer.runtime.status()).endpointId, info.endpointId)

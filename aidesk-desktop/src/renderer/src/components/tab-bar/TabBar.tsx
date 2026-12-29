@@ -14,28 +14,30 @@ export function TabBar({
   filesHidden: boolean
   toggleFiles: () => void
 }) {
-  const { target, tasks, machines, tabs, activeByTask, close, create, select } = useDesk()
+  const { view, target, tasks, machines, tabs, activeByTask, close, create, select } = useDesk()
   const task = tasks.find((t) => t.id === target.taskId)
   const machine = machines.find((m) => m.id === target.machineId)
-  const docked = task && tabs.some((tab) => tab.taskId === task.id)
+  const docked =
+    target.taskId &&
+    tabs.some((t) => t.view === view && (view !== '项目' || t.taskId === target.taskId))
   const Icon = machine?.id === LOCAL_MACHINE.id ? Laptop : Monitor
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]') || !task) return
+      if (document.querySelector('dialog[open]') || !target.taskId) return
       const command = e.metaKey || (e.ctrlKey && e.shiftKey)
       if (!command) return
-      if (e.key.toLowerCase() === 'w' && activeByTask[task.id]) {
+      if (e.key.toLowerCase() === 'w' && activeByTask[target.taskId]) {
         e.preventDefault()
-        close(activeByTask[task.id]!)
+        close(activeByTask[target.taskId]!)
       }
       if (e.key.toLowerCase() === 't') {
         e.preventDefault()
-        create(task.id)
+        if (task) create(task.id)
       }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [task, activeByTask, close, create])
+  }, [task, tabs, target, activeByTask, close, create])
   return (
     <header
       data-terminal-focus-release-surface="true"
@@ -48,7 +50,7 @@ export function TabBar({
           <PanelLeft />
         </button>
       )}
-      {!docked && (
+      {!docked && view === '项目' && (
         <div className="workspace-breadcrumb">
           <button title="查看设备项目" onClick={() => select({ machineId: target.machineId })}>
             <Icon />
@@ -58,9 +60,11 @@ export function TabBar({
         </div>
       )}
       <div className="workspace-tab-drag-handle" aria-hidden="true" />
-      <button title={filesHidden ? '显示项目文件' : '隐藏项目文件'} onClick={toggleFiles}>
-        <PanelRight />
-      </button>
+      {view === '项目' && (
+        <button title={filesHidden ? '显示项目文件' : '隐藏项目文件'} onClick={toggleFiles}>
+          <PanelRight />
+        </button>
+      )}
       <button title="打开终端设置" onClick={settings}>
         <Settings />
       </button>

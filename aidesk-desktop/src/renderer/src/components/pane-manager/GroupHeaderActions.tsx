@@ -22,11 +22,12 @@ import { providerName } from '../chat/ProviderPicker'
 import { FloatingPopup } from '../ui/FloatingPopup'
 
 export function GroupHeaderActions({ activePanel, group }: IDockviewHeaderActionsProps) {
-  const { taskId, visible } = useTaskContext()
+  const { visible } = useTaskContext()
   const { create, tabs, tasks, machines } = useDesk()
   const [menu, showMenu] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
   const tab = tabs.find((t) => t.id === activePanel?.id)
+  const taskId = tab?.taskId ?? ''
   const task = tasks.find((t) => t.id === taskId)
   const enabled = canOpenTerminal(machines.find((m) => m.id === task?.machineId))
   useEffect(() => {
@@ -36,6 +37,7 @@ export function GroupHeaderActions({ activePanel, group }: IDockviewHeaderAction
     showMenu(false)
     group.api.setActive()
   }
+  if (tab?.view === '文件') return null
   return (
     <div className="aidesk-group-actions">
       <button
@@ -60,7 +62,7 @@ export function GroupHeaderActions({ activePanel, group }: IDockviewHeaderAction
           <RotateCw />
         </button>
       )}
-      <HistoryButton onOpen={activate} />
+      {task && <HistoryButton project={taskId} onOpen={activate} />}
       {menu && visible && task && (
         <FloatingPopup
           anchor={anchor.current}
@@ -130,7 +132,7 @@ function NewTabMenu({
   }
   const term = query.trim().toLowerCase()
   const matches = (text: string) => text.toLowerCase().includes(term)
-  const tabs = desk.tabs.filter((t) => t.taskId === task.id)
+  const tabs = desk.tabs.filter((t) => t.view === desk.view && t.taskId === task.id)
   const openSessions = new Set(tabs.map((tab) => tab.sessionId))
   const history = task.sessions?.filter((item) => !openSessions.has(item.id)) ?? []
   return (

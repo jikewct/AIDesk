@@ -140,6 +140,14 @@ export function bindAccount(
       })
     }
   }
+  // 独立读取本机快照，只向当前账号的在线设备返回路径和延迟。
+  register('devices:connections', async () => {
+    const scope = account?.scope
+    if (!scope || !remotes.size) return []
+    const connections = await client.devices.connections()
+    if (scope !== account?.scope) return []
+    return connections.filter(({ endpointId }) => remotes.has(endpointId))
+  })
   let queue = Promise.resolve()
   function handle<T extends unknown[]>(name: string, action: (...args: T) => Promise<unknown>) {
     register(name, (...args: T) => {

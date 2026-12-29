@@ -18,7 +18,8 @@ export function projectFileScript(
   root: string,
   relativePath: string,
   showHidden = false,
-  name?: string
+  name?: string,
+  details = false
 ) {
   validRemotePath(root, platform)
   validateRelativePath(relativePath)
@@ -51,7 +52,7 @@ try {
     if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { $kind = 'symlink' } elseif ($_.PSIsContainer) { $kind = 'directory' }
     $rel = $_.Name
     if ($relative) { $rel = $relative.TrimEnd('/') + '/' + $_.Name }
-    @{ name = $_.Name; relativePath = $rel; kind = $kind }
+    @{ name = $_.Name; relativePath = $rel; kind = $kind ${details ? ' ; size = [long]$_.Length; modified = ([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeMilliseconds()' : ''} }
   })
   @{ entries = $entries; truncated = ($items.Count -gt 1000) } | ConvertTo-Json -Depth 4 -Compress
   `
@@ -96,7 +97,7 @@ if [ ! -r . ] || [ ! -x . ]; then printf '没有权限读取此目录。\\n' >&2
 ${
   operation === 'list'
     ? `
-printf 'AIDESK_TREE_V1\\000'
+printf 'AIDESK_TREE_V${details ? 2 : 1}\\000'
 count=0
 truncated=0
 prefix=\${base%/}
@@ -108,6 +109,12 @@ for group in directory symlink file; do
     name=\${item##*/}
     relative=${quoteShell(relativePath ? relativePath + '/' : '')}"$name"
     printf '%s\\000%s\\000%s\\000' "$name" "$relative" "$kind"
+    ${
+      details
+        ? `meta=$(stat -c '%s %Y' "$item" 2>/dev/null || stat -f '%z %m' "$item" || echo '0 0')
+    printf '%s\\000' "$meta"`
+        : ''
+    }
     count=$((count + 1))
   done
   [ "$truncated" -eq 0 ] || break
@@ -136,16 +143,23 @@ export function parseProjectListing(platform: RemotePlatform, stdout: string): P
   if (platform === 'windows') listing = JSON.parse(stdout.replace(/^\uFEFF/, '').trim())
   else {
     const parts = stdout.split('\0')
+    const width = parts[0] === 'AIDESK_TREE_V2' ? 4 : 3
     if (
-      parts[0] !== 'AIDESK_TREE_V1' ||
+      (width === 3 && parts[0] !== 'AIDESK_TREE_V1') ||
       parts.at(-1) !== '' ||
       parts.at(-3) !== 'AIDESK_END' ||
-      (parts.length - 4) % 3 !== 0
+      (parts.length - 4) % width !== 0
     )
       throw Error('无法识别远程项目文件列表。')
     const entries: ProjectEntry[] = []
-    for (let i = 1; i < parts.length - 3; i += 3)
+    for (let i = 1; i < parts.length - 3; i += width)
       entries.push({
+        ...(width === 4
+          ? {
+              size: Number(parts[i + 3].split(' ')[0]),
+              modified: Number(parts[i + 3].split(' ')[1]) * 1000
+            }
+          : {}),
         name: parts[i],
         relativePath: parts[i + 1],
         kind: parts[i + 2] as ProjectEntry['kind']

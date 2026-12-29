@@ -1,5 +1,7 @@
 export type ProjectEntry = {
   name: string
+  size?: number
+  modified?: number
   relativePath: string
   kind: 'directory' | 'file' | 'symlink'
 }

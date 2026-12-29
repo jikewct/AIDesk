@@ -89,7 +89,7 @@ export function DeviceOverview() {
         {children.length ? (
           <div className="task-cards">
             {children.map((task) => {
-              const count = tabs.filter((t) => t.taskId === task.id).length
+              const count = tabs.filter((t) => t.view === '项目' && t.taskId === task.id).length
               return (
                 <button
                   className="task-card"
@@ -123,7 +123,9 @@ export function DeviceOverview() {
             </button>
           </div>
         )}
-        <p className="overview-note">每个项目独立管理标签与分屏，切换项目时终端继续运行。</p>
+        <p className="overview-note">
+          每个项目独立保留标签与分屏，切换项目时终端继续运行。
+        </p>
       </div>
     </div>
   )

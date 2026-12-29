@@ -108,6 +108,7 @@ async function main() {
     await (await history()).waitFor()
     assert.deepEqual(await agents.locator('.session-title').allTextContents(), ['AI 对话'])
     await click('关闭历史')
+    await require('./workspace-views.cjs')(page, project, api)
     await page.reload()
     await row('我的项目').click()
     // 首次进入项目会自动打开一个新的空白对话。
@@ -386,6 +387,8 @@ async function main() {
     await visible.getByText('claude_code test model').waitFor()
     await click('收起侧栏')
     await click('展开侧栏')
+    await require('./directory-prefetch.cjs')(app, page)
+    await require('./transfer-progress.cjs')(app, page)
     await app.close()
     app = undefined
     const logs = path.join(dataDir, 'logs')

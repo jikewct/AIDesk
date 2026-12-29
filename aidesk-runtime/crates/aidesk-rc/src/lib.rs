@@ -50,7 +50,9 @@ impl RcService {
         let policy = authorization::adapt(authorize);
         // 进入 rc 的 node/lifecycle.rs，创建网络端点并启动 serve_endpoint。
         // 本机 IPC 由上层 Host 在注册应用协议后单独启动。
-        let options = NodeOptions::headless(identity.key_path.clone());
+        let mut options = NodeOptions::headless(identity.key_path.clone());
+        // 文件浏览、进度采样与复制不显示“正在控制”悬浮条，交互终端和桌面仍提示。
+        options.show_command_bar = false;
         let node = Node::start_with_policy(options, relay, Some(policy))
             .await
             .context("start AIDesk node")?;

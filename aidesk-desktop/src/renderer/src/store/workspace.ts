@@ -10,7 +10,7 @@ import {
 } from '../../../shared/api'
 
 export type Task = {
-  sessions?:import('@aidesk/runtime-sdk').ProjectSession[]
+  sessions?: import('@aidesk/runtime-sdk').ProjectSession[]
   projectId?: string
   endpointId?: string
   id: string
@@ -19,11 +19,17 @@ export type Task = {
   cwd?: string
 }
 export type Target = { machineId: string; taskId?: string }
+export const deviceFiles = '@device-files'
+export const views = ['项目', '会话', '文件'] as const
+export type WorkspaceView = (typeof views)[number]
+type Selection = { target: Target; activeByTask: Record<string, string | undefined> }
 export type Tab = {
+  view: WorkspaceView
+  history?: { paths: string[]; index: number }
   id: string
   machineId: string
   taskId: string
-  kind: 'terminal' | 'ai' | 'file'
+  kind: 'terminal' | 'ai' | 'file' | 'folder'
   filePath?: string
   sessionId?: string
   provider?: AIProvider
@@ -75,8 +81,15 @@ if (initialRemote.length || saved.scope)
     machines: (saved.machines ?? []).filter((m) => m.id !== 'local')
   }
 let restoreTarget = saved.target?.machineId !== 'local' ? saved.target : undefined
+const initialView =
+  views.find((v) => v === globalThis.localStorage?.getItem('sidebar-view')) ?? '项目'
+const projectTarget = saved.target?.machineId === 'local' ? saved.target : { machineId: 'local' }
 let generation = 0
 interface State extends AccountSnapshot {
+  hiddenVisible: Record<string, boolean>
+  view: WorkspaceView
+  selections: Partial<Record<WorkspaceView, Selection>>
+  switchView: (view: WorkspaceView) => void
   mutate: (action: () => Promise<unknown>) => Promise<void>
   target: Target
   tasks: Task[]
@@ -90,8 +103,14 @@ interface State extends AccountSnapshot {
   refreshProjects: (machineId: string) => Promise<void>
   refresh: (restore?: boolean, background?: boolean) => Promise<void>
   create: (taskId: string) => void
+  browse: (machineId: string, path: string, file?: string, index?: number) => void
   openFile: (taskId: string, relativePath: string, title: string) => void
-  createChat: (taskId: string, sessionId?: string, title?: string, preset?: { provider: AIProvider; model?: string }) => void
+  createChat: (
+    taskId: string,
+    sessionId?: string,
+    title?: string,
+    preset?: { provider: AIProvider; model?: string }
+  ) => void
   renameTab: (id: string, title: string) => void
   close: (id: string) => void
   ended: (id: string) => void
@@ -121,8 +140,35 @@ function current(state: State, owner: ProjectOwner) {
 }
 export const useDesk = create<State>((set, get) => ({
   account: null,
+  hiddenVisible: {},
   machines: [LOCAL_MACHINE],
-  target: saved.target?.machineId === 'local' ? saved.target : { machineId: 'local' },
+  view: initialView,
+  selections: { 项目: { target: projectTarget, activeByTask: {} } },
+  target: initialView === '项目' ? projectTarget : { machineId: 'local' },
+  switchView(view) {
+    const state = get()
+    if (view === state.view) return
+    const selections = {
+      ...state.selections,
+      [state.view]: { target: state.target, activeByTask: state.activeByTask }
+    }
+    const previous = selections[view]
+    const owned = state.tabs.filter((t) => t.view === view)
+    const activeByTask = { ...previous?.activeByTask }
+    let target = previous?.target ?? { machineId: 'local' }
+    const active = owned.find((t) => t.id === activeByTask[target.taskId ?? ''])
+    if (
+      !active &&
+      (view !== '项目' || (target.taskId && !state.tasks.some((t) => t.id === target.taskId)))
+    ) {
+      const last = owned.at(-1)
+      target = last ? { machineId: last.machineId, taskId: last.taskId } : { machineId: 'local' }
+      if (last) activeByTask[last.taskId] = last.id
+    }
+    if (!state.machines.some((m) => m.id === target.machineId)) target = { machineId: 'local' }
+    globalThis.localStorage?.setItem('sidebar-view', view)
+    set({ view, selections, target, activeByTask })
+  },
   tasks: (saved.tasks ?? []).filter(local),
   tabs: [],
   activeByTask: {},
@@ -159,7 +205,7 @@ export const useDesk = create<State>((set, get) => ({
           ...state.tasks.filter((t) => t.machineId !== machineId),
           ...result.tasks.map((t) => ({ ...t, sessions: sessions.get(t.id) }))
         ]
-        const ids = new Set(tasks.map((t) => t.id))
+        const ids = new Set(tasks.map((t) => t.id)).add(deviceFiles)
         const removed = state.tabs.filter((t) => !ids.has(t.taskId))
         for (const tab of removed) get().close(tab.id)
         set({
@@ -221,16 +267,20 @@ export const useDesk = create<State>((set, get) => ({
             pending: true
           })
       let target = state.target
+      let selections = state.selections
       if (
         restoreTarget &&
         machines.some((m) => m.id === restoreTarget?.machineId) &&
         (!restoreTarget.taskId || tasks.some((t) => t.id === restoreTarget?.taskId))
       )
-        target = restoreTarget
+        if (state.view === '项目') target = restoreTarget
+        else selections = { ...selections, 项目: { target: restoreTarget, activeByTask: {} } }
       if (!stale) restoreTarget = undefined
       if (
         !machines.some((m) => m.id === target.machineId) ||
-        (target.taskId && !tasks.some((t) => t.id === target.taskId))
+        (target.taskId &&
+          target.taskId !== deviceFiles &&
+          !tasks.some((t) => t.id === target.taskId))
       )
         target = { machineId: 'local' }
       const tabs = state.tabs.filter(
@@ -240,6 +290,8 @@ export const useDesk = create<State>((set, get) => ({
       )
       set({
         ...snapshot,
+        hiddenVisible: changed ? { local: !!state.hiddenVisible.local } : state.hiddenVisible,
+        selections,
         projectErrors: changed ? {} : state.projectErrors,
         stale: !!stale,
         machines,
@@ -269,8 +321,18 @@ export const useDesk = create<State>((set, get) => ({
     set({ target })
   },
   activate(taskId, tabId) {
-    if (!get().tabs.some((t) => t.id === tabId && t.taskId === taskId)) return
-    set({ activeByTask: { ...get().activeByTask, [taskId]: tabId } })
+    const tab = get().tabs.find((t) => t.id === tabId && t.taskId === taskId)
+    if (!tab || tab.view !== get().view) return
+    if (
+      get().target.machineId === tab.machineId &&
+      get().target.taskId === taskId &&
+      get().activeByTask[taskId] === tabId
+    )
+      return
+    set({
+      target: { machineId: tab.machineId, taskId },
+      activeByTask: { ...get().activeByTask, [taskId]: tabId }
+    })
   },
   editTask(dialog) {
     set({ dialog })
@@ -340,10 +402,13 @@ export const useDesk = create<State>((set, get) => ({
     const { tasks, machines, tabs, activeByTask } = get()
     const task = tasks.find((t) => t.id === taskId)
     if (!task || !machines.some((m) => m.id === task.machineId && canOpenTerminal(m))) return
-    const names = new Set(tabs.filter((t) => t.taskId === taskId).map((t) => t.title))
+    const names = new Set(
+      tabs.filter((t) => t.view === get().view && t.taskId === taskId).map((t) => t.title)
+    )
     let serial = 1
     while (names.has('终端 ' + serial)) serial++
     const tab: Tab = {
+      view: get().view,
       id: crypto.randomUUID(),
       machineId: task.machineId,
       taskId,
@@ -353,18 +418,52 @@ export const useDesk = create<State>((set, get) => ({
     }
     set({ tabs: [...tabs, tab], activeByTask: { ...activeByTask, [taskId]: tab.id } })
   },
+  browse(machineId, path, file, index) {
+    get().switchView('文件')
+    const { tabs, activeByTask, machines } = get()
+    const taskId = deviceFiles
+    const existing = tabs.find((t) => t.view === '文件' && t.machineId === machineId)
+    const title = machines.find((m) => m.id === machineId)?.name ?? machineId
+    const prior = existing?.history
+    // 设备名仅激活已有标签。目录树与工具栏共用同一条导航历史，预览不新增目录记录。
+    let history = prior ?? { paths: [path], index: 0 }
+    if (prior && index !== undefined) history = { ...prior, index }
+    else if (prior && existing?.cwd !== path)
+      history = { paths: [...prior.paths.slice(0, prior.index + 1), path], index: prior.index + 1 }
+    const tab: Tab = {
+      view: '文件',
+      id: existing?.id ?? crypto.randomUUID(),
+      machineId,
+      taskId,
+      cwd: path,
+      history,
+      filePath: file,
+      kind: 'folder',
+      title
+    }
+    set({
+      tabs: existing ? tabs.map((t) => (t.id === tab.id ? tab : t)) : [...tabs, tab],
+      target: { machineId, taskId },
+      activeByTask: { ...activeByTask, [taskId]: tab.id }
+    })
+  },
   openFile(taskId, relativePath, title) {
     const { tasks, tabs, activeByTask } = get()
     const task = tasks.find((t) => t.id === taskId)
     if (!task?.cwd) return
     const existing = tabs.find(
-      (tab) => tab.taskId === taskId && tab.kind === 'file' && tab.filePath === relativePath
+      (tab) =>
+        tab.view === get().view &&
+        tab.taskId === taskId &&
+        tab.kind === 'file' &&
+        tab.filePath === relativePath
     )
     if (existing) {
       set({ activeByTask: { ...activeByTask, [taskId]: existing.id } })
       return
     }
     const tab: Tab = {
+      view: get().view,
       id: crypto.randomUUID(),
       taskId,
       machineId: task.machineId,
@@ -379,17 +478,24 @@ export const useDesk = create<State>((set, get) => ({
     const { tasks, tabs, activeByTask } = get()
     const task = tasks.find((t) => t.id === taskId)
     if (!task?.cwd) return
-    if(!task.projectId)return
-    if(get().target.taskId!==taskId)get().select({machineId:task.machineId,taskId})
-    const existing = sessionId && tabs.find(
-      (tab) => tab.kind === 'ai' && tab.sessionId === sessionId && tab.taskId === taskId
-    )
+    if (!task.projectId) return
+    if (get().target.taskId !== taskId) get().select({ machineId: task.machineId, taskId })
+    const existing =
+      sessionId &&
+      tabs.find(
+        (tab) =>
+          tab.view === get().view &&
+          tab.kind === 'ai' &&
+          tab.sessionId === sessionId &&
+          tab.taskId === taskId
+      )
     if (existing) {
       set({ activeByTask: { ...activeByTask, [taskId]: existing.id } })
       return
     }
     const id = crypto.randomUUID()
     const tab: Tab = {
+      view: get().view,
       id,
       machineId: task.machineId,
       taskId,
@@ -414,11 +520,24 @@ export const useDesk = create<State>((set, get) => ({
     const tab = tabs.find((t) => t.id === id)
     if (!tab) return
     const rest = tabs.filter((t) => t.id !== id)
+    const owned = rest.filter((t) => t.view === tab.view)
+    const fallback = owned.at(-1)
+    const closingActive =
+      tab.view === get().view &&
+      get().target.taskId === tab.taskId &&
+      activeByTask[tab.taskId] === id
     set({
       tabs: rest,
+      ...(closingActive && tab.view !== '项目'
+        ? {
+            target: fallback
+              ? { machineId: fallback.machineId, taskId: fallback.taskId }
+              : { machineId: tab.machineId }
+          }
+        : {}),
       activeByTask:
         activeByTask[tab.taskId] === id
-          ? { ...activeByTask, [tab.taskId]: rest.findLast((t) => t.taskId === tab.taskId)?.id }
+          ? { ...activeByTask, [tab.taskId]: owned.findLast((t) => t.taskId === tab.taskId)?.id }
           : activeByTask
     })
   }
@@ -432,7 +551,9 @@ useDesk.subscribe((state, previous) => {
   )
     return
   try {
-    const { tasks, target, machines } = state
+    const { tasks, machines } = state
+    const target =
+      state.view === '项目' ? state.target : (state.selections.项目?.target ?? projectTarget)
     const scope = state.account?.scope
     if (scope)
       archives[scope] = {
@@ -442,7 +563,13 @@ useDesk.subscribe((state, previous) => {
     const inactive = Object.fromEntries(Object.entries(archives).filter(([key]) => key !== scope))
     localStorage.setItem(
       storageKey,
-      JSON.stringify({ tasks, target, machines, scope, archives: inactive })
+      JSON.stringify({
+        tasks,
+        target: target.taskId === deviceFiles ? { machineId: target.machineId } : target,
+        machines,
+        scope,
+        archives: inactive
+      })
     )
   } catch {
     // Storage may be unavailable; the live workspace remains usable.
