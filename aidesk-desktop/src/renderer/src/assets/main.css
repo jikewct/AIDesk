@@ -526,6 +526,9 @@ main:has(.bar.docked.collapsed) .dv-tabs-and-actions-container {
 .project-explorer .project-titlebar {
   padding-right: calc(10px + var(--window-inset));
 }
+.settings-main > .titlebar {
+  padding-right: calc(14px + var(--window-inset));
+}
 .workspace-tab-drag-handle {
   flex: 1 0 40px;
   align-self: stretch;

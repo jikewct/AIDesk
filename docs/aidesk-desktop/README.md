@@ -100,7 +100,7 @@ AI 回复支持 Markdown 表格、引用、代码高亮和复制。使用 `merma
 
 Orca 版本 159c329dac0，保留 [MIT 声明](Orca-LICENSE)。沿用原目录中的 TabCloseGlyph、tab-strip-scroll-metrics、use-scrolled-under、terminal-xterm-overrides.css、scrollbar-sleek.css 和 shared/terminal-themes 下的 defaults、types。main.css 摘取侧栏与标签尺寸变量、符号字体声明。符号字体的 OFL 声明与字体同目录。侧栏、标签菜单和终端生命周期按 AIDesk 的设备模型重新实现。
 
-窗口使用与 Orca 一致的 Electron 45.6.1，复用 window-title-bar-overlay.ts、title-bar-overlay-colors.ts 和标题栏 CSS，提取 macOS 的 fullWindowChromeOptions 配置。macOS 下由 preload 捕获标题栏拖动，主进程按屏幕坐标移动窗口。npm run smoke 会验证真实 BrowserWindow 坐标发生变化。
+窗口使用与 Orca 一致的 Electron 45.6.1，复用 window-title-bar-overlay.ts、title-bar-overlay-colors.ts 和标题栏 CSS。Windows 隐藏系统标题栏与应用菜单栏，将原生最小化、最大化和关闭按钮叠放在 36px 应用顶栏，保留原生窗口控制及 Snap Layouts；顶栏工具为窗口按钮预留空间。macOS 下由 preload 捕获标题栏拖动，主进程按屏幕坐标移动窗口。npm run smoke 会验证真实 BrowserWindow 坐标发生变化。
 
 项目树支持右键目录、文件和空白区域新建文件/文件夹；右键文件时在其所属目录中创建。创建后自动刷新目录，新文件在中间打开只读预览。同名条目不会被覆盖。本机与远程共用 `createProjectEntry` 契约，远程通过 aidesk-runtime exec 执行。
 
