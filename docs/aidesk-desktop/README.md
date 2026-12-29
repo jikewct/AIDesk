@@ -33,6 +33,8 @@ npm run dev
 
 常规开发也可通过 `AIDESK_RUNTIME_BIN` 跳过 Rust 构建，指定的可执行文件需要支持 `host --managed`。
 
+Rust 构建复用仓库的 `target/` 缓存；开发配置默认启用增量编译，未修改源码时 Cargo 只检查缓存。打包使用独立的 release 缓存，首次打包仍需编译。仅修改界面时可运行 `npm run build:ui`，无需构建 Rust。排查重复编译可运行 `cargo build --locked -p aidesk-runtime --features desktop -vv`，查看 `Dirty` 行给出的失效原因；不要为日常构建删除 `target/` 或运行 `cargo clean`。
+
 ```sh
 AIDESK_RUNTIME_BIN=/absolute/path/to/aidesk-runtime npm run dev
 ```
