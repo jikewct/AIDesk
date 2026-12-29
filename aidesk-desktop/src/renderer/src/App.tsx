@@ -3,11 +3,13 @@ import { Sidebar } from './components/sidebar/Sidebar'
 import { ProjectExplorer } from './components/project-files/ProjectExplorer'
 import { TaskDialog } from './components/sidebar/TaskDialog'
 import { TabBar } from './components/tab-bar/TabBar'
+import { Transfers } from './components/files/Transfers'
 import { PaneManager } from './components/pane-manager/PaneManager'
 import { TerminalSettings } from './components/settings/terminal/TerminalSettings'
 import { useDesk } from './store/workspace'
 
 export function App() {
+  const hideProjectExplorer = useDesk((s) => s.view !== '项目')
   const refresh = useDesk((s) => s.refresh)
   const [filesHidden, hideFiles] = useState(
     () => localStorage.getItem('project-files-collapsed') === 'true'
@@ -65,12 +67,13 @@ export function App() {
         <TabBar
           settings={() => showSettings(true)}
           show={hidden ? () => hide(false) : undefined}
-          filesHidden={filesHidden}
+          filesHidden={filesHidden || hideProjectExplorer}
           toggleFiles={() => hideFiles(!filesHidden)}
         />
         <PaneManager />
+        <Transfers />
       </main>
-      {!filesHidden && (
+      {!filesHidden && !hideProjectExplorer && (
         <ProjectExplorer
           width={filesWidth}
           close={() => hideFiles(true)}

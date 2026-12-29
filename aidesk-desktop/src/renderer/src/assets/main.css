@@ -246,6 +246,19 @@ aside header button,
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.connection-indicator {
+  display: inline-flex;
+  flex: none;
+  padding: 4px;
+  color: #b66108;
+}
+.connection-indicator.direct {
+  color: #008765;
+}
+.connection-indicator svg {
+  width: 14px;
+  height: 14px;
+}
 .machine .device-viewer {
   padding: 4px;
   min-height: 24px;

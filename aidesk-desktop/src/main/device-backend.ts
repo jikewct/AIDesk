@@ -18,7 +18,7 @@ export interface DeviceBackend {
   ): Promise<ProjectEntry>
   listProjectFiles(root: string, path: string, showHidden?: boolean): Promise<ProjectListing>
   readProjectFile(root: string, path: string): Promise<ProjectFile>
-  listDirectory(path?: string): Promise<DirectoryListing>
+  listDirectory(path?: string, showHidden?: boolean): Promise<DirectoryListing>
   createDirectory(parentPath: string, name: string): Promise<Directory>
   inspectDirectory(path: string): Promise<Directory>
   openTerminal(request: OpenTerminalRequest): Promise<TerminalSession>

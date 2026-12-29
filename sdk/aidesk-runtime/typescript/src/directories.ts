@@ -41,7 +41,8 @@ export function directoryScript(
   platform: RemotePlatform,
   operation: DirectoryOperation,
   path?: string,
-  name?: string
+  name?: string,
+  showHidden = true
 ) {
   if (path !== undefined) validRemotePath(path, platform)
   if (operation === 'create') {
@@ -72,7 +73,7 @@ try {
   $truncated = $false
   ${
     operation === 'list'
-      ? `$items = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force | Select-Object -First 1001)
+      ? `$items = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force ${showHidden ? '' : "| Where-Object { -not $_.Name.StartsWith('.') -and -not ($_.Attributes -band [IO.FileAttributes]::Hidden) }"} | Select-Object -First 1001)
   $truncated = $items.Count -gt 1000
   $entries = @($items | Select-Object -First 1000 | ForEach-Object { @{ name = $_.Name; path = $_.FullName } })`
       : ''
@@ -104,7 +105,7 @@ ${
   operation === 'list'
     ? `count=0
 prefix=\${base%/}
-for item in "$prefix"/* "$prefix"/.[!.]* "$prefix"/..?*; do
+for item in "$prefix"/* ${showHidden ? '"$prefix"/.[!.]* "$prefix"/..?*' : ''}; do
   [ -d "$item" ] || continue
   if [ "$count" -ge 1000 ]; then truncated=1; break; fi
   printf '%s\\000%s\\000' "\${item##*/}" "$item"

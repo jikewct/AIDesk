@@ -87,3 +87,29 @@ test('remote POSIX creation preserves names and rejects overwrites', async () =>
     await rm(root, { recursive: true, force: true })
   }
 })
+
+import { entryScript } from '../src/device-entries'
+test('设备文件元数据、复制、重命名和删除按字面路径执行', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "aidesk-entries ' $-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const source = join(root, "a ' $.txt"),
+    target = join(root, 'target')
+  await writeFile(source, 'hello')
+  const listing = parseProjectListing(
+    'posix',
+    await run(projectFileScript('posix', 'list', root, '', true, undefined, true))
+  )
+  assert.equal(listing.entries[0].size, 5)
+  assert.ok(listing.entries[0].modified)
+  await run(entryScript('posix', 'copy', source, target))
+  assert.equal((await run(entryScript('posix', 'measure', root))).trim(), '10 3\ntrue')
+  const snapshots = (await run(entryScript('posix', 'progress', root))).split('\0')
+  assert(snapshots.includes('5'))
+  assert(snapshots.includes(source.slice(root.length + 1)))
+  assert(snapshots.includes(target.slice(root.length + 1)))
+  await run(entryScript('posix', 'rename', target, target + '2'))
+  await run(entryScript('posix', 'remove', target + '2'))
+  assert.equal((await run(entryScript('posix', 'measure', root))).trim(), '5 2\ntrue')
+  await symlink(source, target)
+  await assert.rejects(run(entryScript('posix', 'measure', root)))
+})

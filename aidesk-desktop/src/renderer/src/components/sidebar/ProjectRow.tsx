@@ -87,7 +87,7 @@ export function ProjectRow({
   const scope = useDesk((s) => (task.machineId === 'local' ? undefined : s.account?.scope))
   const selected = target.taskId === task.id
   const running = tabs.filter(
-    (t) => t.taskId === task.id && t.kind === 'terminal' && !t.ended
+    (t) => t.view === '项目' && t.taskId === task.id && t.kind === 'terminal' && !t.ended
   ).length
   const key = 'aidesk-agents-collapsed-' + (scope ?? 'local') + '-' + task.id
   const [collapsed, collapse] = useState(() => localStorage.getItem(key) === '1')
@@ -108,7 +108,9 @@ export function ProjectRow({
   const watchIds = useDesk(
     useShallow((state) =>
       state.tabs.flatMap((tab) =>
-        tab.kind === 'ai' && tab.taskId === task.id && tab.sessionId ? [tab.sessionId] : []
+        tab.view === '项目' && tab.kind === 'ai' && tab.taskId === task.id && tab.sessionId
+          ? [tab.sessionId]
+          : []
       )
     )
   )
@@ -135,7 +137,9 @@ export function ProjectRow({
         setDetails(new Map(open.map((item) => [item.session_id, item])))
         const desk = useDesk.getState()
         for (const item of open) {
-          const tab = desk.tabs.find((t) => t.taskId === task.id && t.sessionId === item.session_id)
+          const tab = desk.tabs.find(
+            (t) => t.view === '项目' && t.taskId === task.id && t.sessionId === item.session_id
+          )
           if (tab && tab.title !== item.title) desk.renameTab(tab.id, item.title)
           const state = item.active_turn_id
             ? 'running'
@@ -310,6 +314,17 @@ export function ProjectRow({
               >
                 <SquareTerminal />
                 新建终端
+              </button>
+              <button
+                role="menuitem"
+                disabled={!online || !task.cwd}
+                onClick={() => {
+                  setMenu(undefined)
+                  useDesk.getState().browse(task.machineId, task.cwd!)
+                }}
+              >
+                <Folder />
+                打开所在文件夹
               </button>
               <button role="menuitem" onClick={() => projectAction('rename')}>
                 <Pencil />

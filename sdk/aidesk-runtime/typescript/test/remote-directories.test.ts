@@ -30,6 +30,11 @@ test('POSIX directory scripts list/create real folders and preserve literal name
       'posix',
       await run(directoryScript('posix', 'list', parent))
     )
+    const visible = parseDirectoryOutput(
+      'posix',
+      await run(directoryScript('posix', 'list', parent, undefined, false))
+    )
+    assert.deepEqual(visible.entries, [])
     assert.equal(initial.path, parent)
     assert.deepEqual(
       initial.entries.map((e) => e.name),
@@ -142,4 +147,10 @@ test('failed cd and early disconnect reject readiness instead of using the wrong
     if (mode === 'failure') assert.equal(fake.killed, true)
   }
   assert.ok(changeDirectoryCommand('posix', "/a ' quoted", 'id').startsWith("cd '/a '\\'' quoted'"))
+})
+
+test('Windows directory tree filters hidden attributes before limiting entries', () => {
+  const script = directoryScript('windows', 'list', undefined, undefined, false)
+  assert.match(script, /StartsWith.*FileAttributes.*Hidden.*Select-Object -First 1001/)
+  assert.doesNotMatch(directoryScript('windows', 'list'), /FileAttributes.*Hidden/)
 })

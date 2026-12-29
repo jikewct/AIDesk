@@ -1,8 +1,12 @@
+import { parsePrefetch, prefetchScript } from './directory-prefetch.js'
 import { randomUUID } from 'node:crypto'
 import { report, type Reporter } from './diagnostics.js'
+import { promisify } from 'node:util'
+import { entryScript, type EntryAction } from './device-entries.js'
 import { execFile } from 'node:child_process'
 import { RuntimeError } from './protocol.js'
 import {
+  validRemotePath,
   directoryScript,
   parseDirectoryOutput,
   type DirectoryOperation,
@@ -190,15 +194,86 @@ export class RuntimeDevice {
       })
     return this.platform
   }
-  private async directory(operation: DirectoryOperation, path?: string, name?: string) {
+  private async directory(
+    operation: DirectoryOperation,
+    path?: string,
+    name?: string,
+    showHidden = true
+  ) {
     const platform = await this.detect()
     return parseDirectoryOutput(
       platform,
-      await this.run(directoryScript(platform, operation, path, name), platform)
+      await this.run(directoryScript(platform, operation, path, name, showHidden), platform)
+    )
+  }
+
+  // cp 的一端必须是本机。设备解绑或用户取消时停止等待命令。
+  async copyPath(local: string, remote: string, upload: boolean, signal: AbortSignal) {
+    validRemotePath(remote, await this.detect())
+    if (local.indexOf(':') > 1) throw Error('本机路径包含不支持的冒号')
+    const peer = this.code + ':' + remote
+    await this.ensureHost()
+    await promisify(execFile)(
+      this.executable,
+      ['--data-dir', this.dataDir, 'cp', ...(upload ? [local, peer] : [peer, local])],
+      { windowsHide: true, signal: AbortSignal.any([signal, this.controller.signal]) }
     )
   }
   readonly files = {
-    listDirectory: (path?: string) => this.directory('list', path),
+    progress: async (path: string) => {
+      const platform = await this.detect()
+      const output = await this.run(entryScript(platform, 'progress', path), platform)
+      const files: { name: string; size: number }[] = []
+      if (platform === 'windows') {
+        const data = JSON.parse(output.trim())
+        if (!Array.isArray(data)) throw Error('无效传输采样')
+        files.push(...data)
+      } else {
+        const fields = output.split('\0')
+        for (let i = 0; i + 1 < fields.length; i += 2)
+          files.push({ name: fields[i], size: Number(fields[i + 1]) })
+      }
+      if (
+        files.some((f) => typeof f.name !== 'string' || !Number.isSafeInteger(f.size) || f.size < 0)
+      )
+        throw Error('无效传输采样')
+      return files
+    },
+    prefetch: async (root: string, showHidden = false) => {
+      const platform = await this.detect()
+      const output = await this.run(prefetchScript(platform, root, showHidden), platform)
+      return parsePrefetch(platform, root, output)
+    },
+    browse: async (root: string, showHidden = false) => {
+      const platform = await this.detect()
+      return parseProjectListing(
+        platform,
+        await this.run(
+          projectFileScript(platform, 'list', root, '', showHidden, undefined, true),
+          platform
+        )
+      )
+    },
+    measure: async (path: string) => {
+      const platform = await this.detect()
+      const output = await this.run(entryScript(platform, 'measure', path), platform)
+      const fields = output.trim().split(/\s+/)
+      const [bytes, count] = fields.map(Number)
+      if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(count) || count < 1)
+        throw Error('无法读取传输大小')
+      return { bytes, count, folder: fields[2]?.toLowerCase() === 'true' }
+    },
+    entry: async (
+      action: Exclude<EntryAction, 'measure' | 'progress'>,
+      path: string,
+      target?: string
+    ) => {
+      const platform = await this.detect()
+      const script = entryScript(platform, action, path, target)
+      return (await this.run(script, platform)).trim() === 'yes'
+    },
+    listDirectory: (path?: string, showHidden = true) =>
+      this.directory('list', path, undefined, showHidden),
     inspectDirectory: (path: string) => this.directory('inspect', path),
     createDirectory: (parent: string, name: string) => this.directory('create', parent, name),
     list: async (root: string, path = '', showHidden = false) => {

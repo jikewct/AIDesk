@@ -11,38 +11,78 @@ import { DockviewTerminalPane } from './DockviewTerminalPane'
 import { TerminalTab } from './TerminalTab'
 import { GroupHeaderActions } from './GroupHeaderActions'
 import { Watermark, DeviceOverview } from './Watermark'
+import { FolderPane } from '../files/FolderPane'
 import { FilePreview } from '../project-files/FilePreview'
 import { ChatPane } from '../chat/ChatPane'
 import { TaskContext } from './TaskContext'
-import { useDesk } from '../../store/workspace'
+import { useShallow } from 'zustand/react/shallow'
+import { useDesk, type WorkspaceView } from '../../store/workspace'
 
-// Each task keeps its own Dockview mounted so switching tasks never tears down a PTY.
+// 每个项目独立挂载，切换后保留已打开的分栏和终端。会话和文件各自使用一个工作区。
 export function PaneManager() {
-  const tasks = useDesk((s) => s.tasks)
+  const view = useDesk((s) => s.view)
   const taskId = useDesk((s) => s.target.taskId)
+  const projects = useDesk(
+    useShallow((s) => {
+      const ids = new Set(s.tabs.filter((t) => t.view === '项目').map((t) => t.taskId))
+      if (s.view === '项目' && s.target.taskId) ids.add(s.target.taskId)
+      return [...ids]
+    })
+  )
   return (
     <div className="pane-manager">
-      {!taskId && <DeviceOverview />}
-      {tasks.map((task) => (
-        <TaskWorkspace key={task.id} taskId={task.id} visible={task.id === taskId} />
+      {!taskId &&
+        (view === '项目' ? (
+          <DeviceOverview />
+        ) : (
+          <div className="empty task-empty">
+            <h2>{view === '文件' ? '选择设备浏览文件' : '选择会话继续对话'}</h2>
+          </div>
+        ))}
+      {projects.map((id) => (
+        <ViewDock
+          key={id}
+          owner="项目"
+          projectTaskId={id}
+          visible={view === '项目' && taskId === id}
+        />
       ))}
+      <ViewDock owner="会话" visible={view === '会话' && !!taskId} />
+      <ViewDock owner="文件" visible={view === '文件' && !!taskId} />
     </div>
   )
 }
-
-function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }) {
+function ViewDock({
+  owner,
+  visible,
+  projectTaskId
+}: {
+  owner: WorkspaceView
+  visible: boolean
+  projectTaskId?: string
+}) {
+  const taskId =
+    useDesk(
+      (s) =>
+        projectTaskId ?? (s.view === owner ? s.target.taskId : s.selections[owner]?.target.taskId)
+    ) ?? ''
   const apiRef = useRef<DockviewApi | null>(null)
   const listeners = useRef<{ dispose(): void }[]>([])
   const [ready, setReady] = useState(false)
-  const tabs = useDesk((s) => s.tabs)
-  const active = useDesk((s) => s.activeByTask[taskId])
+  const tabs = useDesk(
+    useShallow((s) =>
+      s.tabs.filter((t) => t.view === owner && (owner !== '项目' || t.taskId === projectTaskId))
+    )
+  )
+  const active = useDesk((s) => (visible ? s.activeByTask[taskId] : undefined))
   useEffect(() => {
-    if (!visible) return
+    if (!visible || owner !== '项目') return
     const state = useDesk.getState()
     const task = state.tasks.find((item) => item.id === taskId)
     if (
-      task?.cwd && task.projectId &&
-      !state.tabs.some((tab) => tab.taskId === taskId)
+      task?.cwd &&
+      task.projectId &&
+      !state.tabs.some((tab) => tab.view === owner && tab.taskId === taskId)
     )
       state.createChat(taskId)
   }, [visible, taskId])
@@ -51,13 +91,17 @@ function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }
       apiRef.current = api
       listeners.current = [
         api.onDidActivePanelChange((event) => {
-          if (event.panel) useDesk.getState().activate(taskId, event.panel.id)
+          const state = useDesk.getState()
+          if (state.view !== owner || (owner === '项目' && state.target.taskId !== projectTaskId))
+            return
+          const tab = state.tabs.find((t) => t.id === event.panel?.id)
+          if (tab) state.activate(tab.taskId, tab.id)
         }),
         api.onDidRemovePanel((panel) => useDesk.getState().close(panel.id))
       ]
       setReady(true)
     },
-    [taskId]
+    [owner, projectTaskId]
   )
 
   useEffect(
@@ -70,16 +114,15 @@ function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }
   useEffect(() => {
     const api = apiRef.current
     if (!api) return
-    const current = useDesk.getState().tabs.filter((t) => t.taskId === taskId)
-    const ids = new Set(current.map((t) => t.id))
-    for (const tab of current) {
+    const ids = new Set(tabs.map((t) => t.id))
+    for (const tab of tabs) {
       const panel = api.getPanel(tab.id)
       if (panel && panel.title !== tab.title) panel.api.setTitle(tab.title)
     }
     for (const panel of [...api.panels]) {
       if (!ids.has(panel.id)) api.removePanel(panel)
     }
-    for (const tab of current) {
+    for (const tab of tabs) {
       if (!api.getPanel(tab.id)) {
         api.addPanel({
           id: tab.id,
@@ -90,7 +133,7 @@ function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }
         })
       }
     }
-  }, [tabs, ready, taskId])
+  }, [tabs, ready])
 
   useEffect(() => {
     const api = apiRef.current
@@ -100,20 +143,30 @@ function TaskWorkspace({ taskId, visible }: { taskId: string; visible: boolean }
     if (!visible) return
     const frame = requestAnimationFrame(() => {
       document
-        .querySelector<HTMLTextAreaElement>(
-          `[data-panel-id="${active}"] .xterm-helper-textarea, [data-chat-tab="${active}"] textarea`
+        .querySelector<HTMLElement>(
+          `[data-panel-id="${active}"] .xterm-helper-textarea, [data-chat-tab="${active}"] textarea, [data-file-list="${active}"]`
         )
-        ?.focus()
+        ?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
   }, [active, visible, ready])
 
   return (
     <TaskContext.Provider value={{ taskId, visible }}>
-      <div className="task-workspace" hidden={!visible} data-task-workspace={taskId}>
+      <div
+        className="task-workspace"
+        hidden={!visible}
+        data-view={owner}
+        data-task-workspace={taskId}
+      >
         <DockviewReact
           className="aidesk-dockview"
-          components={{ terminal: DockviewTerminalPane, ai: ChatPane, file: FilePreview }}
+          components={{
+            terminal: DockviewTerminalPane,
+            ai: ChatPane,
+            file: FilePreview,
+            folder: FolderPane
+          }}
           defaultTabComponent={TerminalTab}
           leftHeaderActionsComponent={GroupHeaderActions}
           watermarkComponent={Watermark}

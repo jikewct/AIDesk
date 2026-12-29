@@ -1,0 +1,355 @@
+aside [hidden] {
+  display: none !important;
+}
+.view-switch {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: #e9e9ea;
+  border-radius: 9px;
+  margin: 10px 12px 12px;
+}
+.view-switch button {
+  flex: 1;
+  color: #555;
+  min-height: 24px;
+  font-size: 12px;
+}
+.view-switch button[aria-pressed='true'] {
+  background: white;
+  color: #141414;
+  box-shadow: 0 1px 3px #0002;
+  font-weight: 550;
+}
+aside .device-heading {
+  margin-top: 0;
+}
+.device-branch {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  margin: 2px 0;
+}
+.device-branch:hover,
+.session-line.chosen {
+  background: #00000009;
+}
+.device-branch button:first-child {
+  padding: 2px;
+  width: 19px;
+}
+.device-branch button:nth-child(2) {
+  justify-content: flex-start;
+  flex: 1;
+  padding-left: 2px;
+}
+.device-branch span,
+.session-line > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hidden-files-button {
+  color: #747474;
+}
+.hidden-files-button[aria-pressed='true'] {
+  color: #2461a6;
+  background: #e2edfc;
+}
+.device-branch i {
+  margin: 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: #999;
+  flex: none;
+}
+.device-branch i.online {
+  background: #30ad68;
+}
+.device-branch .expanded,
+.session-group .expanded {
+  transform: rotate(90deg);
+}
+.session-group {
+  color: #757575;
+  font-size: 12px;
+  margin: 6px 0;
+}
+.session-line {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  text-align: left;
+  gap: 3px;
+  padding: 7px 10px;
+}
+.session-line small {
+  color: #797979;
+  font-size: 11px;
+}
+.session-line small:last-child {
+  grid-column: 1/-1;
+}
+.folder-pane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: white;
+  font-size: 13px;
+  overflow: hidden;
+}
+.pathbar,
+.pathbar > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.pathbar {
+  padding: 7px 10px;
+  border-bottom: 1px solid #eee;
+}
+.pathbar > div,
+.pathbar > input {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  background: #f6f6f7;
+  border-radius: 6px;
+  margin: 0 4px;
+  padding: 2px 8px;
+  height: 30px;
+}
+.pathbar strong {
+  font-weight: 500;
+}
+.pathbar > div button {
+  padding: 2px;
+  gap: 3px;
+}
+.pathbar > div svg {
+  width: 12px;
+  color: #999;
+}
+.file-rows {
+  flex: 1;
+  overflow: auto;
+  outline: none;
+}
+.file-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 15% 14% 25%;
+  align-items: center;
+  padding: 0 12px;
+  min-height: 32px;
+  gap: 2px;
+}
+.file-grid > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  justify-content: flex-start;
+  padding: 3px 4px;
+}
+.file-columns {
+  border-bottom: 1px solid #eee;
+  font-size: 12px;
+  color: #696969;
+}
+.file-row span:not(:first-child) {
+  font-size: 12px;
+  color: #757575;
+}
+.file-row svg {
+  margin-right: 8px;
+  vertical-align: middle;
+  color: #818891;
+}
+.file-row .lucide-folder,
+.device-branch .lucide-folder {
+  color: #579add;
+  fill: #8fc8fc;
+}
+.file-row:hover {
+  background: #f5f7fa;
+}
+.file-row.chosen {
+  background: #e0edff;
+}
+.copy-over {
+  box-shadow: inset 0 0 0 2px #4793e4 !important;
+  background: #e4f1ff !important;
+}
+.folder-pane footer,
+.transfers {
+  border-top: 1px solid #eee;
+  color: #656565;
+  font-size: 12px;
+}
+.folder-pane footer,
+.folder-pane p {
+  padding: 6px 16px;
+}
+.folder-pane [role='alert'],
+.tree [role='alert'] {
+  color: #b44831;
+  overflow-wrap: anywhere;
+}
+.folder-pane dialog form {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+}
+.folder-pane dialog input {
+  border: 1px solid #ddd;
+  padding: 6px;
+}
+.device-image {
+  object-fit: contain;
+  min-height: 0;
+  flex: 1;
+  max-width: 100%;
+  padding: 12px;
+}
+.transfers {
+  max-height: 35%;
+  overflow: auto;
+  background: white;
+}
+.transfers > button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 7px 16px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.transfers > button svg:last-child {
+  margin-left: auto;
+}
+.transfer-job {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 8px 16px;
+  gap: 4px 14px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.transfer-job small,
+.transfer-job progress {
+  grid-column: 1/-1;
+  width: 100%;
+}
+.unread-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2876d8;
+  margin: 0 6px 2px 0;
+}
+.folder-pane[hidden] {
+  display: none;
+}
+.transfers {
+  container-type: inline-size;
+  flex: none;
+}
+.transfer-current {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 10px;
+  background: #f4f5f7;
+}
+.transfer-summary {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  padding: 8px 12px;
+  gap: 12px;
+  background: white;
+  border-radius: 10px;
+  white-space: nowrap;
+  color: #333;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-summary strong,
+.transfer-direction {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: 500;
+}
+.transfer-summary strong {
+  max-width: 20%;
+}
+.transfer-direction {
+  max-width: 30%;
+}
+.transfer-direction svg {
+  width: 15px;
+  vertical-align: middle;
+  color: #ef871d;
+  stroke-width: 2.4;
+}
+.transfer-summary progress {
+  flex: 1;
+  min-width: 42px;
+}
+.transfers progress {
+  appearance: none;
+  height: 6px;
+  border: none;
+}
+.transfers progress::-webkit-progress-bar {
+  background: #e5e7eb;
+  border-radius: 6px;
+}
+.transfers progress::-webkit-progress-value {
+  background: #ff972c;
+  border-radius: 6px;
+}
+.transfer-rate {
+  color: #b95800;
+}
+@container (width < 720px) {
+  .transfer-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px 10px;
+  }
+  .transfer-summary > svg {
+    display: none;
+  }
+  .transfer-summary strong,
+  .transfer-direction {
+    max-width: none;
+  }
+  .transfer-direction {
+    grid-column: 2/4;
+  }
+  .transfer-summary progress {
+    width: 100%;
+  }
+  .transfer-eta {
+    grid-column: 1/-1;
+    text-align: right;
+  }
+  .transfer-eta:empty {
+    display: none;
+  }
+}
+
+.transfer-current-file {
+  padding: 0 16px 9px 44px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #757575;
+  font-size: 12px;
+}

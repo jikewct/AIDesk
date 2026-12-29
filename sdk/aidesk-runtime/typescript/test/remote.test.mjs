@@ -71,3 +71,43 @@ process.exitCode=3
     await assert.rejects(remote.exec('malformed'), { code: 'invalid_response' })
   }
 )
+
+test(
+  'cp passes exactly one device code and keeps both paths literal',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'runtime-copy-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const file = join(dir, 'runtime')
+    const log = join(dir, 'argv')
+    await writeFile(
+      file,
+      `#!/usr/bin/env node
+const args=process.argv.slice(2)
+if(args[2]==='exec')console.log(JSON.stringify({exit_code:0,timed_out:false,duration_ms:1,stdout:'AIDESK_PLATFORM_%OS%',stderr:'',truncated:false}))
+else require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n')
+`,
+      { mode: 0o700 }
+    )
+    const device = new RuntimeDevice('0123456789', dir, file, async () => {})
+    const local = join(dir, 'a $ b')
+    const remote = "/tmp/a ' b"
+    const signal = new AbortController().signal
+    await device.copyPath(local, remote, true, signal)
+    await device.copyPath(local, remote, false, signal)
+    const { readFile } = await import('node:fs/promises')
+    const peer = '0123456789:' + remote
+    assert.deepEqual(
+      (await readFile(log, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      [
+        ['--data-dir', dir, 'cp', local, peer],
+        ['--data-dir', dir, 'cp', peer, local]
+      ]
+    )
+    device.dispose()
+    await assert.rejects(device.copyPath(local, remote, true, signal))
+  }
+)
