@@ -10,7 +10,7 @@ async function buildRuntime() {
     'cargo',
     [
       'build',
-      ...(mode === 'package' ? ['--release'] : []),
+      ...(mode === 'package' || mode === 'helper:install' ? ['--release'] : []),
       '--locked',
       '-p',
       'aidesk-runtime',
@@ -56,6 +56,10 @@ async function npm(args, env) {
 }
 
 const mode = process.argv[2]
+if (mode === 'helper:install' && process.platform !== 'win32') {
+  console.error('helper:install 仅支持在 Windows 本机运行。')
+  process.exit(1)
+}
 if (mode === 'package') {
   const supported = process.platform === 'darwin' ? ['arm64', 'x64'] : ['x64']
   if (!['darwin', 'win32'].includes(process.platform) || !supported.includes(process.arch) ||
@@ -69,6 +73,24 @@ const executable =
 console.log('Runtime:', executable)
 const env = { ...process.env, AIDESK_RUNTIME_BIN: executable }
 switch (mode) {
+  case 'helper:install': {
+    // 普通权限完成构建。只为固定的安装命令请求 UAC，路径通过环境传递。
+    const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const install = spawnSync(powershell, [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `$ErrorActionPreference = 'Stop'
+       $installer = Start-Process -FilePath $env:AIDESK_RUNTIME_BIN -ArgumentList 'windows-service','install' -Verb RunAs -PassThru -Wait
+       exit $installer.ExitCode`
+    ], { env, stdio: 'inherit' })
+    if (install.error) throw install.error
+    if (install.status !== 0) {
+      console.error('Helper 安装失败或已取消授权，请检查管理员权限和服务状态。')
+      process.exitCode = install.status ?? 1
+    } else {
+      console.log('Windows 桌面服务已安装或更新，Host 将自动重新探测 Helper。')
+    }
+    break
+  }
   case 'package': {
     const { packageDesktop } = await import('./package-desktop.mjs')
     await packageDesktop(executable, (output) =>

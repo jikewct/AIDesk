@@ -31,6 +31,10 @@ publish = false
 [profile.dev]
 debug = 0
 
+# 调试版也优化安全桌面每帧数百万次的像素处理。
+[profile.dev.package.rc-proto]
+opt-level = 3
+
 [profile.test]
 debug = 0
 

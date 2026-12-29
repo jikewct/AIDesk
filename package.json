@@ -4,6 +4,7 @@
   "scripts": {
     "setup": "git submodule update --init --recursive && npm ci",
     "dev": "node scripts/desktop.mjs dev",
+    "helper:install": "node scripts/desktop.mjs helper:install",
     "upgrade:host": "node scripts/desktop.mjs upgrade-host",
     "dev:isolated": "node scripts/desktop.mjs isolated",
     "dev:ui": "npm run dev -w aidesk",

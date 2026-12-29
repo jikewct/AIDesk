@@ -59,6 +59,7 @@ npm run dev
 | --- | --- |
 | `npm run setup` | 检出固定版本的子模块并按根锁文件执行 npm ci |
 | `npm run dev`、`npm run dev:isolated` | 构建桌面 Runtime，启动常规或隔离开发环境 |
+| `npm run helper:install` | 在 Windows 上编译并手动安装或更新桌面服务和 Helper，需管理员授权 |
 | `npm run dev:ui`、`npm start` | 仅启动 UI 开发服务器、预览已构建的 UI |
 | `npm run build` | 构建带 desktop 功能的 Runtime、SDK 和 Electron 应用 |
 | `npm run build:runtime`、`npm run build:ui`、`npm run build:sdk` | 分别构建，UI 会先构建 SDK |

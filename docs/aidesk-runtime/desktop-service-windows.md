@@ -4,7 +4,13 @@ AIDesk 的用户 Host 继续持有设备身份、账号和网络连接。可选�
 
 ## 安装与使用
 
-在 Windows 本机编译带桌面功能的 Runtime：
+在 Windows 仓库根目录运行以下命令。脚本以当前用户身份编译 Release 版桌面 Runtime，避开开发 Host 占用的 Debug 文件，构建成功后仅为安装步骤请求管理员授权。更新会短暂中断锁屏采集和特权输入。`npm run dev` 不触发安装。
+
+```powershell
+npm run helper:install
+```
+
+也可分两步执行。先编译带桌面功能的 Runtime。
 
 ```powershell
 cargo build --locked -p aidesk-runtime --features desktop
@@ -27,11 +33,13 @@ cargo build --locked -p aidesk-runtime --features desktop
 
 安装、启动、停止和卸载遵循 Windows 服务权限；安装与卸载需要管理员授权。`status` 同时检查当前会话代理，显示桌面名称、鼠标坐标和调用者是否为 SYSTEM。服务日志位于受保护安装目录的 `logs/service.log` 和 `logs/helper.log`。卸载不会删除账号数据，也不强制删除仍可能占用的安装文件。
 
+Host 启动时和运行期间探测当前会话的 v2 管道。仅在 v2 不可用时向通过身份校验的 v1 管道发送 Ping。确认旧版后，Host 日志提示升级，状态不变时不重复提示。`windows-service status` 返回 `helper_protocol`、`required_protocol` 和 `update_required`。未探测到代理时版本为 `null`，不会误报需要升级。更新后 Host 自动恢复 v2 连接。
+
 ## 更新是否需要再次授权
 
 用户 Host 和 Viewer 使用启动时指定的 Runtime，系统服务运行的是安装时复制到 Program Files 的独立副本。只更新用户侧 Runtime / Desktop 时，不需要重新安装或授权服务。桌面分辨率功能由用户 Host 执行，不依赖新版服务代理；安全桌面图像传输现已升级为 v2 二进制协议，这次需要同步更新服务代理。
 
-如需更新服务或代理本身，当前没有服务代执行的自动更新机制，仍需在管理员终端运行新版 `aidesk-runtime.exe windows-service install`。该命令停止旧服务、复制新版并重新启动；从普通权限进程启动安装器时通常需要再次确认 UAC。已有服务不会自动给新安装器提权。
+如需更新服务或代理本身，当前没有服务代执行的自动更新机制，可运行 `npm run helper:install`，也可在管理员终端运行新版 `aidesk-runtime.exe windows-service install`。该命令停止旧服务、复制新版并重新启动；从普通权限进程启动安装器时通常需要再次确认 UAC。已有服务不会自动给新安装器提权。
 
 ## 连接期间的桌面分辨率
 
