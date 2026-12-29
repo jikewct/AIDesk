@@ -35,7 +35,7 @@ cargo build --locked -p aidesk-runtime --features desktop
 
 ## 连接期间的桌面分辨率
 
-从 Desktop 打开新的远程桌面时，先选择 `1920×1080`（默认）、`1600×900`、`1280×720` 或保持原分辨率。选择改变的是 Windows 实际桌面模式，物理显示器也会同步变化，与 Viewer「画面」菜单的视频编码尺寸上限独立。
+从 Desktop 打开新的远程桌面时直接连接，默认请求 `1920×1080`，不显示分辨率选择弹窗。改变的是 Windows 实际桌面模式，物理显示器也会同步变化，与 Viewer「画面」菜单的视频编码尺寸上限独立。
 
 CLI 可使用 `aidesk-runtime view <设备码> --desktop-resolution 1920x1080`；省略参数保持原设置。仅 Windows 被控端的「我的设备」非只读连接允许修改。虚拟显示器继续使用原有显示器规格设置。
 

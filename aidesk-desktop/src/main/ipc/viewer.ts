@@ -1,5 +1,5 @@
 import { log, machine, operation } from '../logging'
-import { dialog, ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron'
+import { ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { startViewer } from '@aidesk/runtime-sdk'
@@ -40,7 +40,6 @@ export function bindViewers(
   dataDir: string,
   lookup: (owner: ProjectOwner) => string | undefined
 ) {
-  const choosing = new Set<string>()
   const active = new Map<
     string,
     {
@@ -78,27 +77,6 @@ export function bindViewers(
       }
       return
     }
-    if (choosing.has(id)) return
-    choosing.add(id)
-    let desktopResolution: '1920x1080' | '1600x900' | '1280x720' | undefined
-    try {
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question',
-        title: '远程桌面分辨率',
-        message: '选择连接期间的远端桌面分辨率',
-        detail:
-          '适用于 Windows 被控端，会同时改变其本机屏幕。断开连接后恢复原分辨率；不支持所选尺寸时保留原设置。',
-        buttons: ['1920 × 1080', '1600 × 900', '1280 × 720', '保持原分辨率', '取消'],
-        defaultId: 0,
-        cancelId: 4,
-        noLink: true
-      })
-      if (response === 4 || win.isDestroyed()) return
-      desktopResolution = (['1920x1080', '1600x900', '1280x720'] as const)[response]
-      if (!lookup(owner)) throw Error('设备已离线或账号已切换，请刷新设备列表。')
-    } finally {
-      choosing.delete(id)
-    }
     log('viewer.started', details())
     const viewer = startViewer(
       executable,
@@ -114,7 +92,7 @@ export function bindViewers(
         if (state === 'closed' || state === 'failed') active.delete(id)
         publish(entry.update)
       },
-      desktopResolution
+      '1920x1080'
     )
     const update: ViewerUpdate = { id, state: 'connecting' }
     active.set(id, { viewer, update, details })
