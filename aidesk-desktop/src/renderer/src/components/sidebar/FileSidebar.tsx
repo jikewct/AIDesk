@@ -1,12 +1,7 @@
-import { ConnectionIndicator } from './ConnectionIndicator'
+import { ConnectionIndicator, type Connections, type ConnectionPath } from './ConnectionIndicator'
 import { useEffect, useState, useRef } from 'react'
 import { ChevronRight, Folder, Monitor, Laptop } from 'lucide-react'
-import {
-  canOpenTerminal,
-  type Machine,
-  type DeviceConnection,
-  type Directory
-} from '../../../../shared/api'
+import { canOpenTerminal, type Machine, type Directory } from '../../../../shared/api'
 import { deviceRoot } from '../../../../shared/browser'
 import { useDesk } from '../../store/workspace'
 import { remoteDirectories } from '../files/directory-cache'
@@ -14,13 +9,7 @@ import { HiddenFilesButton, useShowHidden } from '../files/HiddenFilesButton'
 import { destination, useFileRevision } from '../files/Transfers'
 import { projectError } from '../../store/projects'
 
-export function FileSidebar({
-  query,
-  connections
-}: {
-  query: string
-  connections?: Map<string, DeviceConnection>
-}) {
+export function FileSidebar({ query, connections }: { query: string; connections: Connections }) {
   const machines = useDesk((s) => s.machines)
   const scope = useDesk((s) => s.account?.scope)
   return (
@@ -29,7 +18,7 @@ export function FileSidebar({
         <DeviceTree
           key={(scope ?? '') + machine.id}
           machine={machine}
-          connection={connections?.get(machine.id)}
+          connection={connections.paths?.get(machine.id)}
           query={query}
         />
       ))}
@@ -44,7 +33,7 @@ function DeviceTree({
 }: {
   machine: Machine
   query: string
-  connection?: DeviceConnection
+  connection?: ConnectionPath
 }) {
   const machineId = machine.id
   const online = canOpenTerminal(machine)
@@ -219,9 +208,8 @@ function DeviceTree({
             <Icon />
             <span>{name}</span>
           </button>
-          {!path && online && <ConnectionIndicator connection={connection} />}
           {!path && online && <HiddenFilesButton machineId={machineId} />}
-          {!path && <i className={online ? 'online' : ''} />}
+          {!path && <ConnectionIndicator machine={machine} connection={connection} />}
         </div>
         {children}
       </div>

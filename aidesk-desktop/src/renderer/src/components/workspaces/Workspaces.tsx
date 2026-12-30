@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { DeviceConnection } from '../../../../shared/api'
+import type { Connections } from '../sidebar/ConnectionIndicator'
 import { useDesk, type WorkspaceView } from '../../store/workspace'
 import { Sidebar } from '../sidebar/Sidebar'
 import { ProjectSidebar } from '../sidebar/ProjectSidebar'
@@ -11,7 +11,7 @@ import { TabBar } from '../tab-bar/TabBar'
 import { PaneManager } from '../pane-manager/PaneManager'
 import { Transfers } from '../files/Transfers'
 
-type Props = { settings: () => void; connections?: Map<string, DeviceConnection> }
+type Props = { settings: () => void; connections: Connections }
 
 function WorkspaceFrame({
   view,
@@ -110,7 +110,7 @@ export function ProjectWorkspace({ settings, connections }: Props) {
   )
 }
 
-export function SessionWorkspace({ settings }: Props) {
+export function SessionWorkspace({ settings }: Pick<Props, 'settings'>) {
   return (
     <WorkspaceFrame
       view="会话"

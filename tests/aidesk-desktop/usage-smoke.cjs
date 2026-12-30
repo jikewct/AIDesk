@@ -11,7 +11,7 @@ module.exports = async (app, page) => {
   if (process.env.AIDESK_TEST_LIVE_USAGE === '1') {
     await open()
     await popup.locator('.usage-mini progress').first().waitFor({ timeout: 16000 })
-    await popup.locator('.usage-brand').click()
+    await popup.locator('.usage-provider').hover()
     await popup.locator('.usage-window').first().waitFor()
     const account = await popup.locator('.usage-account').allTextContents()
     assert.ok(account.every((value) => value.includes('***@')))
@@ -56,12 +56,54 @@ module.exports = async (app, page) => {
   await local.waitFor()
   await open()
   await popup.getByText('12%', { exact: false }).waitFor()
-  await popup.locator('.usage-brand').click()
+  await popup.locator('.usage-provider').hover()
   await popup.getByText('t***@example.org').waitFor()
-  assert.equal(await popup.locator('progress').count(), 2)
+  const detail = popup.locator('.usage-flyout')
+  assert.equal(await detail.locator('progress').count(), 2)
+  await detail.locator('.usage-account').hover()
+  assert.ok(await popup.locator('.usage-mini').isVisible())
+  assert.ok(await detail.isVisible())
+  await popup.locator('.usage-title').hover()
+  await detail.waitFor({ state: 'hidden' })
+  await popup.locator('.usage-provider').click()
+  await detail.waitFor()
+  const listBox = await popup.boundingBox()
+  const detailBox = await detail.boundingBox()
+  assert.ok(
+    detailBox.x >= listBox.x + listBox.width - 2 || detailBox.y >= listBox.y + listBox.height - 2
+  )
+  const win = await app.browserWindow(page)
+  const bounds = await win.evaluate((w) => w.getBounds())
+  try {
+    await win.evaluate((w) => w.setSize(800, 580))
+    await popup.locator('.usage-provider').hover()
+    await detail.waitFor()
+    await page.waitForFunction(() => {
+      const box = document.querySelector('.usage-flyout')?.getBoundingClientRect()
+      return (
+        innerWidth <= 800 &&
+        box &&
+        box.right <= innerWidth &&
+        box.bottom <= innerHeight &&
+        box.top >= 0 &&
+        box.left >= 0
+      )
+    })
+    await detail.getByTitle('刷新 Codex 使用量').hover()
+    assert.ok(await detail.isVisible())
+  } finally {
+    await win.evaluate((w, rect) => w.setBounds(rect), bounds)
+    await win.dispose()
+  }
   await page.keyboard.press('Escape')
   await page.locator('.task-select').filter({ hasText: '我的项目' }).click()
   await summary.filter({ hasText: '5h 12%' }).waitFor()
+  assert.deepEqual(
+    await summary.locator('progress').evaluateAll((nodes) => nodes.map((n) => n.value)),
+    [12, 16]
+  )
+  assert.doesNotMatch(await summary.innerText(), /后重置/)
+  assert.ok(await summary.locator('progress').first().isVisible())
   await summary.click()
   await popup.getByTitle('刷新 Codex 使用量').click()
   await popup.getByText('已用 100%').waitFor()

@@ -70,6 +70,13 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
       }
       if (buffer.length < 36 || buffer.length < 36 + buffer.readUInt32BE(32)) return
       if (!buffer.subarray(0, 32).equals(Buffer.from(token))) return socket.destroy()
+      // 连接快照和 JSON RPC 共用带长度前缀的本地 IPC。
+      if (buffer.subarray(36).toString() === 'peek') {
+        const body = Buffer.from(`ok\tme\t${endpoint_id}\tLocal\ndev\t${'a'.repeat(64)}\tGPU-01\t\t\tonline\t8\t1\t1\n`)
+        const size = Buffer.alloc(4)
+        size.writeUInt32BE(body.length)
+        return socket.end(Buffer.concat([size, body]))
+      }
       const { id, method, params } = JSON.parse(buffer.subarray(36))
       const response = { version: 1, id }
       const info = { endpoint_id, heartbeat }

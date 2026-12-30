@@ -56,17 +56,6 @@ aside .device-heading {
   color: #2461a6;
   background: #e2edfc;
 }
-.device-branch i {
-  margin: 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 100%;
-  background: #999;
-  flex: none;
-}
-.device-branch i.online {
-  background: #30ad68;
-}
 .device-branch .expanded,
 .session-group .expanded {
   transform: rotate(90deg);

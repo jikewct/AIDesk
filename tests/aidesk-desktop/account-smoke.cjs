@@ -78,11 +78,12 @@ async function main() {
     await title('刷新设备').click()
     await page.getByText('无法连接账号服务，请检查网络后重试。').waitFor()
     const gpu = page.locator('.machine').filter({ hasText: 'GPU-01' })
-    await gpu.locator('i.unknown').waitFor()
-    assert.equal(await gpu.locator('.device-viewer').isDisabled(), true)
+    await gpu.getByTitle('设备状态未知').waitFor()
+    assert.equal(await gpu.locator('.device-viewer').count(), 0)
     fs.unlinkSync(path.join(dir, 'offline'))
     await title('刷新设备').click()
-    await gpu.locator('i.online').waitFor()
+    await gpu.hover()
+    await gpu.getByTitle('直连（P2P） · 局域网 · 8 ms').waitFor()
     assert.equal(await page.locator('[data-machine=local] .device-viewer').count(), 0)
     await gpu.locator('.device-viewer').click()
     await gpu.locator('.device-viewer.active').waitFor()
@@ -93,7 +94,9 @@ async function main() {
       'a'.repeat(64),
       '--key',
       path.join(env.AIDESK_DATA_DIR, 'device.key'),
-      '--name=GPU-01'
+      '--name=GPU-01',
+      '--desktop-resolution',
+      '1920x1080'
     ])
     await row('GPU-01').click({ button: 'right' })
     await item('重命名设备').click()

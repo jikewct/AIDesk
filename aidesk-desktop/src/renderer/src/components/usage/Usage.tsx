@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Gauge, RefreshCw } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ChevronRight, Gauge, RefreshCw } from 'lucide-react'
 import type { AIProvider, UsageWindow } from '@aidesk/runtime-sdk'
 import type { Machine } from '../../../../shared/api'
 import { FloatingPopup } from '../ui/FloatingPopup'
@@ -27,39 +27,25 @@ function updated(usage: Usage) {
   if (usage.loading) return '更新中…'
   if (!usage.updated) return ''
   const minutes = Math.max(0, Math.floor((usage.now - usage.updated) / 60000))
-  return (
-    (usage.error ? '上次成功更新' : '更新') + (minutes ? '于 ' + minutes + ' 分钟前' : '于刚刚')
-  )
+  return (minutes ? minutes + ' 分钟前' : '刚刚') + (usage.error ? '更新成功' : '更新')
 }
-function UsageRow({
-  machine,
+function UsageDetails({
+  usage,
   provider,
-  details,
-  onSelect,
   model
-}: Props & { details: boolean; onSelect: () => void; model?: string }) {
-  const usage = useUsage(machine, provider)
+}: {
+  usage: Usage
+  provider: AIProvider
+  model?: string
+}) {
   const { data, now, error } = usage
   const limits = data?.limits.filter((l) => l.windows.length) ?? []
-  const primary = limits.find((l) => l.id === 'codex') ?? limits[0]
-  const title = (
-    <>
-      <ProviderIcon provider={provider} />
-      <strong>{providerName(provider)}</strong>
-      {plan(usage) && <span>· {plan(usage)}</span>}
-    </>
-  )
   return (
-    <div className="usage-card">
+    <>
       <div className="usage-head">
-        {details ? (
-          <div className="usage-brand">{title}</div>
-        ) : (
-          <button className="usage-brand" onClick={onSelect}>
-            {title}
-            <ChevronRight />
-          </button>
-        )}
+        <ProviderIcon provider={provider} />
+        <strong>{providerName(provider)}</strong>
+        <span>{updated(usage)}</span>
         <button
           title={'刷新 ' + providerName(provider) + ' 使用量'}
           disabled={!usage.online || usage.loading}
@@ -68,53 +54,141 @@ function UsageRow({
           <RefreshCw className={usage.loading ? 'spin' : ''} />
         </button>
       </div>
-      {details && data?.account && <div className="usage-account">{data.account}</div>}
-      {error && (
-        <div className="usage-note">
-          {error}
-          {data ? ' · 以下为缓存数据' : ''}
+      <section className="usage-card">
+        {data && (
+          <div className="usage-account">
+            <strong>{data.account || '当前账号'}</strong>
+            {plan(usage) && <span>{plan(usage)}</span>}
+          </div>
+        )}
+        {error && (
+          <div className="usage-note">
+            {error}
+            {data ? ' · 以下为缓存数据' : ''}
+          </div>
+        )}
+        {!data && !error && <div className="usage-note">查询中…</div>}
+        {data && !limits.length && <div className="usage-note">该账号未提供额度数据</div>}
+        {data?.ordinary_usage_allowed === false && (
+          <div className="usage-note critical">当前账号的常规额度不可用</div>
+        )}
+        {limits.map((l) => (
+          <div key={l.id} className="usage-bucket">
+            {(limits.length > 1 || l.model) && (
+              <strong>
+                {l.model ?? l.id}
+                {model && l.model === model ? ' · 当前模型' : ''}
+              </strong>
+            )}
+            {l.windows.map((w, i) => (
+              <div key={i} className={'usage-window ' + tone(w.used_percent)}>
+                <div title={exact(w)}>
+                  <b>{period(w)}</b>
+                  <span>{reset(w, now)}</span>
+                  <strong>已用 {w.used_percent}%</strong>
+                </div>
+                <progress aria-label={period(w) + '已用'} max="100" value={w.used_percent} />
+              </div>
+            ))}
+          </div>
+        ))}
+      </section>
+    </>
+  )
+}
+
+function UsageRow({
+  machine,
+  provider,
+  selected,
+  onSelect
+}: Props & { selected: boolean; onSelect: () => void }) {
+  const usage = useUsage(machine, provider)
+  const { data, now, error } = usage
+  const primary =
+    data?.limits.find((l) => l.id === provider && l.windows.length) ??
+    data?.limits.find((l) => l.windows.length)
+  const detail = useRef<HTMLDivElement>(null)
+  // 详情与列表共用弹窗的点击和键盘边界。固定定位避免被列表滚动区裁切。
+  useLayoutEffect(() => {
+    const panel = detail.current
+    const list = panel?.closest('.usage-popup')
+    if (!panel || !list) return
+    function locate() {
+      if (!panel || !list) return
+      const box = list.getBoundingClientRect()
+      const width = panel.offsetWidth
+      const right = box.right - 1
+      const left = box.left - width + 1
+      const beside = right + width <= innerWidth - 8 || left >= 8
+      const above = box.top > innerHeight - box.bottom
+      panel.style.maxHeight = beside
+        ? ''
+        : Math.max(80, (above ? box.top : innerHeight - box.bottom) - 8) + 'px'
+      panel.style.left =
+        (right + width <= innerWidth - 8
+          ? right
+          : left >= 8
+            ? left
+            : Math.min(box.left, innerWidth - width - 8)) + 'px'
+      const top = beside ? box.top : above ? box.top - panel.offsetHeight : box.bottom
+      panel.style.top = Math.max(8, Math.min(top, innerHeight - panel.offsetHeight - 8)) + 'px'
+    }
+    locate()
+    const observer = new ResizeObserver(locate)
+    observer.observe(panel)
+    observer.observe(list)
+    const movement = new MutationObserver(locate)
+    movement.observe(list, { attributes: true, attributeFilter: ['style'] })
+    window.addEventListener('resize', locate)
+    return () => {
+      observer.disconnect()
+      movement.disconnect()
+      window.removeEventListener('resize', locate)
+    }
+  }, [selected])
+  return (
+    <div className="usage-row" onMouseEnter={onSelect}>
+      <button
+        className="usage-provider"
+        aria-expanded={selected}
+        onClick={onSelect}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight') onSelect()
+        }}
+      >
+        <span className="usage-brand">
+          <ProviderIcon provider={provider} />
+          <strong>{providerName(provider)}</strong>
+          {plan(usage) && <span>· {plan(usage)}</span>}
+          {primary && !error && <small>{reset(primary.windows[0], now)}</small>}
+        </span>
+        {error && (
+          <span className="usage-note">
+            {error}
+            {data ? ' · 缓存' : ''}
+          </span>
+        )}
+        {primary ? (
+          <span className="usage-mini">
+            {primary.windows.map((w, i) => (
+              <span key={i} className={tone(w.used_percent)} title={exact(w)}>
+                {period(w)}
+                <progress aria-label={period(w) + '已用'} max="100" value={w.used_percent} />
+                {w.used_percent}%
+              </span>
+            ))}
+          </span>
+        ) : (
+          !error && <span className="usage-note">{data ? '该账号未提供额度数据' : '查询中…'}</span>
+        )}
+        <ChevronRight />
+      </button>
+      {selected && (
+        <div ref={detail} className="floating-popup usage-flyout">
+          <UsageDetails usage={usage} provider={provider} />
         </div>
       )}
-      {data && !limits.length && <div className="usage-note">该账号未提供额度数据</div>}
-      {data?.ordinary_usage_allowed === false && (
-        <div className="usage-note critical">当前账号的常规额度不可用</div>
-      )}
-      {details
-        ? limits.map((l) => (
-            <div key={l.id} className="usage-bucket">
-              {(limits.length > 1 || l.model) && (
-                <strong>
-                  {l.model ?? l.id}
-                  {model && l.model === model ? ' · 当前模型' : ''}
-                </strong>
-              )}
-              {l.windows.map((w, i) => (
-                <div key={i} className={'usage-window ' + tone(w.used_percent)}>
-                  <div title={exact(w)}>
-                    <b>{period(w)}</b>
-                    <span>{reset(w, now)}</span>
-                    <strong>已用 {w.used_percent}%</strong>
-                  </div>
-                  <progress max="100" value={w.used_percent} />
-                </div>
-              ))}
-            </div>
-          ))
-        : primary && (
-            <button className="usage-mini" onClick={onSelect}>
-              {primary.windows.map((w, i) => (
-                <span key={i} className={tone(w.used_percent)} title={exact(w)}>
-                  {period(w)}
-                  <progress max="100" value={w.used_percent} />
-                  {w.used_percent}%
-                </span>
-              ))}
-            </button>
-          )}
-      <div className="usage-stamp">
-        {!details && primary?.windows[0] && <span>{reset(primary.windows[0], now)}</span>}
-        <span>{updated(usage)}</span>
-      </div>
     </div>
   )
 }
@@ -128,11 +202,14 @@ function UsagePanel({
 }: {
   machine: Machine
   anchor: HTMLElement
-  initial?: AIProvider
+  initial?: { usage: Usage; provider: AIProvider }
   close: () => void
   model?: string
 }) {
-  const [selected, select] = useState(initial)
+  const [selected, select] = useState<AIProvider>()
+  // 允许鼠标沿斜线从较短的列表移到详情下半部。
+  const dismiss = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(dismiss.current), [])
   return (
     <FloatingPopup
       label="AI 使用量"
@@ -140,28 +217,35 @@ function UsagePanel({
       className="usage-popup"
       placement={initial ? 'top-start' : 'bottom-start'}
       anchor={anchor}
-      width={336}
+      width={initial ? 336 : 320}
       onClose={close}
     >
       <div className="usage-title">
-        {selected && !initial && (
-          <button title="返回智能体列表" onClick={() => select(undefined)}>
-            <ChevronLeft />
-          </button>
-        )}
         <strong>使用量</strong>
         <span>· {machine.name}</span>
       </div>
-      {(selected ? [selected] : usageProviders).map((provider) => (
-        <UsageRow
-          key={provider}
-          machine={machine}
-          provider={provider}
-          details={!!selected}
-          onSelect={() => select(provider)}
-          model={model}
-        />
-      ))}
+      {initial ? (
+        <UsageDetails {...initial} model={model} />
+      ) : (
+        <div
+          className="usage-list"
+          onMouseEnter={() => window.clearTimeout(dismiss.current)}
+          onMouseLeave={() => {
+            window.clearTimeout(dismiss.current)
+            dismiss.current = window.setTimeout(() => select(undefined), 220)
+          }}
+        >
+          {usageProviders.map((provider) => (
+            <UsageRow
+              key={provider}
+              machine={machine}
+              provider={provider}
+              selected={selected === provider}
+              onSelect={() => select(provider)}
+            />
+          ))}
+        </div>
+      )}
     </FloatingPopup>
   )
 }
@@ -207,7 +291,7 @@ function ChatSummary({
   const limits = data?.limits ?? []
   const bucket =
     limits.find((l) => model && (l.model === model || l.id === model)) ??
-    limits.find((l) => l.id === 'codex') ??
+    limits.find((l) => l.id === provider) ??
     (limits.length === 1 ? limits[0] : undefined)
   const windows = bucket?.windows ?? []
   const title = [
@@ -234,8 +318,9 @@ function ChatSummary({
         {!windows.length && !usage.error && <span>{usage.loading ? '查询中…' : '查看额度'}</span>}
         {windows.map((w, i) => (
           <span key={i} className={tone(w.used_percent)}>
-            {period(w)} {w.used_percent}%
-            {w.resets_at && <span className="usage-time"> · {reset(w, now)}</span>}
+            {period(w)} <progress max="100" value={w.used_percent} />
+            {w.used_percent}%
+            {w.resets_at && <span className="usage-time">{countdown(w, now)}</span>}
           </span>
         ))}
       </button>
@@ -243,7 +328,7 @@ function ChatSummary({
         <UsagePanel
           machine={machine}
           model={model}
-          initial={provider}
+          initial={{ usage, provider }}
           anchor={anchor}
           close={() => show(null)}
         />

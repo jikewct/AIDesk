@@ -1,5 +1,5 @@
 import { DeviceUsage } from '../usage/Usage'
-import { ConnectionIndicator } from './ConnectionIndicator'
+import { ConnectionIndicator, type Connections } from './ConnectionIndicator'
 import { projectError } from '../../store/projects'
 import { ProjectRow } from './ProjectRow'
 import { useState, useEffect } from 'react'
@@ -17,21 +17,18 @@ import { FloatingPopup } from '../ui/FloatingPopup'
 import {
   canOpenTerminal,
   LOCAL_MACHINE,
-  type DeviceConnection,
   type Machine,
   type ViewerUpdate
 } from '../../../../shared/api'
 import { useScrolledUnder } from '../../lib/list-interaction/use-scrolled-under'
 import { useDesk, useSelection } from '../../store/workspace'
 
-import { labels } from './Sidebar'
-
 export function ProjectSidebar({
   query,
   connections
 }: {
   query: string
-  connections?: Map<string, DeviceConnection>
+  connections: Connections
 }) {
   const { target } = useSelection('项目')
   const {
@@ -94,7 +91,13 @@ export function ProjectSidebar({
     <>
       <div className="heading device-heading">
         <b>设备</b>
-        <button title="刷新设备" onClick={() => refresh()}>
+        <button
+          title="刷新设备"
+          onClick={() => {
+            connections.retry()
+            void refresh()
+          }}
+        >
           <RefreshCw className={busy ? 'spin' : ''} />
         </button>
       </div>
@@ -105,13 +108,11 @@ export function ProjectSidebar({
           const viewer = viewers[m.id]
           const connecting = viewer?.state === 'connecting'
           const active = viewer?.state === 'connected' || viewer?.state === 'paused'
-          const desktopLabel = !canOpenTerminal(m)
-            ? '设备离线'
-            : connecting
-              ? '正在连接远程桌面'
-              : active
-                ? '切换到远程桌面'
-                : '远程桌面'
+          const desktopLabel = connecting
+            ? '正在连接远程桌面'
+            : active
+              ? '切换到远程桌面'
+              : '远程桌面'
           const children = tasks.filter((t) => t.machineId === m.id)
           const deviceMatch = filter([m.name, m.id, m.deviceCode].join(' '))
           if (!deviceMatch && !children.some(matchesTask)) return null
@@ -155,21 +156,20 @@ export function ProjectSidebar({
                   {local && <small className="device-badge">本机</small>}
                   {m.pending && <small className="device-badge">待关联</small>}
                 </button>
-                <ConnectionIndicator connection={connections?.get(m.id)} />
-                {!local && (
+                {!local && canOpenTerminal(m) && (
                   <button
                     className={'device-viewer' + (active ? ' active' : '')}
                     title={desktopLabel + ' · ' + m.name}
                     aria-label={m.name + ' 远程桌面'}
                     aria-busy={connecting}
-                    disabled={!canOpenTerminal(m) || connecting}
+                    disabled={connecting}
                     onClick={() => void openViewer(m)}
                   >
                     {connecting ? <LoaderCircle className="spin" /> : <MonitorPlay />}
                   </button>
                 )}
-                <i className={m.status} title={labels[m.status]} aria-label={labels[m.status]} />
                 <DeviceUsage machine={m} />
+                <ConnectionIndicator machine={m} connection={connections.paths?.get(m.id)} />
                 <button
                   className="device-add"
                   disabled={!canOpenTerminal(m)}

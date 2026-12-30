@@ -1,39 +1,85 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeftRight, Network } from 'lucide-react'
+import { ArrowLeftRight, LoaderCircle, Network, WifiOff } from 'lucide-react'
 import { canOpenTerminal, type DeviceConnection, type Machine } from '../../../../shared/api'
 
-// 两个设备列表共用一次本机查询，独立于账号刷新和目录预加载。
+const waitMs = 10_000
+type Snapshot = { scope?: string; paths: Map<string, DeviceConnection | number> }
+
+// 数字表示首次缺少路径时设定的截止时间。轮询失败时保留上一次有效快照。
+export function updatePaths(
+  previous: Snapshot,
+  scope: string | undefined,
+  ids: string[],
+  routes: DeviceConnection[] | undefined,
+  now: number,
+  retry = false
+): Snapshot {
+  const known = routes && new Map(routes.map((c) => [c.endpointId, c]))
+  const paths: Snapshot['paths'] = new Map()
+  for (const id of ids) {
+    const old = scope === previous.scope ? previous.paths.get(id) : undefined
+    const current = known?.get(id) ?? (!known && typeof old === 'object' ? old : undefined)
+    paths.set(id, current ?? (typeof old === 'number' && !retry ? old : now + waitMs))
+  }
+  return { scope, paths }
+}
+
+// 项目和文件视图共用本机连接快照。这里不发起连接，也不改变设备的操作权限。
 export function useConnections(machines: Machine[], scope?: string) {
-  const ids = machines.filter((m) => m.id !== 'local' && canOpenTerminal(m)).map((m) => m.id)
-  const key = ids.length ? JSON.stringify([scope, ids]) : ''
-  const [snapshot, set] = useState<{ key: string; routes: Map<string, DeviceConnection> }>()
+  const ids = machines
+    .filter((m) => m.id !== 'local' && canOpenTerminal(m))
+    .map((m) => m.id)
+    .sort()
+  const key = JSON.stringify(ids)
+  const [snapshot, set] = useState<Snapshot>({ paths: new Map() })
+  const [revision, restart] = useState(0)
   useEffect(() => {
-    if (!key) {
-      set(undefined)
-      return
-    }
     let live = true
     let timer: ReturnType<typeof setTimeout>
+    const now = Date.now()
+    set((prev) => updatePaths(prev, scope, ids, undefined, now))
     async function refresh() {
-      const connections = await window.desk.devices.connections().catch(() => [])
+      const routes = await window.desk.devices.connections().catch(() => undefined)
       if (!live) return
-      set({ key, routes: new Map(connections.map((c) => [c.endpointId, c])) })
+      const time = Date.now()
+      if (routes) set((prev) => updatePaths(prev, scope, ids, routes, time))
       timer = setTimeout(refresh, 3000)
     }
-    void refresh()
+    if (ids.length) void refresh()
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [key])
-  return snapshot?.key === key ? snapshot.routes : undefined
+  }, [key, scope, revision])
+  const retry = () => {
+    const now = Date.now()
+    set((prev) => updatePaths(prev, scope, ids, undefined, now, true))
+    restart((n) => n + 1)
+  }
+  return { paths: snapshot.scope === scope ? snapshot.paths : undefined, retry }
 }
 
-export function ConnectionIndicator({ connection }: { connection?: DeviceConnection }) {
-  if (!connection) return null
-  const { route, rttMs, lan } = connection
+export type Connections = ReturnType<typeof useConnections>
+export type ConnectionPath = DeviceConnection | number
+
+function describe(machine: Machine, path?: ConnectionPath) {
+  if (!canOpenTerminal(machine)) {
+    const label = machine.pending
+      ? '设备待关联'
+      : machine.status === 'unknown'
+        ? '设备状态未知'
+        : machine.status === 'unreachable'
+          ? '探测未响应'
+          : '设备离线'
+    return { state: 'offline', Icon: WifiOff, label }
+  }
+  if (typeof path !== 'object') {
+    if (path !== undefined && Date.now() >= path)
+      return { state: 'offline', Icon: WifiOff, label: '暂未建立连接，可点击设备重试' }
+    return { state: 'checking', Icon: LoaderCircle, label: '正在确认连接状态' }
+  }
+  const { route, rttMs, lan } = path
   const direct = route === 'direct'
-  const Icon = direct ? ArrowLeftRight : Network
   const label = [
     direct ? '直连（P2P）' : route === 'public' ? '公共中继（Relay）' : '自建中继（Relay）',
     direct && lan && '局域网',
@@ -41,9 +87,29 @@ export function ConnectionIndicator({ connection }: { connection?: DeviceConnect
   ]
     .filter(Boolean)
     .join(' · ')
+  return { state: route, Icon: direct ? ArrowLeftRight : Network, label }
+}
+
+export function ConnectionIndicator({
+  machine,
+  connection
+}: {
+  machine: Machine
+  connection?: ConnectionPath
+}) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (typeof connection !== 'number') return
+    const remaining = connection - Date.now()
+    if (remaining <= 0) return
+    const timer = setTimeout(() => tick((n) => n + 1), remaining)
+    return () => clearTimeout(timer)
+  }, [connection])
+  if (machine.id === 'local') return null
+  const { state, Icon, label } = describe(machine, connection)
   return (
-    <span className={'connection-indicator ' + route} role="img" title={label} aria-label={label}>
-      <Icon aria-hidden="true" />
+    <span className={'connection-indicator ' + state} role="img" title={label} aria-label={label}>
+      <Icon className={state === 'checking' ? 'spin' : undefined} aria-hidden="true" />
     </span>
   )
 }

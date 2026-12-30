@@ -255,11 +255,18 @@ aside header button,
 .connection-indicator.direct {
   color: #008765;
 }
+.connection-indicator.checking {
+  color: #3377bc;
+}
+.connection-indicator.offline {
+  color: #929292;
+}
 .connection-indicator svg {
   width: 14px;
   height: 14px;
 }
 .machine .device-viewer {
+  opacity: 0;
   padding: 4px;
   min-height: 24px;
   color: #737373;
@@ -276,10 +283,9 @@ aside header button,
   background: #0000000c;
   color: #222;
 }
-.machine > i {
-  margin-left: 8px;
-  width: 6px;
-  height: 6px;
+.machine:hover .device-viewer,
+.machine:focus-within .device-viewer {
+  opacity: 1;
 }
 i {
   display: inline-block;
@@ -296,7 +302,6 @@ i.unreachable {
   background: #d8a557;
 }
 .device-add {
-  opacity: 0;
   color: #8d8d8d;
   padding: 4px;
 }
@@ -304,9 +309,10 @@ i.unreachable {
   width: 14px;
   height: 14px;
 }
-.machine:hover .device-add,
-.machine:focus-within .device-add {
-  opacity: 1;
+.machine .device-add:hover:enabled,
+.machine .device-add:focus-visible {
+  background: #0000000c;
+  color: #222;
 }
 .children {
   margin: 3px 0 0 23px;
