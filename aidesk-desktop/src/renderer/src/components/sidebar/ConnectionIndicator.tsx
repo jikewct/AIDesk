@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeftRight, LoaderCircle, Network, WifiOff } from 'lucide-react'
+import { ArrowLeftRight, Link2Off, LoaderCircle, Network, WifiOff } from 'lucide-react'
 import { canOpenTerminal, type DeviceConnection, type Machine } from '../../../../shared/api'
 
 const waitMs = 10_000
@@ -63,6 +63,9 @@ export type Connections = ReturnType<typeof useConnections>
 export type ConnectionPath = DeviceConnection | number
 
 function describe(machine: Machine, path?: ConnectionPath) {
+  // 账号目录离线优先于旧路径。心跳只能证明设备报到，不能单独证明账号是否登录。
+  if (machine.status === 'offline' && !machine.pending)
+    return { state: 'offline', Icon: WifiOff, label: '设备离线 · 对方未登录或心跳超时' }
   if (!canOpenTerminal(machine)) {
     const label = machine.pending
       ? '设备待关联'
@@ -70,12 +73,12 @@ function describe(machine: Machine, path?: ConnectionPath) {
         ? '设备状态未知'
         : machine.status === 'unreachable'
           ? '探测未响应'
-          : '设备离线'
+          : '设备暂不可用'
     return { state: 'offline', Icon: WifiOff, label }
   }
   if (typeof path !== 'object') {
     if (path !== undefined && Date.now() >= path)
-      return { state: 'offline', Icon: WifiOff, label: '暂未建立连接，可点击设备重试' }
+      return { state: 'disconnected', Icon: Link2Off, label: '设备在线 · 未能建立连接，点击设备重试' }
     return { state: 'checking', Icon: LoaderCircle, label: '正在确认连接状态' }
   }
   const { route, rttMs, lan } = path

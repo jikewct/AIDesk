@@ -23,7 +23,8 @@ module.exports = async (app, page) => {
       { endpointId: 'windows', route: 'relay', lan: false, rttMs: 36 }
     ]
     const handlers = {
-      'devices:connections': () => connections,
+      // 即使路径快照仍有旧连接，设备目录的离线状态也优先。
+      'devices:connections': () => [...connections, { endpointId: 'offline', route: 'direct', lan: false }],
       'devices:list': () => ({
         machines: [
           { id: 'local', name: '本地机器', status: 'online' },
@@ -92,7 +93,9 @@ module.exports = async (app, page) => {
   assert.equal(await page.locator('[data-machine=local] .machine .connection-indicator').count(), 0)
   const row = (name) => project.filter({hasText:name})
   const offline = row('离线设备')
-  await offline.getByTitle('设备离线').waitFor()
+  const offlineLabel = '设备离线 · 对方未登录或心跳超时'
+  await offline.getByTitle(offlineLabel).waitFor()
+  assert.ok(await offline.locator('.connection-indicator.offline').isVisible())
   assert.ok(await offline.locator('.device-add').isDisabled())
   assert.equal(await offline.locator('.device-viewer').count(), 0)
   const waiting = row('无响应设备')
@@ -108,7 +111,9 @@ module.exports = async (app, page) => {
   assert.equal(await opacity('.device-usage'), '1')
   assert.equal(await opacity('.device-viewer'), '1')
   assert.deepEqual(await directRow.locator('.connection-indicator').boundingBox(),position)
-  await waiting.getByTitle('暂未建立连接，可点击设备重试').waitFor({timeout:12000})
+  await waiting.getByTitle('设备在线 · 未能建立连接，点击设备重试').waitFor({ timeout: 12000 })
+  assert.ok(await waiting.locator('.connection-indicator.disconnected').isVisible())
+  assert.ok(await waiting.locator('.device-add').isEnabled())
   assert.ok(await waiting.locator('.device-viewer').isEnabled())
   await page.getByTitle('刷新设备').click()
   await waiting.getByTitle('正在确认连接状态').waitFor()
@@ -118,6 +123,7 @@ module.exports = async (app, page) => {
   await page.locator('.view-switch').getByText('文件').click()
   const tree = page.locator('.device-branch')
   await tree.getByText('预加载设备').waitFor()
+  await tree.getByTitle(offlineLabel).waitFor()
   await tree.getByTitle(direct).hover()
   await tree.getByTitle(relay).waitFor()
   await app.evaluate(async () => {

@@ -258,7 +258,8 @@ aside header button,
 .connection-indicator.checking {
   color: #3377bc;
 }
-.connection-indicator.offline {
+.connection-indicator.offline,
+.connection-indicator.disconnected {
   color: #929292;
 }
 .connection-indicator svg {
