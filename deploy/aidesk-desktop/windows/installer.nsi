@@ -41,6 +41,8 @@ Var PreviousShortcut
 !define JOURNAL "Software\${PRODUCT}\PendingUpdate"
 !define RUNONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
+!include "runtime.nsh"
+
 ; 只清理注册表指向的上一次安装，不扫描其他版本或跟随目录联接。
 Function FindPreviousInstall
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
@@ -83,7 +85,17 @@ FunctionEnd
     IfErrors ${Prefix}waiting
     FileClose $2
     ClearErrors
+    IfFileExists "${Directory}\runtime\aidesk-runtime.exe" 0 ${Prefix}fixed
     FileOpen $2 "${Directory}\runtime\aidesk-runtime.exe" a
+    IfErrors ${Prefix}waiting
+    FileClose $2
+    ${Prefix}fixed:
+    !if "${Prefix}" == "pending"
+      ; 登录恢复时旧版可能已自启，等下一个 StopDesktop 请求它退出后再检查共享文件。
+      Goto ${Prefix}stopped
+    !endif
+    IfFileExists "${RUNTIME}" 0 ${Prefix}stopped
+    FileOpen $2 "${RUNTIME}" a
     IfErrors ${Prefix}waiting
     FileClose $2
     Goto ${Prefix}stopped
@@ -113,38 +125,97 @@ FunctionEnd
 !macroend
 
 Function ClearJournal
+  ; 先移除恢复标志，再删除备份。提交失败时仍可完整回退。
+  ClearErrors
+  DeleteRegValue HKCU "${JOURNAL}" "Target"
+  IfErrors failed
   DeleteRegValue HKCU "${RUNONCE}" "${PRODUCT}Recovery"
   DeleteRegKey HKCU "${JOURNAL}"
+  Delete "$INSTDIR\.runtime-backup"
   ClearErrors
+  failed:
 FunctionEnd
 
-; 试启动通过后才改写入口。切换期间断电时，由下次登录的同一安装器恢复旧入口。
+Function BeginUpgrade
+  ClearErrors
+  WriteRegStr HKCU "${JOURNAL}" "Directory" "$OldDir"
+  WriteRegStr HKCU "${JOURNAL}" "Version" "$OldVersion"
+  WriteRegStr HKCU "${JOURNAL}" "Login" "$PreviousLogin"
+  WriteRegStr HKCU "${JOURNAL}" "Shortcut" "$PreviousShortcut"
+  WriteRegStr HKCU "${JOURNAL}" "RuntimeHash" "$PreviousHash"
+  WriteRegStr HKCU "${RUNONCE}" "${PRODUCT}Recovery" '"$EXEPATH" /S /RECOVER'
+  IfErrors failed
+  WriteRegStr HKCU "${JOURNAL}" "Target" "$INSTDIR"
+  IfErrors failed
+  Return
+  failed:
+    DeleteRegValue HKCU "${RUNONCE}" "${PRODUCT}Recovery"
+    DeleteRegKey HKCU "${JOURNAL}"
+    SetErrors
+FunctionEnd
+
+; 试运行失败、切换入口失败和登录恢复共用同一条恢复路径。
 Function RestorePrevious
   ReadRegStr $OldDir HKCU "${JOURNAL}" "Directory"
   ReadRegStr $OldVersion HKCU "${JOURNAL}" "Version"
   ReadRegStr $PreviousLogin HKCU "${JOURNAL}" "Login"
   ReadRegStr $PreviousShortcut HKCU "${JOURNAL}" "Shortcut"
+  ReadRegStr $PreviousHash HKCU "${JOURNAL}" "RuntimeHash"
+  StrCmp $Retained 1 retry
+  Call RestoreRuntime
+  IfErrors retry
   ClearErrors
   !insertmacro RegisterInstall "$OldDir" "$OldVersion"
   ${If} $PreviousShortcut == 1
     CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$OldDir\AIDesk.exe"
+  ${ElseIf} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
+    Delete "$DESKTOP\${PRODUCT}.lnk"
   ${EndIf}
+  IfErrors retry
   !ifndef TEST_BUILD
     ${If} $PreviousLogin != ""
       WriteRegStr HKCU "${RUNKEY}" "${PRODUCT}" "$PreviousLogin"
+    ${Else}
+      ReadRegStr $0 HKCU "${RUNKEY}" "${PRODUCT}"
+      ClearErrors
+      ${If} $0 != ""
+        DeleteRegValue HKCU "${RUNKEY}" "${PRODUCT}"
+      ${EndIf}
     ${EndIf}
+    IfErrors retry
   !endif
-  IfErrors +2
-    Call ClearJournal
+  Call ClearJournal
+  IfErrors retry
+  Return
+  retry:
+    WriteRegStr HKCU "${RUNONCE}" "${PRODUCT}Recovery" '"$EXEPATH" /S /RECOVER'
+    MessageBox MB_ICONSTOP "暂时无法恢复旧版。已保留备份，请关闭占用程序后重新运行安装包或重新登录。" /SD IDOK
+    SetErrorLevel 8
+    Quit
+FunctionEnd
+
+Function RestartPrevious
+  SetOutPath "$OldDir"
+  ClearErrors
+  Exec '"$OldDir\AIDesk.exe" --update-rolled-back'
+  IfErrors 0 restarted
+    SetErrorLevel 8
+    Abort "旧版文件已保留，未能自动启动，请手动打开 AIDesk。"
+  restarted:
+  SetErrorLevel 6
+  Abort "更新未完成，已恢复原版本。"
 FunctionEnd
 
 Function Rollback
-  !insertmacro StopDesktop "$INSTDIR" trial
-  Call RestorePrevious
-  SetOutPath "$OldDir"
-  Exec '"$OldDir\AIDesk.exe" --update-rolled-back'
-  SetErrorLevel 6
-  Abort
+  ${If} $OldDir != ""
+    !insertmacro StopDesktop "$INSTDIR" trial
+    Call RestorePrevious
+    Call RestartPrevious
+  ${Else}
+    Call RestoreRuntime
+    SetErrorLevel 4
+    Abort "安装失败，请检查文件占用和写入权限。"
+  ${EndIf}
 FunctionEnd
 
 Function TrialLaunch
@@ -160,31 +231,20 @@ Function TrialLaunch
     IntCmp $1 0 failed failed waitReady
   ready:
     Delete "$INSTDIR\.update-ready"
-    ClearErrors
-    WriteRegStr HKCU "${JOURNAL}" "Directory" "$OldDir"
-    WriteRegStr HKCU "${JOURNAL}" "Version" "$OldVersion"
-    WriteRegStr HKCU "${JOURNAL}" "Login" "$PreviousLogin"
-    WriteRegStr HKCU "${JOURNAL}" "Shortcut" "$PreviousShortcut"
-    WriteRegStr HKCU "${JOURNAL}" "Target" "$INSTDIR"
-    WriteRegStr HKCU "${RUNONCE}" "${PRODUCT}Recovery" '"$EXEPATH" /S /RECOVER'
-    IfErrors failed
     Return
   failed:
-    !insertmacro StopDesktop "$INSTDIR" failedTrial
-    Call ClearJournal
-    SetOutPath "$OldDir"
-    Exec '"$OldDir\AIDesk.exe" --update-rolled-back'
-    SetErrorLevel 6
-    Abort
+    Call Rollback
 FunctionEnd
 
 Section "${PRODUCT} 主程序（必选）" Main
   SectionIn RO
   Call FindPreviousInstall
-  ${If} $Update == 1
-  ${AndIf} $OldDir == ""
-    SetErrorLevel 7
-    Abort
+  ${If} $OldDir == ""
+    ${If} $Update == 1
+    ${OrIf} $OldVersion != ""
+      SetErrorLevel 7
+      Abort "未能确认原安装目录，已停止升级。"
+    ${EndIf}
   ${EndIf}
   ; 直接创建独立目录，同版本重装也不覆盖已有文件。
   CreateDirectory "$LOCALAPPDATA\Programs"
@@ -218,20 +278,33 @@ Section "${PRODUCT} 主程序（必选）" Main
   installed:
   ${If} $OldDir != ""
     !insertmacro StopDesktop "$OldDir" old
+    ${If} $Retained == 1
+      Call RestartPrevious
+    ${EndIf}
   ${EndIf}
   SetOutPath "$INSTDIR"
-  ClearErrors
-  ${If} $Update == 1
+  Call PrepareRuntime
+  IfErrors prepareFailed
+  ${If} $OldDir != ""
+    Call BeginUpgrade
+    IfErrors prepareFailed
+  ${EndIf}
+  Call InstallRuntime
+  IfErrors rollback
+  ${If} $OldDir != ""
     Call TrialLaunch
   ${EndIf}
   ClearErrors
   !insertmacro RegisterInstall "$INSTDIR" "${VERSION}"
-  IfErrors 0 registered
-    ${If} $Update == 1
-      Call Rollback
+  IfErrors rollback registered
+  prepareFailed:
+    ${If} $OldDir != ""
+      Call RestartPrevious
     ${EndIf}
     SetErrorLevel 4
-    Abort "写入安装信息或开始菜单失败，已保留旧版。"
+    Abort "Runtime 校验或备份失败，未覆盖原文件。"
+  rollback:
+    Call Rollback
   registered:
 SectionEnd
 
@@ -264,14 +337,13 @@ Section -SwitchLaunchers
   !endif
   Goto switched
   switchFailed:
-    ${If} $Update == 1
-      Call Rollback
-    ${EndIf}
-    SetErrorLevel 4
-    Abort "更新启动入口失败，已保留旧版。"
+    Call Rollback
   switched:
-    ${If} $Update == 1
+    ${If} $OldDir != ""
       Call ClearJournal
+      IfErrors switchFailed
+    ${Else}
+      Delete "$INSTDIR\.runtime-backup"
     ${EndIf}
 SectionEnd
 
@@ -315,24 +387,39 @@ Function .onInit
   Pop $1
   StrCmp $1 183 0 +2
   Abort
-  ReadRegStr $OldVersion HKCU "${UNKEY}" "DisplayVersion"
+  ; 登录恢复或下次手动安装时，先处理未提交的升级，禁止覆盖尚未恢复的备份。
+  ReadRegStr $3 HKCU "${JOURNAL}" "Target"
+  ${If} $3 != ""
+    ReadRegStr $2 HKCU "${JOURNAL}" "Directory"
+    ReadRegStr $4 HKCU "${UNKEY}" "InstallLocation"
+    StrCmp $2 "" invalidRecovery
+    StrCmp $4 $3 recover
+    StrCmp $4 $2 0 invalidRecovery
+    recover:
+      IfFileExists "$2\AIDesk.exe" 0 invalidRecovery
+      StrCpy $INSTDIR $3
+      StrCpy $OldDir $2
+      !insertmacro StopDesktop "$INSTDIR" pending
+      !insertmacro StopDesktop "$OldDir" previous
+      Call RestorePrevious
+      StrCpy $Retained ""
+      StrCpy $OldDir ""
+      Goto recovered
+    invalidRecovery:
+      SetErrorLevel 8
+      Quit
+  ${EndIf}
+  recovered:
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/RECOVER" $1
   IfErrors normal
-    ReadRegStr $2 HKCU "${JOURNAL}" "Directory"
-    ReadRegStr $3 HKCU "${JOURNAL}" "Target"
-    ReadRegStr $4 HKCU "${UNKEY}" "InstallLocation"
-    StrCmp $2 "" finishRecovery
-    StrCmp $4 $3 recover
-    StrCmp $4 $2 0 finishRecovery
-    recover:
-      IfFileExists "$2\AIDesk.exe" 0 finishRecovery
-      Call RestorePrevious
-    finishRecovery:
-      SetErrorLevel 0
-      Quit
+    SetErrorLevel 0
+    Quit
   normal:
+  StrCpy $PreviousLogin ""
+  StrCpy $PreviousShortcut ""
+  ReadRegStr $OldVersion HKCU "${UNKEY}" "DisplayVersion"
   ClearErrors
   ${GetOptions} $0 "/UPDATE" $1
   IfErrors +2
@@ -377,6 +464,13 @@ Function .onInit
   !endif
 FunctionEnd
 
+Function un.onInit
+  System::Call 'kernel32::CreateMutexW(p0,i0,w "Local\${PRODUCT}Installer")p.r0 ?e'
+  Pop $1
+  StrCmp $1 183 0 +2
+  Abort
+FunctionEnd
+
 Section "Uninstall"
   ; 残留版本的卸载器不能移除当前版本的启动入口。
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
@@ -384,7 +478,15 @@ Section "Uninstall"
   Abort "此版本已不是当前安装版本。"
   IfFileExists "$INSTDIR\resources\aidesk-release.json" +2
   Abort
+  ReadRegStr $0 HKCU "${JOURNAL}" "Target"
+  StrCmp $0 "" +2
+  Abort "请先重新运行安装程序完成升级恢复。"
   !insertmacro StopDesktop "$INSTDIR" uninstall
+  ClearErrors
+  Delete "${RUNTIME}"
+  IfErrors 0 +2
+  Abort "无法移除 Runtime，请关闭占用程序后重试。"
+  RMDir "${RUNTIME_DIR}"
   SetOutPath "$TEMP"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"

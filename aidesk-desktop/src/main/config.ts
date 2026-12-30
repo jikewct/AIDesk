@@ -27,17 +27,25 @@ function setting<T>(value: T, from: ConfigSource): ConfigValue<T> {
   return Object.freeze({ value, from })
 }
 
-type Installation = { packaged: boolean; appPath: string; resourcesPath: string }
+type Installation = {
+  packaged: boolean
+  appPath: string
+  resourcesPath: string
+  windowsProduct?: 'AIDesk' | 'AIDeskTest'
+}
 
 function binary(app: Installation, env: NodeJS.ProcessEnv) {
   const name = process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'
   if (app.packaged) {
-    const path = resolve(
-      app.resourcesPath,
-      process.platform === 'darwin' ? '.' : process.platform === 'win32' ? '..' : '../..',
-      'runtime',
-      name
-    )
+    // Windows 安装版使用固定路径，便携版和开发版不共用安装版的 Runtime。
+    const path = app.windowsProduct
+      ? resolve(app.resourcesPath, '../..', app.windowsProduct + '-Runtime', 'aidesk-runtime.exe')
+      : resolve(
+          app.resourcesPath,
+          process.platform === 'darwin' ? '.' : process.platform === 'win32' ? '..' : '../..',
+          'runtime',
+          name
+        )
     if (!existsSync(path)) throw Error('缺少 Runtime 程序：' + path)
     return setting(path, 'packaged')
   }

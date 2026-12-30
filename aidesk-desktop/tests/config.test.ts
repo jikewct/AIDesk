@@ -77,3 +77,18 @@ test('packaged desktop resolves the bundled runtime and platform lifecycle and s
     true
   )
 })
+
+test('Windows installs share a stable Runtime across versions and isolate test builds', (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), 'aidesk-runtime-path-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const windowsProduct of ['AIDesk', 'AIDeskTest'] as const) {
+    const binary = resolve(root, windowsProduct + '-Runtime', 'aidesk-runtime.exe')
+    mkdirSync(resolve(binary, '..'))
+    writeFileSync(binary, '')
+    for (const suffix of ['0.1.3', '0.1.4_2']) {
+      const resourcesPath = resolve(root, windowsProduct + '_' + suffix, 'resources')
+      const app = { ...dev, packaged: true, resourcesPath, windowsProduct }
+      assert.equal(loadDesktopConfig(app, {}).host.runtimeBin.value, binary)
+    }
+  }
+})

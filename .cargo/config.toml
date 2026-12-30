@@ -1,0 +1,7 @@
+[build]
+rustflags = [
+    "-A", "dead_code",        # 未使用的函数、字段等
+    "-A", "unused_imports",   # 未使用的导入
+    "-A", "unused_variables", # 未使用的变量
+    "-A", "unused_mut",       # 多余的 mut
+]

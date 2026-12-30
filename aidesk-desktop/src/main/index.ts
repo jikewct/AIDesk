@@ -2,7 +2,7 @@ import { startLogging, stopLogging, log, logId } from './logging'
 import { loadDesktopConfig, diagnostics, compact } from './config'
 import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
-import { app, BrowserWindow, Menu, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { verifyWindowsInstall, confirmWindowsInstall } from './update-windows'
 import { bindTerminal } from './ipc/terminal'
@@ -39,7 +39,9 @@ const config = loadDesktopConfig(
   {
     packaged: app.isPackaged,
     appPath: app.getAppPath(),
-    resourcesPath: process.resourcesPath
+    resourcesPath: process.resourcesPath,
+    windowsProduct:
+      process.platform === 'win32' && release ? (release.test ? 'AIDeskTest' : 'AIDesk') : undefined
   },
   process.env
 )
@@ -192,9 +194,18 @@ app.whenReady().then(async () => {
       'quit',
       registerTray(client.dataDir, () => app.quit())
     )
+    if (process.platform === 'win32' && release) {
+      try {
+        await verifyWindowsInstall(release, runtimeBin, !!trial)
+      } catch {
+        log('desktop.install_verification_failed', {}, 'ERROR')
+        if (!trial && showRequested)
+          dialog.showErrorBox('AIDesk', '安装文件校验失败，请重新运行安装程序恢复。')
+        return app.quit()
+      }
+    }
     supervisor = startTray(config, client, showMainWindow, release)
     try {
-      if (trial && release) await verifyWindowsInstall(release)
       await supervisor.host.refresh()
       trialReady = true
       if (release && process.argv.includes('--update-rolled-back'))
