@@ -65,7 +65,7 @@ export function TabBar({
           <PanelRight />
         </button>
       )}
-      <button title="打开终端设置" onClick={settings}>
+      <button title="打开设置" onClick={settings}>
         <Settings />
       </button>
     </header>

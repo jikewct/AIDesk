@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, RotateCcw, Search, SquareTerminal, X } from 'lucide-react'
-import { defaults, terminalOptions, useTerminalSettings } from '../../../store/terminal-settings'
-import './terminal-settings.css'
+import {
+  ArrowLeft,
+  ChevronRight,
+  RotateCcw,
+  Search,
+  Settings,
+  SquareTerminal,
+  X
+} from 'lucide-react'
+import { defaults, terminalOptions, useTerminalSettings } from '../../store/terminal-settings'
+import { version } from '../../../../../package.json'
+import './settings.css'
 
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -98,7 +107,7 @@ function Slider({
   )
 }
 function SoftwareUpdate() {
-  const [status, setStatus] = useState<import('../../../../../shared/api').UpdateStatus>()
+  const [status, setStatus] = useState<import('../../../../shared/api').UpdateStatus>()
   useEffect(() => {
     const refresh = () => void window.desk.softwareUpdate!('status').then(setStatus)
     refresh()
@@ -154,7 +163,7 @@ function WindowsService() {
   )
 }
 
-export function TerminalSettings({ close }: { close: () => void }) {
+export function SettingsDialog({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [query, search] = useState('')
   const [shells, setShells] = useState<{ system: string; choices: string[] }>()
@@ -166,7 +175,7 @@ export function TerminalSettings({ close }: { close: () => void }) {
     window.desk.shells().then(setShells)
     return () => node.close()
   }, [])
-  const groups = [
+  const terminalGroups = [
     {
       title: '终端 Shell',
       hint: '选择新建本地终端使用的 Shell。远端终端沿用远端机器的配置。',
@@ -384,17 +393,25 @@ export function TerminalSettings({ close }: { close: () => void }) {
           />
         </>
       )
+    }
+  ]
+  const generalGroups = [
+    {
+      title: '软件更新',
+      hint: window.desk.softwareUpdate
+        ? '自动下载新版本，确认后重启安装。'
+        : '当前构建不支持在线更新。',
+      keywords: '检查更新 版本 下载',
+      body: window.desk.softwareUpdate ? (
+        <SoftwareUpdate />
+      ) : (
+        <Row title={'当前版本 ' + version}>
+          <div className="segments">
+            <button disabled>检查更新</button>
+          </div>
+        </Row>
+      )
     },
-    ...(window.desk.softwareUpdate
-      ? [
-          {
-            title: '软件更新',
-            hint: '自动下载新版本，确认后重启安装。',
-            keywords: '检查更新 版本 下载',
-            body: <SoftwareUpdate />
-          }
-        ]
-      : []),
     ...(window.desk.windowsService
       ? [
           {
@@ -405,11 +422,26 @@ export function TerminalSettings({ close }: { close: () => void }) {
           }
         ]
       : [])
-  ].filter((g) =>
-    (g.title + ' ' + g.hint + ' ' + g.keywords).toLowerCase().includes(query.trim().toLowerCase())
-  )
+  ]
+  const [page, setPage] = useState('通用')
+  const keyword = query.trim().toLowerCase()
+  const heading = keyword ? '搜索结果' : page
+  const groups = keyword
+    ? [...generalGroups, ...terminalGroups].filter((group) =>
+        [group.title, group.hint, group.keywords].join(' ').toLowerCase().includes(keyword)
+      )
+    : page === '通用'
+      ? generalGroups
+      : terminalGroups
+
+  function openPage(name: string) {
+    search('')
+    setPage(name)
+    dialog.current?.querySelector('article')?.scrollTo(0, 0)
+  }
+
   return (
-    <dialog className="terminal-settings" ref={dialog} aria-label="终端设置" onCancel={close}>
+    <dialog className="settings-dialog" ref={dialog} aria-label="设置" onCancel={close}>
       <nav>
         <header className="titlebar-left" />
         <button onClick={close}>
@@ -420,14 +452,12 @@ export function TerminalSettings({ close }: { close: () => void }) {
           <Search />
           <input placeholder="搜索设置" value={query} onChange={(e) => search(e.target.value)} />
         </label>
+        <button aria-pressed={heading === '通用'} onClick={() => openPage('通用')}>
+          <Settings />
+          通用
+        </button>
         <small>工作区</small>
-        <button
-          className="selected"
-          onClick={() => {
-            search('')
-            dialog.current?.querySelector('article')?.scrollTo(0, 0)
-          }}
-        >
+        <button aria-pressed={heading === '终端'} onClick={() => openPage('终端')}>
           <SquareTerminal />
           终端
         </button>
@@ -436,7 +466,7 @@ export function TerminalSettings({ close }: { close: () => void }) {
         <header className="titlebar">
           设置
           <ChevronRight />
-          <strong>终端</strong>
+          <strong>{heading}</strong>
           <button onClick={close} title="关闭设置">
             <X />
           </button>
@@ -444,13 +474,15 @@ export function TerminalSettings({ close }: { close: () => void }) {
         <article className="scrollbar-sleek">
           <div className="pref-content">
             <div className="pref-heading">
-              <h1>终端</h1>
-              <button className="reset" onClick={() => update(defaults)}>
-                <RotateCcw />
-                恢复默认设置
-              </button>
+              <h1>{heading}</h1>
+              {heading === '终端' && (
+                <button className="reset" onClick={() => update(defaults)}>
+                  <RotateCcw />
+                  恢复默认设置
+                </button>
+              )}
             </div>
-            <p>更改自动保存到本机。</p>
+            {heading === '终端' && <p>更改自动保存到本机。</p>}
             {groups.map((g) => (
               <section key={g.title}>
                 <h3>{g.title}</h3>

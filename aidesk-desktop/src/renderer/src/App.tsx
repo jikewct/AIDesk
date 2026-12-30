@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { TerminalSettings } from './components/settings/terminal/TerminalSettings'
+import { SettingsDialog } from './components/settings/SettingsDialog'
 import { useDesk, type WorkspaceView } from './store/workspace'
 import { useConnections } from './components/sidebar/ConnectionIndicator'
 import {
@@ -47,7 +47,7 @@ export function App() {
         <FileWorkspace connections={connections} settings={() => showSettings(true)} />
       )}
       {settings && (
-        <TerminalSettings
+        <SettingsDialog
           close={() => {
             showSettings(false)
             requestAnimationFrame(() =>

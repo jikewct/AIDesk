@@ -66,7 +66,7 @@ export function Sidebar({
       {active && (
         <div className="sidebar-footer">
           <AccountButton />
-          <button title="终端设置" onClick={settings}>
+          <button title="设置" onClick={settings}>
             <Settings />
           </button>
         </div>

@@ -1,4 +1,4 @@
-dialog.terminal-settings {
+dialog.settings-dialog {
   margin: 0;
   padding: 0;
   width: 100vw;
@@ -11,24 +11,27 @@ dialog.terminal-settings {
   color: #181818;
   font: inherit;
 }
-.terminal-settings[open] {
+.settings-dialog[open] {
   display: grid;
   grid-template-columns: clamp(200px, 21vw, 260px) 1fr;
 }
-.terminal-settings nav {
+.settings-dialog nav {
   padding: 0 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.terminal-settings nav > button {
+.settings-dialog nav > button {
   justify-content: flex-start;
   padding: 8px 12px;
 }
-.terminal-settings nav small {
+.settings-dialog nav button[aria-pressed='true'] {
+  background: #e5e5e5;
+}
+.settings-dialog nav small {
   margin: 18px 10px 2px;
 }
-.terminal-settings .search {
+.settings-dialog .search {
   margin: 6px 0;
   background: white;
   border: 1px solid #ddd;

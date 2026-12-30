@@ -46,7 +46,7 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 在 Windows x64 上执行 `npm run package:installer`。它会先构建 Release 免安装目录，再生成 `dist/win-x64/AIDesk-Setup-<版本>-x64.exe` 和 `latest-win-x64.json`。首次构建需下载校验过的 NSIS 编译器。只要免安装目录时继续使用 `npm run package`。
 
 - 将一个 Setup EXE 交给用户即可。双击默认安装到 `%LOCALAPPDATA%\Programs\AIDesk_<版本>`（如 `AIDesk_0.1.0`），创建开始菜单项，可选择桌面快捷方式、登录时后台启动和 Windows 桌面服务。后两项首次安装默认关闭。
-- 只有选择安装或更新 Helper 时请求 UAC。取消授权仍保留主程序。服务与随包 Runtime 一致时跳过重复安装。安装后也可从设置中的“Windows 远程控制”查询服务状态和协议版本、安装、更新或卸载服务。
+- 只有选择安装或更新 Helper 时请求 UAC。取消授权仍保留主程序。服务与随包 Runtime 一致时跳过重复安装。安装后也可从“设置 → 通用 → Windows 远程控制”查询服务状态和协议版本、安装、更新或卸载服务。
 - 双击新版安装包可离线升级。安装器直接解压到独立的版本目录，若目录已存在则追加 `_2`、`_3` 等序号。解压成功后请求旧桌面端及其管理的 Host 退出，更新开始菜单、桌面快捷方式、登录启动项和卸载信息，保留用户数据。发现更高版本时拒绝降级。退出或升级会中断远控和终端连接。
 - 在 Windows “已安装的应用”中卸载会移除安装目录、快捷方式和该应用的启动项。账号、设备身份、项目、偏好及机器级 Helper 保留。若要移除 Helper，先在设置中卸载它。请勿把个人文件放在程序目录。
 
@@ -61,6 +61,8 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 试运行成功后安装器在 HKCU 的 `Software\AIDesk\PendingUpdate` 记录上一次安装位置、版本、桌面快捷方式和自启动状态，临时登记 RunOnce 恢复命令。切换失败时恢复旧入口并重开旧版。如果切换中断，下次登录由缓存的原安装包执行 `/S /RECOVER` 恢复入口，恢复前不要删除下载缓存。切换完成后清除恢复记录，再尝试清理旧目录。回滚仅恢复程序和入口，不还原用户数据，数据格式变更要保证向后兼容。手动安装仍使用普通向导。
 
 ## 双源更新
+
+支持在线更新的安装版可在“设置 → 通用 → 软件更新”查看当前版本和检查更新。
 
 1. Windows 本地第一次构建安装版会在 `%USERPROFILE%\.aidesk-build\AIDesk-release.pem` 生成 Ed25519 发布私钥。妥善离线备份，严禁提交或随包分发。换机或在 CI 发布时通过 `AIDESK_UPDATE_KEY` 指向同一私钥文件。更换密钥后，旧客户端只接受由旧密钥签名的更新，需手动重新安装才能改信新密钥。
 2. 提升 `aidesk-desktop/package.json` 的三段数字版本并同步锁文件，运行 `npm run package:installer`。仅使用 ECS 时直接按下文“仅发布到 ECS”操作。若也要手动发布到 GitHub，在 `jikewct/AIDesk` 创建标签为 `v<版本>` 的稳定版 Release，将相同版本的各平台产物上传到同一个 Release，设为 Latest。Windows 上传 Setup EXE 和 `latest-win-x64.json`，Mac 上传各自的 DMG 和 `latest-mac-arm64.json` 或 `latest-mac-x64.json`。每个平台和架构必须沿用其旧版信任的密钥。不要改名或修改 EXE。构建命令不会自动发布。
