@@ -77,19 +77,12 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 
 ### 仅发布到 ECS
 
-在 Windows x64 或 Mac 构建机上配置好 SSH 别名 `ali_66` 和 scp，使用原有发布密钥。从仓库根目录执行 `npm run release -- patch`，自动更新桌面版本和根锁文件，构建正式安装包并仅发布当前平台到 ECS。不创建 Git 提交或标签。
+在 Windows x64 或 Mac 构建机上配置好 SSH 别名 `ali_66` 和 scp，使用原有发布密钥。从仓库根目录执行 `npm run release -- 0.1.6`，手动指定高于该平台线上版本的版本号。版本只写入构建产物和签名清单，不修改仓库的 package.json 和锁文件。其他平台可在各自构建机上指定相同版本。
 
-| 参数（任选一个） | 当前版本 0.1.0 时的结果 |
-| --- | --- |
-| `patch` | 0.1.1 |
-| `minor` | 0.2.0 |
-| `major` | 1.0.0 |
-| `0.1.5` | 0.1.5，指定版本须高于当前版本 |
-
-构建失败会恢复版本文件。若发布失败，保留版本和原安装包，解决问题后只运行 `npm run release:ecs` 重试。其他平台要发同一个版本时，同步版本文件后在目标机器上执行以下两条命令，无需再次升版。
+也可以分两步执行。上传失败时只重试第二条命令，版本从已验签的清单读取。
 
 ```sh
-npm run package:installer
+npm run package:installer -- 0.1.6
 npm run release:ecs
 ```
 
@@ -101,9 +94,9 @@ npm run release:ecs
 
 ### 一键发布
 
-以下双源发布使用同一提交生成的 Windows x64、macOS arm64 和 macOS x64 安装包及签名清单。先更新 `aidesk-desktop/package.json` 和根锁文件中的版本号，推送到 `main`。GitHub 仓库的 Release 附件需可匿名下载。不要将签名私钥、P12 或 SSH 私钥放入仓库、产物或日志。
+以下双源发布使用同一提交生成的 Windows x64、macOS arm64 和 macOS x64 安装包及签名清单。先将待发布的代码推送到 `main`。GitHub 仓库的 Release 附件需可匿名下载。不要将签名私钥、P12 或 SSH 私钥放入仓库、产物或日志。
 
-**GitHub Actions** 打开 `Desktop release`，填写与 main 一致的版本和可选更新说明。默认仅执行验收、正式构建和验签。勾选发布后才会写入 GitHub Releases 和 ECS。配置 GitHub CLI 后，也可以从仓库根目录运行 `npm run release:ci` 直接触发正式流程，使用远程 main 的代码和本机 package.json 的版本号，可用 `AIDESK_RELEASE_NOTES` 传入说明。命令提交后在 Actions 查看结果。建议限制以下两个环境仅允许 main 部署。
+**GitHub Actions** 打开 `Desktop release`，填写本次构建的版本和可选更新说明。默认仅执行验收、正式构建和验签。勾选发布后才会写入 GitHub Releases 和 ECS。配置 GitHub CLI 后，也可以从仓库根目录运行 `npm run release:ci -- 0.1.6` 直接触发正式流程，使用远程 main 的代码和命令指定的版本号，可用 `AIDESK_RELEASE_NOTES` 传入说明。命令提交后在 Actions 查看结果。建议限制以下两个环境仅允许 main 部署。
 
 | GitHub 配置位置 | 配置项 | 用途 |
 | --- | --- | --- |
@@ -116,27 +109,6 @@ npm run release:ecs
 | 环境 `desktop-production` Secrets | `AIDESK_ECS_SSH_KEY`、`AIDESK_ECS_KNOWN_HOSTS` | 专用 SSH 私钥和已核验的 47.122.109.66 主机公钥记录（known_hosts 格式） |
 
 工作流仅给最终发布任务授予仓库写权限。若使用已有 Mac 自签名证书，仍仅适用于内部验证。该工作流不会自动取得 Apple 公证凭据，需公证时按上文在配置好 notarytool 的机器上构建后走本地发布。构建产物在 Actions 保留 7 天。
-
-### 一键发布到ECS：
-
-```bash
-npm run release -- patch
-```
-
-自动完成升级版本号、打包、验签、发布到 ECS。
-
-| 命令 | 版本变化 |
-|---|---|
-| `npm run release -- patch` | 0.1.0 → 0.1.1 |
-| `npm run release -- minor` | 0.1.0 → 0.2.0 |
-| `npm run release -- major` | 0.1.0 → 1.0.0 |
-| `npm run release -- 0.1.5` | 指定为 0.1.5 |
-
-- 打包失败自动恢复版本号。
-- 上传失败保留安装包，执行 `npm run release:ecs` 即可重试。
-- 仅发布当前平台，不涉及 GitHub。
-
-全仓测试及隔离发版演练均通过。当前版本仍为 `0.1.0`，未实际发布。
 
 **本地发布** 需要 GitHub CLI 登录、SSH 别名 `ali_66`、scp 和三个平台的正式产物。分别放在 `dist/win-x64/`、`dist/mac-arm64/` 和 `dist/mac-x64/`，也可用 `AIDESK_DIST_DIR` 替换 dist。默认从本机发布私钥推导验签公钥，可改用环境变量 `AIDESK_UPDATE_PUBLIC_KEY` 或按平台指定 `AIDESK_UPDATE_PUBLIC_KEY_WIN_X64`、`AIDESK_UPDATE_PUBLIC_KEY_MAC_ARM64` 和 `AIDESK_UPDATE_PUBLIC_KEY_MAC_X64`。在对应的已推送提交上运行以下命令。
 

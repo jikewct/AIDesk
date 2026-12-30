@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { validateReleaseVersion } from './release.mjs'
 import { readManifest, verifyDownload } from '../aidesk-desktop/src/main/releases.ts'
 
 const repo = 'jikewct/AIDesk'
@@ -43,7 +44,10 @@ export async function collectRelease(root, version, platforms = targets, trust =
       bytes.toString(),
       target
     )
-    if (!release || release.version !== version) throw Error('版本不一致 ' + target)
+    // 单独重试时从已验签的清单读取版本，多平台产物必须一致。
+    if (!release) throw Error('版本无效 ' + target)
+    version ??= release.version
+    if (release.version !== version) throw Error('版本不一致 ' + target)
     await verifyDownload({ ...release, path: join(dir, release.file) })
     items.push({ ...release, target, dir, manifest, manifestHash: hash(bytes) })
   }
@@ -201,8 +205,9 @@ export async function publish(plan, { ecsOnly = false, execute = run, verify = p
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
-  const { version } = JSON.parse(readFileSync('aidesk-desktop/package.json', 'utf8'))
-  if (args.length === 1 && args[0] === '--ci') {
+  if (args[0] === '--ci') {
+    if (args.length !== 2) throw Error('用法：npm run release:ci -- 0.1.6')
+    const version = validateReleaseVersion(args[1])
     const notes = process.env.AIDESK_RELEASE_NOTES || ''
     if (notes.length > 1000) throw Error('更新说明最多 1000 个字符')
     console.log(
@@ -226,9 +231,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const plan = await collectRelease(
     resolve(process.env.AIDESK_DIST_DIR || 'dist'),
-    version,
+    process.env.AIDESK_RELEASE_VERSION,
     target && target !== 'all' ? [target] : targets
   )
-  console.log('正式产物验签通过', version, plan.items.map((item) => item.target).join(', '))
+  console.log('正式产物验签通过', plan.version, plan.items.map((item) => item.target).join(', '))
   if (args[0] !== '--check') await publish(plan, { ecsOnly })
 }

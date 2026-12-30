@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { nextVersion } from '../../scripts/release-ecs.mjs'
+import { validateReleaseVersion } from '../../scripts/release.mjs'
 import {
   collectRelease,
   validateAssets,
@@ -223,12 +223,11 @@ test('ECS 单端发布只使用 SSH 和 SCP，公网校验失败不切换清单'
   assert.deepEqual(events, ['mkdir', 'upload', 'stage', 'asset', 'activate', 'manifest', 'find'])
 })
 
-test('ECS 一键发布支持三种递增和指定版本，拒绝降级、同版本和溢出', () => {
-  assert.equal(nextVersion('0.1.9', 'patch'), '0.1.10')
-  assert.equal(nextVersion('0.1.9', 'minor'), '0.2.0')
-  assert.equal(nextVersion('0.1.9', 'major'), '1.0.0')
-  assert.equal(nextVersion('0.1.9', '0.1.15'), '0.1.15')
-  for (const input of ['0.1.9', '0.0.99', '01.2.3', 'v1.0.0', '1.0.65536', 'latest'])
-    assert.throws(() => nextVersion('0.1.9', input))
-  assert.throws(() => nextVersion('1.1.65535', 'patch'))
+test('手动指定构建版本，重试时从签名清单读取版本', async (t) => {
+  assert.equal(validateReleaseVersion('0.1.15'), '0.1.15')
+  for (const input of ['patch', 'minor', 'major', '01.2.3', 'v1.0.0', '1.0.65536', 'latest'])
+    assert.throws(() => validateReleaseVersion(input))
+  const root = temporary(t)
+  await generate(root, '0.1.15')
+  assert.equal((await collectRelease(root, undefined, targets, trust)).version, '0.1.15')
 })

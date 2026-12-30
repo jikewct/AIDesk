@@ -1,6 +1,7 @@
 import { packager } from '@electron/packager'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
+import { validateReleaseVersion } from './release.mjs'
 import { prepareMacApp, buildDmg } from './macos/installer.mjs'
 import { createRequire } from 'node:module'
 import {
@@ -62,7 +63,8 @@ export async function packageDesktop(runtime, buildUI, installer = false) {
   const bundle = join(work, mac ? 'AIDesk.app' : 'AIDesk')
   try {
     await buildUI(join(app, 'out'))
-    const { name, productName, version, main } = require('./package.json')
+    const { name, productName, version: defaultVersion, main } = require('./package.json')
+    const version = validateReleaseVersion(process.env.AIDESK_RELEASE_VERSION ?? defaultVersion)
     writeFileSync(join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))
     stagePty(app)
     const electronVersion = require('electron/package.json').version
@@ -70,6 +72,8 @@ export async function packageDesktop(runtime, buildUI, installer = false) {
     const [desktop] = await packager({
       dir: app,
       name: productName,
+      appVersion: version,
+      buildVersion: version,
       icon: resolve('aidesk-desktop/assets/AIDesk.' + (mac ? 'icns' : 'ico')),
       out: join(work, 'packaged'),
       appBundleId: 'com.aidesk.desktop',

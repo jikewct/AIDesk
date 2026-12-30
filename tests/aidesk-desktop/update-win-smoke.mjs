@@ -21,7 +21,10 @@ import { buildInstaller } from '../../scripts/windows/installer.mjs'
 
 assert.equal(process.platform, 'win32')
 const output = resolve(process.env.AIDESK_DIST_DIR || 'dist', 'win-x64')
-const version = JSON.parse(readFileSync('aidesk-desktop/package.json', 'utf8')).version
+const manifest = JSON.parse(readFileSync(join(output, 'latest-win-x64.json'), 'utf8'))
+const { version, product } = JSON.parse(manifest.payload)
+assert.equal(product, 'AIDeskTest')
+assert.match(version, /^\d{1,5}\.\d{1,5}\.\d{1,5}$/)
 const setup = (v) => 'AIDeskTest-Setup-' + v + '-x64.exe'
 const profile = join(process.env.APPDATA, 'AIDeskTest')
 const programs = join(process.env.LOCALAPPDATA, 'Programs')
@@ -57,10 +60,6 @@ assert.equal(
   ''
 )
 for (const folder of ['DesktopDirectory', 'Programs']) assert.equal(shortcut(folder), '')
-assert.equal(
-  JSON.parse(JSON.parse(readFileSync(join(output, 'latest-win-x64.json'), 'utf8')).payload).product,
-  'AIDeskTest'
-)
 const root = mkdtempSync(join(tmpdir(), 'aidesk-win-upgrade-'))
 const env = { ...process.env, AIDESK_TEST_SECONDARY_DISPLAY: '1' }
 delete env.AIDESK_TEST_FEED

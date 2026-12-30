@@ -9,11 +9,20 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 
+export function validateReleaseVersion(version) {
+  if (
+    typeof version !== 'string' ||
+    !/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(version) ||
+    version.split('.').some((n) => Number(n) > 65535)
+  )
+    throw Error('请指定三段数字版本号，例如 0.1.6，每段不能超过 65535')
+  return version
+}
+
 export function createRelease(version) {
+  validateReleaseVersion(version)
   const test = process.env.AIDESK_INSTALLER_TEST === '1'
   const name = test ? 'AIDeskTest' : 'AIDesk'
-  if (!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) || version.split('.').some((n) => +n > 65535))
-    throw Error('需要三段数字版本号')
   const keyFile =
     process.env.AIDESK_UPDATE_KEY || join(homedir(), '.aidesk-build', name + '-release.pem')
   if (!existsSync(keyFile)) {

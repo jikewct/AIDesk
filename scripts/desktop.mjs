@@ -1,3 +1,4 @@
+import { validateReleaseVersion } from './release.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
@@ -61,9 +62,13 @@ if (mode === 'helper:install' && process.platform !== 'win32') {
   process.exit(1)
 }
 if (mode === 'package' || mode === 'installer') {
+  if (mode === 'installer' && process.argv[3] && process.argv[3] !== process.platform) {
+    if (process.argv.length !== 4) throw Error('用法：npm run package:installer -- 0.1.6')
+    process.env.AIDESK_RELEASE_VERSION = validateReleaseVersion(process.argv[3])
+  }
   const supported = process.platform === 'darwin' ? ['arm64', 'x64'] : ['x64']
   if (!['darwin', 'win32'].includes(process.platform) || !supported.includes(process.arch) ||
-      (process.argv[3] && process.argv[3] !== process.platform))
+      (mode === 'package' && process.argv[3] && process.argv[3] !== process.platform))
     throw Error('请在目标 macOS (arm64/x64) 或 Windows (x64) 机器上打包')
 }
 const executable =

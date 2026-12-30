@@ -64,10 +64,10 @@ npm run dev
 | `npm run build` | 构建带 desktop 功能的 Runtime、SDK 和 Electron 应用 |
 | `npm run build:runtime`、`npm run build:ui`、`npm run build:sdk` | 分别构建，UI 会先构建 SDK |
 | `npm run package:installer` | [构建 macOS DMG 或 Windows 安装程序、独立应用及签名更新清单](docs/aidesk-desktop/deployment.md) |
-| `npm run release -- patch` | 升级桌面版本、构建安装包并发布到 ECS，可传 `minor`、`major` 或指定版本 |
+| `npm run release -- 0.1.6` | 按指定版本构建当前平台安装包并发布到 ECS |
 | `npm run release:ecs` | [仅发布当前平台的正式安装包和签名清单到阿里云 ECS](docs/aidesk-desktop/deployment.md#仅发布到-ecs) |
 | `npm run release:check` | 离线校验三个平台的正式安装包、版本和签名 |
-| `npm run release:ci` | [触发 main 分支的正式构建和双源发布](docs/aidesk-desktop/deployment.md#一键发布) |
+| `npm run release:ci -- 0.1.6` | [触发 main 分支的正式构建和双源发布](docs/aidesk-desktop/deployment.md#一键发布) |
 | `npm run release:publish` | 将本地已构建的全套正式产物发布到 GitHub Releases 和 ECS |
 | `npm run package`、`npm run smoke:packaged` | [构建并验证 macOS 应用或 Windows 免安装目录](docs/aidesk-desktop/deployment.md) |
 | `npm run build:desktop` | 单独构建桌面应用及 SDK，与 `build:ui` 等价 |

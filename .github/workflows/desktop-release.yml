@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '与 aidesk-desktop/package.json 一致的版本号，例 0.2.0'
+        description: '本次构建版本号，例如 0.2.0'
         required: true
         type: string
       notes:
@@ -14,6 +14,8 @@ on:
         description: '正式发布到 GitHub 和 ECS（关闭时仅构建和验签）'
         type: boolean
         default: false
+env:
+  AIDESK_RELEASE_VERSION: ${{ inputs.version }}
 permissions:
   contents: read
 concurrency:
@@ -26,9 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: node -e "if (require('./aidesk-desktop/package.json').version !== process.env.VERSION) throw Error('版本号不一致')"
+        run: node --input-type=module -e "import { validateReleaseVersion } from './scripts/release.mjs'; validateReleaseVersion(process.env.AIDESK_RELEASE_VERSION)"
   acceptance:
     needs: validate
     uses: ./.github/workflows/desktop-package.yml
