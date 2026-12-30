@@ -74,6 +74,7 @@ export async function packageDesktop(runtime, buildUI, installer = false) {
       name: productName,
       appVersion: version,
       buildVersion: version,
+      win32metadata: mac ? undefined : { CompanyName: productName },
       icon: resolve('aidesk-desktop/assets/AIDesk.' + (mac ? 'icns' : 'ico')),
       out: join(work, 'packaged'),
       appBundleId: 'com.aidesk.desktop',
