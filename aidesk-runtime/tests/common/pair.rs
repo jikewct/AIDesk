@@ -110,6 +110,7 @@ pub async fn controller_with_target(
     local["device_code"] = json!("0123456788");
     local["id"] = json!("1");
     let page = json!({"devices":[local,device],"next_cursor":null});
+    let outage = path.join("directory-unavailable");
     let app = Router::new()
         .merge(crate::common::enrollment::routes(local))
         .route(
@@ -117,7 +118,12 @@ pub async fn controller_with_target(
             axum::routing::post(|| async { Json(()) }),
         )
         .route("/api/v1/auth/me", get(move || async move { Json(user) }))
-        .route("/api/v1/devices", get(move || async move { Json(page) }))
+        .route("/api/v1/devices", get(move || async move {
+            if outage.exists() {
+                return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Ok(Json(page))
+        }))
         .route(
             "/api/v1/devices/0123456789",
             get(move || async move { Json(device) }),

@@ -67,6 +67,7 @@ test('本机和远端按方向调用 Runtime，出错不覆盖', async (t) => {
   const source = { machineId: 'local', path, name: 'file' }
   const target = { machineId: 'remote', path: dest }
   await writeFile(join(path, 'file'), 'abc')
+  let paused = false
   const calls: boolean[] = []
   const remote = {
     files: {
@@ -83,18 +84,24 @@ test('本机和远端按方向调用 Runtime，出错不覆盖', async (t) => {
       calls.push(upload)
       if (calls.length === 3) throw Error('断开')
       await cp(upload ? local : peer, upload ? peer : local)
+      if (calls.length === 1) paused = true
     }
   } as unknown as RuntimeDevice
   const job: Transfer = { id: 'test', state: '传输中', bytes: 0, move: false, source, target }
   const run = (j: Transfer) =>
     transfer(
       j,
-      () => remote,
+      () => {
+        if (!paused) return remote
+        paused = false
+        return undefined
+      },
       new AbortController().signal,
       async () => 'replace',
       () => {}
     )
   await run(job)
+  assert.equal(paused, false)
   await run({ ...job, source: { ...target, name: 'file' }, target: source })
   await writeFile(join(path, 'file'), 'new')
   await assert.rejects(run(job), /断开/)

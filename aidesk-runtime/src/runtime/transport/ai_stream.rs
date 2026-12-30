@@ -247,12 +247,16 @@ async fn serve_ai_session(
     use crate::permission_service::{PermissionRequest, Subject};
     let subject = Subject::from_peer(peer_endpoint_id.as_deref());
     let connection_permission = ipc_permission("ai.connect").context("unregistered AI handshake")?;
+    let revocation = match peer_endpoint_id.as_deref() {
+        Some(peer) => runtime_api.device_manager.account_revocation(peer),
+        None => Some(CancellationToken::new()),
+    };
     let auth = || {
         runtime_api
             .permission_service
             .check(PermissionRequest::new(&subject, connection_permission))
     };
-    if !auth() {
+    if revocation.is_none() || !auth() {
         tracing::warn!(error_code = "forbidden", "ai.access_denied");
         write_ai_frame(
             &mut ai_stream,
@@ -293,16 +297,10 @@ async fn serve_ai_session(
     .await?;
     let (mut reader, mut writer) = tokio::io::split(ai_stream);
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<Value>(32);
-    let authorize = || -> Result<()> {
-        if !auth() {
-            tracing::warn!(error_code = "forbidden", "ai.access_revoked");
-            anyhow::bail!("access revoked")
-        }
-        Ok(())
-    };
+    // 已建立的流和订阅只随明确撤权结束。新请求仍逐次通过权限服务。
+    let revocation = revocation.context("missing AI authorization")?;
     let send = async {
         while let Some(frame) = outbound_rx.recv().await {
-            authorize()?;
             write_ai_frame(&mut writer, &frame, ipc::LIMIT).await?;
         }
         Ok(())
@@ -313,7 +311,6 @@ async fn serve_ai_session(
         loop {
             let frame =
                 timeout(Duration::from_secs(45), read_ai_frame(&mut reader, 65536)).await??;
-            authorize()?;
             while tasks.try_join_next().is_some() {}
             subs.retain(|_, token| !token.is_cancelled());
             if frame["type"] == "ping" {
@@ -408,6 +405,8 @@ async fn serve_ai_session(
         }
     };
     let (direction, result) = tokio::select! {
+        biased;
+        _=revocation.cancelled()=>("revoked",Ok(())),
         _=runtime_api.ai_service.wait_for_shutdown_request()=>("shutdown",Ok(())),
         r=send=>("send",r),
         r=receive=>("receive",r),
@@ -439,6 +438,7 @@ async fn dispatch_ai_stream_request(
                 params.clone(),
                 peer_endpoint_id.clone(),
                 cursor.clone(),
+                !first,
             )
             .await
         {

@@ -47,7 +47,7 @@ export function bindAccount(
   let localEndpoint: string | undefined
   let account: AccountSnapshot['account'] = null
   const remotes = new Map<string, RuntimeDevice>()
-  const names = new Map<string, string>()
+  const onlineNames = new Map<string, string>()
   const viewers = bindViewers(win, runtimeBin, client.dataDir, (owner) => {
     const id = owner.endpointId
     if (
@@ -58,13 +58,13 @@ export function bindAccount(
       !remotes.has(id)
     )
       return
-    return names.get(id)
+    return onlineNames.get(id)
   })
   register('viewer:invite', () => client.assistance.issue())
   register('viewer:cancel-invite', () => client.assistance.cancel())
   register('viewer:assist', async (code: string) => {
     const id = await client.assistance.join(code)
-    if (remotes.has(id)) throw Error('同账号在线设备请直接从设备列表打开远程桌面。')
+    if (onlineNames.has(id)) throw Error('同账号在线设备请直接从设备列表打开远程桌面。')
     await viewers.assist(id)
     return id
   })
@@ -74,7 +74,7 @@ export function bindAccount(
   }
   let statuses = new Map<string, Machine['status']>()
   let codes = new Map<string, string>()
-  function update(next: AccountSnapshot) {
+  function update(next: AccountSnapshot, retained = new Set<string>()) {
     if (win.isDestroyed()) return next
     localEndpoint = next.machines.find((m) => m.id === LOCAL_MACHINE.id)?.endpointId
     const changed = account?.scope !== next.account?.scope
@@ -94,16 +94,20 @@ export function bindAccount(
           : []
       )
     )
-    for (const [id, device] of remotes) if (changed || online.get(id) !== device.code) revoke(id)
+    // remotes 持有在途命令、终端及 AI 订阅。只有 onlineNames 中的在线设备可发起新操作。
+    for (const [id, device] of remotes) {
+      if (changed || (!next.stale && (!retained.has(id) || (online.has(id) && online.get(id) !== device.code))))
+        revoke(id)
+    }
     for (const [id, code] of online) if (!remotes.has(id)) remotes.set(id, client.device(code, id))
     codes = new Map(
       next.machines.flatMap((m) => (m.bound && m.deviceCode ? [[m.deviceCode, m.id] as const] : []))
     )
-    names.clear()
-    for (const m of next.machines) if (online.has(m.id)) names.set(m.id, m.name)
-    if (changed || !next.stale) viewers.restrict(new Set(online.keys()), changed)
-    // A temporary directory outage must not tear down working shells.
-    if (changed || !next.stale) restrict(new Set(online.keys()), changed)
+    onlineNames.clear()
+    for (const m of next.machines) if (online.has(m.id)) onlineNames.set(m.id, m.name)
+    const active = new Set(remotes.keys())
+    viewers.restrict(active, changed)
+    restrict(active, changed)
     return next
   }
   async function snapshot(restore = false): Promise<AccountSnapshot> {
@@ -121,8 +125,8 @@ export function bindAccount(
         deviceCode: status.deviceCode ?? undefined
       }
       const scope = (id: string) => JSON.stringify([info.serverOrigin, id])
-      known = status.user ? { user: status.user, scope: scope(status.user.id) } : null
-      if (restore || !account || !known) {
+      if (status.user) known = { user: status.user, scope: scope(status.user.id) }
+      if (restore || !account || !status.user) {
         const session = await client.auth.restore()
         if (session.authenticated) log('auth.restored', details())
         if (!session.authenticated || !session.user)
@@ -142,10 +146,18 @@ export function bindAccount(
         ? '请先绑定本机'
         : offlineReason(self) && '本机账号尚未在线，请检查连接或更新服务端和 Runtime'
       const remote = devices.filter((d) => !d.isCurrent && d.endpointId !== info.endpointId)
-      return update({
-        account: { user, scope: scope(user.id) },
-        machines: [local, ...remote.map((d) => machine(d, false, localError))]
-      })
+      const retained = new Set<string>()
+      if (self && self.extends?.accountLoggedIn !== false) {
+        for (const d of remote)
+          if (d.extends?.accountLoggedIn !== false) retained.add(d.endpointId)
+      }
+      return update(
+        {
+          account: { user, scope: scope(user.id) },
+          machines: [local, ...remote.map((d) => machine(d, false, localError))]
+        },
+        retained
+      )
     } catch (error) {
       log('device.list_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
       const expired =
@@ -159,7 +171,7 @@ export function bindAccount(
       })
     }
   }
-  // 独立读取本机快照，只向当前账号的在线设备返回路径和延迟。
+  // 现有连接在目录暂不可用时仍可展示路径，路径不参与授权。
   register('devices:connections', async () => {
     const scope = account?.scope
     if (!scope || !remotes.size) return []
@@ -200,7 +212,7 @@ export function bindAccount(
   }
   function projectRoute(owner: ProjectOwner) {
     const local = owner.machineId === LOCAL_MACHINE.id
-    const remote = remotes.get(owner.machineId)
+    const remote = remoteFor(owner.machineId)
     const valid = () =>
       !win.isDestroyed() &&
       (local
@@ -259,12 +271,21 @@ export function bindAccount(
     const id = codes.get(code)!
     await client.devices.unbind(code)
     codes.delete(code)
-    viewers.revoke(id)
-    revoke(id)
-    restrict(new Set(remotes.keys()), false)
+    for (const peer of remotes.keys()) {
+      if (id === LOCAL_MACHINE.id || peer === id) {
+        onlineNames.delete(peer)
+        revoke(peer)
+      }
+    }
+    const active = new Set(remotes.keys())
+    viewers.restrict(active, false)
+    restrict(active, false)
   })
   win.once('closed', () => {
     for (const id of remotes.keys()) revoke(id)
   })
-  return { remoteFor: (id: string) => remotes.get(id), projectRoute }
+  function remoteFor(id: string) {
+    return onlineNames.has(id) ? remotes.get(id) : undefined
+  }
+  return { remoteFor, projectRoute }
 }

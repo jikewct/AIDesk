@@ -134,8 +134,12 @@ impl DeviceService {
     pub async fn heartbeat(&mut self) -> Result<Device, Error> {
         let device = self.local_device.as_ref().ok_or(Error::DeviceNotRegistered)?;
         let start = std::time::Instant::now();
-        // 首轮心跳可能早于账号目录刷新。凭据不可用时仍可用本机身份报到。
-        let session = self.load_stored_session().await.ok().flatten()
+        // 已登录时读取凭据失败不能发送匿名心跳，否则服务器会误清登录关联。
+        let stored = match self.load_stored_session().await {
+            Err(error) if self.session.is_some() => return Err(error),
+            result => result.ok().flatten(),
+        };
+        let session = stored
             .filter(|s| valid_token(&s.access_token) && now().is_ok_and(|t| t < s.expires_at));
         let mut result = self.auth_client.report_presence(&device.device_code, &self.identity, session.as_ref()).await;
         match &mut result {
@@ -200,13 +204,16 @@ impl DeviceService {
 
     /// Explicitly validate stored credentials without binding the device.
     pub async fn restore_session(&mut self) -> Result<Option<&User>, Error> {
-        self.session = None;
-        self.sync_session().await
+        self.validate_session(true).await
     }
 
     /// Only verify with the server when credentials change.
     pub async fn sync_session(&mut self) -> Result<Option<&User>, Error> {
-        let stored = self.load_stored_session().await.inspect_err(|_| self.session = None)?;
+        self.validate_session(false).await
+    }
+
+    async fn validate_session(&mut self, force: bool) -> Result<Option<&User>, Error> {
+        let stored = self.load_stored_session().await?;
         let Some(mut session) = stored else {
             self.session = None;
             return Ok(None);
@@ -220,9 +227,13 @@ impl DeviceService {
             .as_ref()
             .is_some_and(|s| s.access_token == session.access_token)
         {
-            return Ok(self.current_user());
+            if !force {
+                return Ok(self.current_user());
+            }
+        } else {
+            // 凭据变化时不能沿用旧账号。同一凭据核验超时则保留已知身份。
+            self.session = None;
         }
-        self.session = None;
         match self.auth_client.me(&session).await {
             Ok(user) => {
                 validate_id(&user.id)?;
@@ -260,21 +271,24 @@ impl DeviceService {
 
     /// Revoke the session, keeping device identity and presence intact.
     pub async fn logout(&mut self) -> Result<(), Error> {
-        match self.sync_session().await {
-            // Only an explicit logout discards an unreadable session. There is
-            // no usable token to revoke in this case.
-            Err(Error::Storage(StorageError::InvalidData)) => return self.clear_stored_session().await,
+        let stored = match self.load_stored_session().await {
+            Ok(session) => session,
+            Err(Error::Storage(StorageError::InvalidData)) => None,
             Err(error) => return Err(error),
-            Ok(None) => return Ok(()),
-            Ok(Some(_)) => {}
+        };
+        // 本机退出不等待账号服务器，网络不可用也不能恢复旧凭据。
+        self.clear_stored_session().await?;
+        if let Some(session) = stored.filter(|s| valid_token(&s.access_token)) {
+            let client = self.auth_client.clone();
+            tokio::spawn(async move {
+                if let Err(error) = client.logout(&session).await
+                    && !error.is_unauthorized()
+                {
+                    tracing::warn!("account.logout_unconfirmed");
+                }
+            });
         }
-        let result = self.auth_client.logout(&self.session()?).await;
-        match result {
-            Ok(()) => self.clear_stored_session().await,
-            Err(error) if error.is_unauthorized() => self.clear_stored_session().await,
-            // Keep the token so a network failure can be retried for real revocation.
-            Err(error) => Err(error),
-        }
+        Ok(())
     }
 
     /// Bind explicitly using the account token and proof of key ownership.

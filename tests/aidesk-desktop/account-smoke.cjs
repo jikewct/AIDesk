@@ -91,7 +91,7 @@ async function main() {
     await title('刷新设备').click()
     await page.getByText('无法连接账号服务，请检查网络后重试。').waitFor()
     const gpu = page.locator('.machine').filter({ hasText: 'GPU-01' })
-    await gpu.getByTitle('设备状态未知').waitFor()
+    await gpu.getByTitle(/直连.*暂停新建会话/).waitFor()
     assert.equal(await gpu.locator('.device-viewer').count(), 0)
     fs.unlinkSync(path.join(dir, 'offline'))
     await title('刷新设备').click()
@@ -111,6 +111,17 @@ async function main() {
       '--desktop-resolution',
       '1920x1080'
     ])
+    for (const flag of ['offline', 'heartbeat-timeout']) {
+      fs.writeFileSync(path.join(dir, flag), '')
+      await title('刷新设备').click()
+      await gpu.getByTitle(/直连.*暂停新建会话/).waitFor()
+      assert.equal(await gpu.locator('.device-viewer').count(), 0)
+      assert.ok(!fs.existsSync(env.AIDESK_TEST_HOST + '.viewer-eof'))
+      process.kill(viewer.pid, 0)
+      fs.unlinkSync(path.join(dir, flag))
+      await title('刷新设备').click()
+      await gpu.locator('.device-viewer.active').waitFor()
+    }
     await row('GPU-01').click({ button: 'right' })
     await item('重命名设备').click()
     await field('设备名称').fill('新设备名')

@@ -122,7 +122,7 @@ export function bindViewers(
     assist: (id: string) => open(id, '临时协助', true),
     restrict(ids: Set<string>, changed: boolean) {
       for (const [id, entry] of active)
-        if (changed || (!entry.temporary && !ids.has(id))) revoke(id)
+        if (!entry.temporary && (changed || !ids.has(id))) revoke(id)
     }
   }
 }

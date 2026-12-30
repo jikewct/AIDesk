@@ -66,6 +66,7 @@ impl RuntimeApi {
         params: V,
         peer: Peer,
         previous: Option<String>,
+        continuing_subscription: bool,
     ) -> Result<Feed> {
         use crate::permission_service::{PermissionRequest, Resource, Subject};
         let action = super::methods::ai_permission(&method).ok_or_else(unsupported)?;
@@ -74,9 +75,12 @@ impl RuntimeApi {
             .map(Resource::Session)
             .or_else(|| params["project_id"].as_str().map(Resource::Project))
             .unwrap_or(Resource::Global);
-        self.permission_service.require(
-            PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
-        )?;
+        // 只有服务端对原订阅的后续读取可以沿用握手授权，客户端不能指定此标志。
+        if !continuing_subscription || !matches!(method.as_str(), "ai.session.subscribe" | "ai.session.list") {
+            self.permission_service.require(
+                PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
+            )?;
+        }
         if method == "ai.usage.get" {
             fields(&params, "provider")?;
             let usage = self.ai_service.usage(provider(&params["provider"])?, peer).await?;

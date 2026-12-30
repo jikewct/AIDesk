@@ -1,5 +1,6 @@
 //! 协调前台账号操作、本机在线状态和同一账号下的设备成员。
 pub(crate) mod heartbeat;
+mod peers;
 use crate::ServiceError;
 use aidesk_device::{DeviceService, Error, LocalDeviceInfo};
 type PeerSync = std::sync::Arc<dyn Fn(&[String]) -> anyhow::Result<()> + Send + Sync>;
@@ -19,7 +20,7 @@ pub(crate) struct Devices {
     identity: LocalDeviceInfo,
     pub(crate) origin: String,
     snapshot: std::sync::RwLock<Snapshot>,
-    account_peers: std::sync::RwLock<std::collections::HashSet<String>>,
+    account_peers: std::sync::RwLock<peers::AccountPeers>,
     peer_sync: std::sync::RwLock<Option<PeerSync>>,
 }
 
@@ -108,26 +109,33 @@ impl Devices {
             Operation::Register(p) => Ok(json!(device_service.register(&p.username, &p.password).await?)),
             _ => {
                 let may_enroll = matches!(operation, Operation::Login(_) | Operation::BindDevice);
-                let refresh = matches!(
-                    operation,
-                    Operation::List | Operation::Directory | Operation::Restore | Operation::Me
-                );
-                let result = self.account_request(&mut device_service, operation).await;
-                self.update_account(&device_service, may_enroll);
+                let result = self.run_account_request(&mut device_service, operation).await;
                 if may_enroll && result.is_ok() {
                     self.peers_changed.notify_one();
-                }
-                if device_service.current_user().is_none()
-                    || (refresh && result.is_err())
-                    || result
-                        .as_ref()
-                        .is_err_and(|e| e.code == "credential_store_error")
-                {
-                    self.sync_account_peers(&[])?;
                 }
                 result
             }
         }
+    }
+
+    /// 前台和后台共用同一套失败处理，网络错误不能被解释成空目录。
+    async fn run_account_request(
+        &self,
+        device_service: &mut DeviceService,
+        operation: Operation,
+    ) -> Result<Value, ServiceError> {
+        let may_enroll = matches!(operation, Operation::Login(_) | Operation::BindDevice);
+        let refresh = matches!(operation, Operation::List | Operation::Directory | Operation::Restore | Operation::Me);
+        let result = self.account_request(device_service, operation).await;
+        self.update_account(device_service, may_enroll);
+        if device_service.current_user().is_none() {
+            self.revoke_account_peers(None)?;
+        } else if result.as_ref().is_err_and(|e| refresh || matches!(e.code,
+            "network_error" | "server_error" | "protocol_error" | "rate_limited" | "credential_store_error"
+        )) {
+            self.pause_admission();
+        }
+        result
     }
 
     /// 登录和登出直接处理凭据。其余操作先恢复或同步账号，会话切换时撤销旧成员。
@@ -140,7 +148,7 @@ impl Devices {
         if let Operation::Login(p) = operation {
             let result = device_service.login(&p.username, &p.password).await;
             if previous.as_deref() != device_service.current_user().map(|u| u.id.as_str()) {
-                self.sync_account_peers(&[])?;
+                self.revoke_account_peers(None)?;
             }
             // 登录成功后绑定仍可能失败，分别返回账号信息与绑定结果。
             let login = result?;
@@ -151,6 +159,7 @@ impl Devices {
             }));
         }
         if matches!(operation, Operation::Logout) {
+            self.revoke_account_peers(None)?;
             device_service.logout().await?;
             return Ok(Value::Null);
         }
@@ -160,7 +169,7 @@ impl Devices {
             device_service.sync_session().await?
         };
         if previous.as_deref() != user.map(|u| u.id.as_str()) {
-            self.sync_account_peers(&[])?;
+            self.revoke_account_peers(None)?;
         }
         match operation {
             Operation::Restore => Ok(json!({"authenticated": user.is_some(), "user": user})),
@@ -176,14 +185,22 @@ impl Devices {
                     Ok(json!(devices))
                 }
             }
-            Operation::Get(p) => Ok(json!(device_service.device(&p.device_code).await?)),
+            Operation::Get(p) => {
+                let device = device_service.device(&p.device_code).await?;
+                if device.extends.account_logged_in == Some(false) {
+                    self.revoke_account_peers(Some(&device.device_code))?;
+                } else if !device.account_online() {
+                    self.pause_device_admission(&device.endpoint_id);
+                }
+                Ok(json!(device))
+            }
             Operation::Rename(p) => {
                 Ok(json!(device_service.rename_device(&p.device_code, &p.name).await?))
             }
             Operation::Unbind(p) => {
-                // 先清空成员再触发刷新，避免解绑后继续使用旧目录授权。
+                // 解绑远端只终止该设备的会话，解绑本机撤销全部。
                 device_service.unbind_device(&p.device_code).await?;
-                self.sync_account_peers(&[])?;
+                self.revoke_account_peers(Some(&p.device_code))?;
                 self.peers_changed.notify_one();
                 Ok(Value::Null)
             }
@@ -229,6 +246,9 @@ impl Devices {
         let result = device_service.heartbeat().await;
         self.snapshot.write().unwrap().heartbeat.device_code =
             device_service.local_device().map(|d| d.device_code.clone());
+        if result.is_err() {
+            self.pause_admission();
+        }
         result.map_err(Into::into)
     }
 
@@ -241,71 +261,14 @@ impl Devices {
         }
     }
 
-    /// Revalidate remote-control membership even when the lobby is closed.
     /// 后台更新账号设备成员，供远端授权和节点会话管理使用。
     pub(crate) async fn refresh_account_peers(&self) {
         let mut device_service = self.device_service.lock().await;
-        let devices = match device_service.sync_session().await {
-            Ok(Some(_)) => device_service.list_devices().await.ok(),
-            _ => None,
-        };
-        self.update_account(&device_service, false);
-        if let Err(e) = self.sync_directory_peers(devices.as_deref().unwrap_or_default()) {
+        if let Err(e) = self.run_account_request(&mut device_service, Operation::List).await
+            && e.code != "not_authenticated"
+        {
             tracing::warn!(error_code = e.code, "device.peer_sync_failed");
         }
-    }
-
-    pub(crate) fn is_account_peer(&self, peer: &str) -> bool {
-        self.account_peers.read().unwrap().contains(peer)
-    }
-
-    // Discovery and session teardown only. The node is not the source of authorization.
-    pub(crate) fn set_peer_sync(&self, sync: Option<PeerSync>) {
-        let mut current = self.peer_sync.write().unwrap();
-        if let Some(previous) = current.take() {
-            let _ = previous(&[]);
-        }
-        *current = sync;
-    }
-
-    fn sync_directory_peers(
-        &self,
-        devices: &[aidesk_device::Device],
-    ) -> std::result::Result<(), ServiceError> {
-        for device in devices {
-            tracing::debug!(device_id=%crate::log_id(&device.endpoint_id),device_online=device.extends.device_online,"device.presence");
-        }
-        // 绑定本身不授予访问权限，双方都必须持有有效登录会话且设备心跳在线。
-        let peers = if devices
-            .iter()
-            .any(|device| device.endpoint_id == self.identity.endpoint_id && device.account_online())
-        {
-            devices
-                .iter()
-                .filter(|device| device.endpoint_id != self.identity.endpoint_id && device.account_online())
-                .map(|device| device.endpoint_id.clone())
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        self.sync_account_peers(&peers)
-    }
-
-    fn sync_account_peers(&self, peers: &[String]) -> std::result::Result<(), ServiceError> {
-        // Never hold the membership lock while entering rc. Its admission callback
-        // can query membership under the node lock.
-        *self.account_peers.write().unwrap() = peers.iter().cloned().collect();
-        if let Some(sync) = self.peer_sync.read().unwrap().as_ref()
-            && sync(peers).is_err()
-        {
-            self.account_peers.write().unwrap().clear();
-            let _ = sync(&[]);
-            return Err(ServiceError::new(
-                "identity_error",
-                "Cannot update account peer discovery",
-            ));
-        }
-        Ok(())
     }
 }
 

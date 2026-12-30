@@ -4,6 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { join, posix, win32 } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { validateProjectEntryName, type RuntimeDevice } from '@aidesk/runtime-sdk'
 import { supported, type Location, type Listing, type Transfer } from '../shared/browser'
 
@@ -239,6 +240,13 @@ export async function transfer(
       }
       job.phase = '正在校验'
       notify()
+      // 复制流结束后，远端校验和提交是独立请求。等待原设备恢复准入，撤权由 restrict 取消。
+      const waitForDevice = async (id: string, remote: RuntimeDevice) => {
+        while (!remoteFor(id)) await delay(500, undefined, { signal })
+        if (remoteFor(id) !== remote) throw Error('设备已变化')
+      }
+      if (dst.remote) await waitForDevice(target.machineId, dst.remote)
+      if (job.move && src.remote) await waitForDevice(source.machineId, src.remote)
       if (src.remote || dst.remote) verify(await measure(temp, signal, dst.remote))
       if (job.move) verify(await measure(from, signal, src.remote))
       job.bytes = before.bytes

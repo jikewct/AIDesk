@@ -208,8 +208,16 @@ impl Fixture {
                 Json(json!({"user":user(),"access_token":TOKEN,"token_type":"Bearer","expires_in":3600}))
             }))
             .route("/api/v1/auth/me", get(me))
-            .route("/api/v1/auth/logout", post(|| async { StatusCode::NO_CONTENT }))
-            .route("/api/v1/devices", get(list))
+            .route("/api/v1/auth/logout", post(|State(s): State<Mock>| async move {
+                if s.unavailable.load(Ordering::SeqCst) { StatusCode::SERVICE_UNAVAILABLE }
+                else { StatusCode::NO_CONTENT }
+            }))
+            .route("/api/v1/devices", get(|state: State<Mock>, q: Query<HashMap<String, String>>| async move {
+                if state.unavailable.load(Ordering::SeqCst) {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                list(state, q).await.into_response()
+            }))
             .route("/api/v1/devices/challenges", post(challenge))
             .route("/api/v1/devices/register", post(register_device))
             .route("/api/v1/devices/{code}/heartbeat/challenges", post(|State(s): State<Mock>, Path(code): Path<String>, headers: HeaderMap| async move {
@@ -754,12 +762,18 @@ async fn both_devices_require_live_account_and_device_presence() -> Result<()> {
         let mut list = [local.clone(), remote.clone()];
         f.api.sync_directory_peers(&list).unwrap();
         ensure!(f.api.is_account_peer(&peer));
+        let revoked = f.api.account_revocation(&peer).unwrap();
         list[index].extends.device_online = false;
         f.api.sync_directory_peers(&list).unwrap();
         ensure!(!f.api.is_account_peer(&peer));
+        ensure!(!revoked.is_cancelled());
+        list[index].extends.account_logged_in = None;
+        f.api.sync_directory_peers(&list).unwrap();
+        ensure!(!revoked.is_cancelled() && !f.api.is_account_peer(&peer));
         list[index].extends.device_online = true;
         list[index].extends.account_logged_in = Some(false);
         f.api.sync_directory_peers(&list).unwrap();
+        ensure!(revoked.is_cancelled());
         ensure!(!f.api.is_account_peer(&peer));
         list[index].extends.account_logged_in = None;
         f.api.sync_directory_peers(&list).unwrap();
@@ -782,13 +796,23 @@ async fn verified_membership_reaches_node_and_is_cleared_after_logout() -> Resul
     ensure!(updates.lock().unwrap().last() == Some(&vec!["11".repeat(32)]));
     ensure!(f.api.is_account_peer(&"11".repeat(32)));
     ensure!(!f.api.is_account_peer(&f.api.identity.endpoint_id));
+    let peer = "11".repeat(32);
+    let revoked = f.api.account_revocation(&peer).unwrap();
     f.mock.unavailable.store(true, Ordering::SeqCst);
+    f.api.refresh_account_peers().await;
+    ensure!(!f.api.is_account_peer(&peer));
+    ensure!(f.call("device.list", json!({})).await?["error"].is_object());
     ensure!(f.call("auth.me", json!({})).await?["error"].is_object());
     ensure!(!f.api.is_account_peer(&"11".repeat(32)));
+    ensure!(!revoked.is_cancelled() && f.api.snapshot().0.is_some());
+    ensure!(updates.lock().unwrap().last() == Some(&vec![peer.clone()]));
     f.mock.unavailable.store(false, Ordering::SeqCst);
+    f.api.refresh_account_peers().await;
+    ensure!(!revoked.is_cancelled() && f.api.is_account_peer(&peer));
     f.mock.bound.store(false, Ordering::SeqCst);
     f.api.refresh_account_peers().await;
     ensure!(!f.api.is_account_peer(&"11".repeat(32)));
+    ensure!(revoked.is_cancelled());
     f.mock.bound.store(true, Ordering::SeqCst);
     f.api.refresh_account_peers().await;
     ensure!(f.api.is_account_peer(&"11".repeat(32)));
@@ -931,5 +955,43 @@ async fn shared_sdk_contract() -> Result<()> {
     assert_eq!(read_ai_frame(&mut stream, ipc::LIMIT).await?, expected);
     drop(stream);
     f.ipc.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn logout_revokes_locally_even_during_account_outage() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.login().await?;
+    f.api.refresh_account_peers().await;
+    let revoked = f.api.account_revocation(&"11".repeat(32)).unwrap();
+    f.mock.unavailable.store(true, Ordering::SeqCst);
+    f.api.refresh_account_peers().await;
+    ensure!(!revoked.is_cancelled());
+    ensure!(f.call("auth.logout", json!({})).await?["error"].is_null());
+    ensure!(revoked.is_cancelled() && f.store.load(&f.api.origin)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unbinding_one_peer_during_outage_keeps_unrelated_sessions() -> Result<()> {
+    let f = Fixture::new().await?;
+    let first = "11".repeat(32);
+    let other = "22".repeat(32);
+    let devices = [
+        serde_json::from_value(device(&f.api.identity.endpoint_id, CODE))?,
+        serde_json::from_value(device(&first, "0000000002"))?,
+        serde_json::from_value(device(&other, "0000000003"))?,
+    ];
+    f.api.sync_directory_peers(&devices).unwrap();
+    let first_session = f.api.account_revocation(&first).unwrap();
+    let other_session = f.api.account_revocation(&other).unwrap();
+    f.api.pause_admission();
+    f.api.revoke_account_peers(Some("0000000002")).unwrap();
+    ensure!(first_session.is_cancelled() && !other_session.is_cancelled());
+    ensure!(!f.api.is_account_peer(&other));
+    f.api.sync_directory_peers(&devices).unwrap();
+    ensure!(first_session.is_cancelled() && f.api.is_account_peer(&first));
+    f.api.revoke_account_peers(Some(CODE)).unwrap();
+    ensure!(other_session.is_cancelled() && !f.api.is_account_peer(&first));
     Ok(())
 }

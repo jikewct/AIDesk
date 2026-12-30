@@ -104,6 +104,57 @@ async fn remote_projects_and_ai_require_verified_membership() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn account_outage_preserves_running_command_and_denies_new_commands() -> Result<()> {
+    let _pair = PAIR_TEST.lock().await;
+    let dir = tempfile::tempdir()?;
+    let host_service = common::service(&dir.path().join("host")).await?;
+    let host_id = host_service.local_device_info();
+    let (controller_service, http) =
+        controller_with_target(&dir.path().join("controller"), &host_id).await?;
+    let controller_id = controller_service.local_device_info();
+    let controller = Host::start_runtime_host(controller_service, HostStartupOptions::load_defaults()?).await?;
+    let (host, account) = pairing::member_host(&dir.path().join("host"), &controller_id).await?;
+    let connect = || RuntimeClient::connect_to_local_host(controller_id.key_path.parent());
+    let checks = async {
+        pair(&controller_id, &host_id).await?;
+        let client = connect().await?;
+        let remote = client.remote();
+        // 通过文件屏障确认命令已在目标端执行，再使目录返回 503。
+        let local = RuntimeClient::connect_to_local_host(host_id.key_path.parent()).await?;
+        let outage = dir.path().join("host/directory-unavailable");
+        let marker = outage.to_str().unwrap();
+        let script = if cfg!(windows) {
+            let marker = marker.replace('\'', "''");
+            format!("New-Item -ItemType File -Path '{marker}' | Out-Null; while (Test-Path '{marker}') {{ Start-Sleep -Milliseconds 50 }}; echo continued")
+        } else {
+            let marker = marker.replace('\'', "'\\''");
+            format!("touch '{marker}'; while test -f '{marker}'; do sleep 0.05; done; echo continued")
+        };
+        let interrupt = async {
+            while !outage.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+            ensure!(local.list_devices().await.is_err());
+            ensure!(remote.exec(CODE, "echo denied", Default::default()).await.is_err());
+            fs::remove_file(&outage)?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (continued, ()) = timeout(Duration::from_secs(20), async {
+            tokio::try_join!(remote.exec(CODE, &script, Default::default()), interrupt)
+        }).await??;
+        ensure!(continued.stdout.trim() == "continued");
+        local.list_devices().await?;
+        ensure!(remote.exec(CODE, "echo restored", Default::default()).await?.stdout.trim() == "restored");
+        Ok::<_, anyhow::Error>(())
+    }.await;
+    controller.shutdown_runtime_host().await?;
+    host.shutdown_runtime_host().await?;
+    account.abort();
+    http.abort();
+    checks
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_commands_use_local_ipc_and_enforce_host_authorization() -> Result<()> {
     let _pair = PAIR_TEST.lock().await;

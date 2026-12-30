@@ -145,7 +145,7 @@ JSONL 事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会
 
 大厅通过 `chat.subscribe(None)` 获取最近窗口。重新打开订阅时传入已应用的游标可续传，历史连续性不足时服务端返回新快照。释放订阅不取消运行中的任务。
 
-- 同一 `RuntimeClient` 及其克隆按目标复用连接。`ai.connect` 升级已认证的 [本机 IPC](../protocols/aidesk-runtime/ipc/README.md)，远程使用 [QUIC 双向流](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)，首字节 0 区分 AI 持续流和项目 JSON 请求。目标端在请求与发送时复核授权。
+- 同一 `RuntimeClient` 及其克隆按目标复用连接。`ai.connect` 升级已认证的 [本机 IPC](../protocols/aidesk-runtime/ipc/README.md)，远程使用 [QUIC 双向流](../../aidesk-runtime/crates/aidesk-rc/src/project.rs)，首字节 0 区分 AI 持续流和项目 JSON 请求。目标端在握手和新请求时核验授权。目录异常时保留原订阅，明确撤权时关闭对应流。
 - 在同一会话锁下获取状态和变更通知接收器。订阅者根据独立游标按页读取已落盘事件，追平后等待通知。SDK 队列上限 256 帧，慢订阅者积压后独立补读。中断后以 1 至 30 秒退避重连，核对目标设备，按最后交付游标续订。不会自动重发业务请求。
 
 - 本机通过已认证的 Runtime IPC 调用。远程由本机 Host 核验设备码、目标 endpoint 和账号访问权限，目标 Host 再核验调用方身份。远程代码、原生 CLI、凭据和正文文件均留在目标设备，界面只接收授权返回的事件。

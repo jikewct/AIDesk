@@ -141,7 +141,7 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
               user: account,
               devices: devices.map((d) => signedOut && d.name === 'MacBook Pro'
                 ? { ...d, extends: { device_online: true, account_logged_in: false } }
-                : signedOut && d.name === 'Windows-PC'
+                : (signedOut && d.name === 'Windows-PC') || (d.name === 'GPU-01' && fs.existsSync(path.join(dir, 'heartbeat-timeout')))
                   ? { ...d, extends: { device_online: false, account_logged_in: true } }
                   : d)
             }

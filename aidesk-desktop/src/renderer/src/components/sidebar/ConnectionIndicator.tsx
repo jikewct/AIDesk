@@ -27,7 +27,7 @@ export function updatePaths(
 // 项目和文件视图共用本机连接快照。这里不发起连接，也不改变设备的操作权限。
 export function useConnections(machines: Machine[], scope?: string) {
   const ids = machines
-    .filter((m) => m.id !== 'local' && canOpenTerminal(m))
+    .filter((m) => m.id !== 'local' && (canOpenTerminal(m) || (!m.pending && !!m.endpointId)))
     .map((m) => m.id)
     .sort()
   const key = JSON.stringify(ids)
@@ -63,10 +63,10 @@ export type Connections = ReturnType<typeof useConnections>
 export type ConnectionPath = DeviceConnection | number
 
 function describe(machine: Machine, path?: ConnectionPath) {
-  // 账号目录离线优先于旧路径。心跳只能证明设备报到，不能单独证明账号是否登录。
-  if (machine.status === 'offline' && !machine.pending)
+  // 展示本机仍在使用的路径，操作按钮继续由账号状态控制。
+  if (typeof path !== 'object' && machine.status === 'offline' && !machine.pending)
     return { state: 'offline', Icon: WifiOff, label: machine.offlineReason ?? '设备离线' }
-  if (!canOpenTerminal(machine)) {
+  if (typeof path !== 'object' && !canOpenTerminal(machine)) {
     const label = machine.pending
       ? '设备待关联'
       : machine.status === 'unknown'
@@ -86,7 +86,8 @@ function describe(machine: Machine, path?: ConnectionPath) {
   const label = [
     direct ? '直连（P2P）' : route === 'public' ? '公共中继（Relay）' : '自建中继（Relay）',
     direct && lan && '局域网',
-    rttMs && (rttMs < 1 ? '<1 ms' : Math.round(rttMs) + ' ms')
+    rttMs && (rttMs < 1 ? '<1 ms' : Math.round(rttMs) + ' ms'),
+    !canOpenTerminal(machine) && '账号在线状态待确认，暂停新建会话'
   ]
     .filter(Boolean)
     .join(' · ')

@@ -692,6 +692,23 @@ async fn exercise() -> Result<()> {
         consume(&claude, turn.turn_id, cursor, "turn.completed").await?,
         "continued"
     );
+    // 同一个真实 QUIC 流中，目录故障保留原订阅，但不允许提交新请求。
+    let mut live = chat.subscribe(None).await?;
+    live.next().await?;
+    let outage = target.join("directory-unavailable");
+    fs::write(&outage, "")?;
+    assert!(local.list_devices().await.is_err());
+    assert_eq!(code(chat.status().await.unwrap_err()), "forbidden");
+    local.ai(None).session(&p.id, &sessions[0].0).configure(ConfigPatch {
+        model: Some(Some("during-outage".into())),
+        reasoning_effort: None,
+    }).await?;
+    let event = tokio::time::timeout(Duration::from_secs(5), live.next()).await??;
+    assert_eq!(event.status.model.as_deref(), Some("during-outage"));
+    fs::remove_file(outage)?;
+    local.list_devices().await?;
+    assert_eq!(chat.status().await?.model.as_deref(), Some("during-outage"));
+    drop(live);
     // A subscription opened before logout must not deliver later local changes.
     let mut feed = chat.subscribe(None).await?;
     feed.next().await?;

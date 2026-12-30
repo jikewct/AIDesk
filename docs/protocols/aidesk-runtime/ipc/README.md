@@ -107,7 +107,7 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 | `auth.login`              | `username`, `password`              | 返回 `user`、`device_bound` 和可空的 `binding_error`，已有会话时要求先退出                                                                                                     |
 | `auth.restore`            | `{}`                                | `{ "authenticated": true/false, "user": 用户资料或 null }`                                                                                                        |
 | `auth.me`                 | `{}`                                | 经账号服务验证的当前用户资料                                                                                                                                               |
-| `auth.logout`             | `{}`                                | `null`；撤销当前会话并清理本地凭据                                                                                                                                         |
+| `auth.logout`             | `{}`                                | `null`；清理本地凭据，后台尝试撤销令牌                                                                                                                                         |
 | `device.code`             | `{}`                                | 无需登录，返回 `{ "device_code": "0123456789" }`                                                                                                                    |
 | `device.bind`             | `{}`                                | 需要登录，绑定本机并返回设备资料                                                                                                                                             |
 | `device.list`             | `{}`                                | 当前账号完整设备列表，自动获取所有分页，`is_current` 标识本机                                                                                                                        |
@@ -151,8 +151,8 @@ Host 每 30 秒独立刷新账号成员关系，恢复会话和心跳不会触�
 `online` 表示最近一次自动心跳成功，设备当前在线状态应以服务端设备列表为准。
 `device_code` 和 `last_success_at` 在临时失败时保留，退出登录或解绑不会清空它们。
 目标 Host 从已认证连接取得调用方身份。PermissionService 允许本机和同账号已绑定设备访问，其他设备的项目与 AI 请求返回 `forbidden`。
-设备模块持有当前账号成员集合。退出、换号、解绑或目录刷新失败会清空该集合。旧配对和持久化自动接受记录不能授予权限。
-AI 长连接在收发时复查。此策略不改变本机 IPC Token、方法范围或 AI 启动器要求。
+设备模块持有当前账号成员集合。退出、换号、解绑或明确失效时移除相关成员。核验异常仅暂停新业务。旧配对和持久化自动接受记录不能授予权限。
+AI 握手及新请求检查准入，已建立的订阅只在撤权或连接结束时关闭。此策略不改变本机 IPC Token、方法范围或 AI 启动器要求。
 
 ## 会话、并发与错误
 
