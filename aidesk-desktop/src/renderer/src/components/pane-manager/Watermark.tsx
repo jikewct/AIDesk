@@ -11,7 +11,7 @@ import {
   MessageSquare
 } from 'lucide-react'
 import { LOCAL_MACHINE, canOpenTerminal } from '../../../../shared/api'
-import { useDesk } from '../../store/workspace'
+import { useSelection, useDesk } from '../../store/workspace'
 import { useTaskContext } from './TaskContext'
 import { HistoryButton } from '../chat/HistoryButton'
 import { labels } from '../sidebar/Sidebar'
@@ -56,7 +56,8 @@ export function Watermark(_props: IWatermarkPanelProps) {
 }
 
 export function DeviceOverview() {
-  const { machines, tasks, tabs, target, select, editTask } = useDesk()
+  const { target } = useSelection('项目')
+  const { machines, tasks, tabs, select, editTask } = useDesk()
   const machine = machines.find((m) => m.id === target.machineId)
   const children = tasks.filter((t) => t.machineId === target.machineId)
   const Icon = machine?.id === LOCAL_MACHINE.id ? Laptop : Monitor

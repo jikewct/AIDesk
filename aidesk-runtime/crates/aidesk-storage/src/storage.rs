@@ -1,4 +1,4 @@
-use super::{AiSession, Project, Result, storage_error, unavailable};
+use super::{AiSession, Project, Result, storage_error};
 use crate::StorageError;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
@@ -144,6 +144,7 @@ fn import_legacy(db: &Connection, path: &Path) -> Result<()> {
 
 // A new transcript is an empty JSON Lines stream. Only Host-generated IDs reach here.
 pub(super) fn create_transcript(root: &str, id: &str) -> Result<PathBuf> {
+    let write_failed = || StorageError::new("transcript_create_failed", "Cannot create session transcript");
     let mut dir = PathBuf::from(root);
     for part in [".ai", "sessions"] {
         dir.push(part);
@@ -156,15 +157,15 @@ pub(super) fn create_transcript(root: &str, id: &str) -> Result<PathBuf> {
         if let Err(e) = builder.create(&dir)
             && e.kind() != ErrorKind::AlreadyExists
         {
-            return Err(unavailable());
+            return Err(write_failed());
         }
-        let meta = fs::symlink_metadata(&dir).map_err(|_| unavailable())?;
-        if !meta.is_dir() || fs::canonicalize(&dir).map_err(|_| unavailable())? != dir {
-            return Err(unavailable());
+        let meta = fs::symlink_metadata(&dir).map_err(|_| write_failed())?;
+        if !meta.is_dir() || fs::canonicalize(&dir).map_err(|_| write_failed())? != dir {
+            return Err(StorageError::new("transcript_dir_invalid", "Expected real directories at .ai and .ai/sessions"));
         }
     }
     let path = dir.join(format!("{id}.jsonl"));
-    let file = aidesk_device::private_temp_file(&dir).map_err(|_| unavailable())?;
-    file.persist_noclobber(&path).map_err(|_| unavailable())?;
+    let file = aidesk_device::private_temp_file(&dir).map_err(|_| write_failed())?;
+    file.persist_noclobber(&path).map_err(|_| write_failed())?;
     Ok(path)
 }

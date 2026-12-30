@@ -59,17 +59,28 @@ async function waitFor(check) {
   throw Error('等待更新或重启超时')
 }
 try {
-  mkdirSync(app)
+  const previous = process.env.AIDESK_TEST_PREVIOUS_APP
+  if (previous) execFileSync('/usr/bin/ditto', [previous, app])
+  else mkdirSync(app)
   mkdirSync(data)
   mkdirSync(profile)
   writeFileSync(join(data, 'settings.txt'), 'public_relays=0\nlan_visible=0\n')
   writeFileSync(join(profile, 'marker'), 'keep')
-  // 旧版仅模拟版本与安装目录，下载、验签、挂载、替换和新版启动均走实际流程。
+  // 可传入旧应用做跨构建身份检查。版本号模拟为 0.0.0，下载和替换走真实流程。
   const current = { ...config, version: '0.0.0' }
   const update = await downloadUpdate(current, join(root, 'downloads'), env.AIDESK_TEST_FEED)
   assert.equal(update?.version, config.version)
   await verifyDownload(update)
   const work = await stageMacUpdate(app, current, update)
+  if (previous) {
+    for (const path of ['', 'Contents/Resources/runtime/aidesk-runtime']) {
+      const old = spawnSync('/usr/bin/codesign', ['-dr-', join(app, path)], { encoding: 'utf8' })
+      assert.equal(old.status, 0, old.stderr)
+      const rule = (old.stdout + old.stderr).match(/^designated => (.+)$/m)?.[1]
+      assert.ok(rule && !rule.includes('cdhash'), '旧版应使用稳定的签名身份')
+      execFileSync('/usr/bin/codesign', ['-v', '--strict', '-R=' + rule, join(work, 'new.app', path)])
+    }
+  }
   execFileSync(
     process.execPath,
     [
@@ -90,6 +101,8 @@ try {
       existsSync(join(data, 'node-ipc.json')) &&
       spawnSync(runtime, ['host-info'], { env, timeout: 3000 }).status === 0
   )
+  const info = JSON.parse(execFileSync(runtime, ['host-info'], { env, encoding: 'utf8' }))
+  console.log('Updated Host permissions', info.mac_permissions)
   assert.equal(readFileSync(join(profile, 'marker'), 'utf8'), 'keep')
   assert.deepEqual(installedRelease(join(app, 'Contents/Resources')), config)
   console.log('Mac update passed: signed download, DMG, replacement, relaunch, Host, profile')

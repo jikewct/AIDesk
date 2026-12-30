@@ -43,7 +43,10 @@ impl RuntimeApi {
     ) -> Self {
         let project_db_path = device_manager.identity().key_path.with_file_name("projects.db");
         let project_service = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(project_db_path)));
-        let account_codex = agent_config.account_codex.unwrap_or(false);
+        let account_access = aidesk_agent::provider::Access::Account {
+            codex: agent_config.account_codex.unwrap_or(true),
+            claude: agent_config.account_claude.unwrap_or(true),
+        };
         let ai_permission_service = permission_service.clone();
         Self {
             startup_config,
@@ -54,19 +57,14 @@ impl RuntimeApi {
                 agent_config.launchers,
                 move |remote| {
                     use aidesk_agent::provider::Access;
-                    // Recheck live membership even on an already authorized stream.
+                    // 已建立的连接也要重新校验同账号身份。
                     match remote {
                         None => Access::Local,
-                        Some(peer)
-                            if account_codex
-                                && ai_permission_service.check(PermissionRequest::new(
-                                    &Subject::Remote(peer),
-                                    Permission::AiUseLocalIdentity,
-                                )) =>
-                        {
-                            Access::Account
-                        }
-                        Some(_) => Access::Isolated,
+                        Some(peer) if ai_permission_service.check(PermissionRequest::new(
+                            &Subject::Remote(peer),
+                            Permission::AiUseLocalIdentity,
+                        )) => account_access,
+                        Some(_) => Access::Denied,
                     }
                 },
             )),
@@ -231,12 +229,21 @@ impl RuntimeApi {
             }
             "runtime.info" => {
                 device::validate_empty(value)?;
-                Ok(json!({
+                let info = json!({
                     "api_version": VERSION, "runtime_version": env!("CARGO_PKG_VERSION"),
                     "server_origin": self.device_manager.origin, "endpoint_id": self.device_manager.identity().endpoint_id,
                     "methods": IPC_METHODS.iter().copied().filter(|m| *m != "runtime.config" || self.startup_config.is_some()).collect::<Vec<_>>(),
                     "heartbeat": self.device_manager.heartbeat_status(),
-                }))
+                });
+                // 在实际采集和发送按键的 Host 内查询。复用独立 Host 时，桌面应用的权限可能不同。
+                #[cfg(all(feature = "desktop", target_os = "macos"))]
+                let info = {
+                    let mut info = info;
+                    let (screen, input) = aidesk_rc::embedded::mac_host_permissions();
+                    info["mac_permissions"] = json!({"screen": screen, "input": input});
+                    info
+                };
+                Ok(info)
             }
             "runtime.stop" => {
                 device::validate_empty(value)?;

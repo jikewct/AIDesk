@@ -14,7 +14,7 @@ import {
   Pause
 } from 'lucide-react'
 import type { AISession } from '@aidesk/runtime-sdk'
-import { useDesk, type Task, type Tab } from '../../store/workspace'
+import { useSelection, useDesk, type Task, type Tab } from '../../store/workspace'
 import { projectError } from '../../store/projects'
 import {
   aiContext,
@@ -76,7 +76,8 @@ export function ProjectRow({
   chats: Tab[]
   searching: boolean
 }) {
-  const { target, activeByTask, tabs, select, activate, editTask, createChat, create } = useDesk()
+  const { target, activeByTask } = useSelection('项目')
+  const { tabs, select, activate, editTask, createChat, create } = useDesk()
   const aiReady = useDesk(
     (s) =>
       online &&

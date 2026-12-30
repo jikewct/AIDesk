@@ -1,29 +1,25 @@
 import { useEffect, useState } from 'react'
-import { Sidebar } from './components/sidebar/Sidebar'
-import { ProjectExplorer } from './components/project-files/ProjectExplorer'
-import { TaskDialog } from './components/sidebar/TaskDialog'
-import { TabBar } from './components/tab-bar/TabBar'
-import { Transfers } from './components/files/Transfers'
-import { PaneManager } from './components/pane-manager/PaneManager'
 import { TerminalSettings } from './components/settings/terminal/TerminalSettings'
-import { useDesk } from './store/workspace'
+import { useDesk, type WorkspaceView } from './store/workspace'
+import { useConnections } from './components/sidebar/ConnectionIndicator'
+import {
+  ProjectWorkspace,
+  SessionWorkspace,
+  FileWorkspace
+} from './components/workspaces/Workspaces'
 
 export function App() {
-  const hideProjectExplorer = useDesk((s) => s.view !== '项目')
+  const view = useDesk((s) => s.view)
+  const machines = useDesk((s) => s.machines)
+  const scope = useDesk((s) => s.account?.scope)
+  const connections = useConnections(machines, scope)
   const refresh = useDesk((s) => s.refresh)
-  const [filesHidden, hideFiles] = useState(
-    () => localStorage.getItem('project-files-collapsed') === 'true'
-  )
-  const [filesWidth, setFilesWidth] = useState(() => {
-    const stored = Number(localStorage.getItem('project-files-width'))
-    return stored >= 220 && stored <= 520 ? stored : 300
-  })
+  // 首次进入才创建工作区。之后保留组件实例，避免销毁终端、草稿和分栏。
+  const [visited, visit] = useState<WorkspaceView[]>([view])
   useEffect(() => {
-    localStorage.setItem('project-files-collapsed', String(filesHidden))
-  }, [filesHidden])
-  useEffect(() => {
-    localStorage.setItem('project-files-width', String(filesWidth))
-  }, [filesWidth])
+    visit((previous) => (previous.includes(view) ? previous : [...previous, view]))
+  }, [view])
+  const mounted = (owner: WorkspaceView) => view === owner || visited.includes(owner)
   const [settings, showSettings] = useState(false)
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
@@ -35,14 +31,6 @@ export function App() {
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
-  const [hidden, hide] = useState(false)
-  const [width, setWidth] = useState(() => {
-    const stored = Number(localStorage.getItem('sidebar-width'))
-    return stored >= 235 && stored <= window.innerWidth * 0.48 ? stored : 280
-  })
-  useEffect(() => {
-    localStorage.setItem('sidebar-width', String(width))
-  }, [width])
   useEffect(() => {
     void refresh(true)
     const timer = setInterval(() => void refresh(false, true), 15000)
@@ -50,39 +38,13 @@ export function App() {
   }, [refresh])
   return (
     <>
-      {!hidden && (
-        <div className="rail" style={{ width }}>
-          <Sidebar settings={() => showSettings(true)} hide={() => hide(true)} />
-          <div
-            className="handle"
-            onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-            onPointerMove={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId))
-                setWidth(Math.max(235, Math.min(window.innerWidth * 0.48, e.clientX)))
-            }}
-          />
-        </div>
+      {mounted('项目') && (
+        <ProjectWorkspace connections={connections} settings={() => showSettings(true)} />
       )}
-      <main>
-        <TabBar
-          settings={() => showSettings(true)}
-          show={hidden ? () => hide(false) : undefined}
-          filesHidden={filesHidden || hideProjectExplorer}
-          toggleFiles={() => hideFiles(!filesHidden)}
-        />
-        <PaneManager />
-        <Transfers />
-      </main>
-      {!filesHidden && !hideProjectExplorer && (
-        <ProjectExplorer
-          width={filesWidth}
-          close={() => hideFiles(true)}
-          resize={(value) =>
-            setFilesWidth(Math.max(220, Math.min(520, window.innerWidth * 0.42, value)))
-          }
-        />
+      {mounted('会话') && <SessionWorkspace settings={() => showSettings(true)} />}
+      {mounted('文件') && (
+        <FileWorkspace connections={connections} settings={() => showSettings(true)} />
       )}
-      <TaskDialog />
       {settings && (
         <TerminalSettings
           close={() => {

@@ -1,3 +1,4 @@
+import { projectPathErrors } from '../../shared/ai'
 import { log, logId, errorCode, machine, operation } from '../logging'
 import { RuntimeError, type AIDeskClient } from '@aidesk/runtime-sdk'
 import { message, type Register, type ProjectRoute } from './handlers'
@@ -11,7 +12,7 @@ export function bindProjects(
     method_not_found: 'Runtime 版本过旧，请升级并重启 Host。',
     forbidden: '请确认两台设备已绑定到同一账号，且目标设备已登录。',
     network_error: '无法连接项目服务，请检查目标设备及 Runtime 版本。',
-    path_unavailable: '项目目录不存在或不可访问。',
+    ...projectPathErrors,
     project_store_error: '项目数据库不可用，请检查 Runtime 数据目录。',
     not_found: '项目不存在或已移除，请刷新列表。',
     busy: '项目正在运行，请停止会话后再试。',

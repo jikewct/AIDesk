@@ -3,6 +3,7 @@ mod activity;
 mod claude_code;
 mod codex;
 mod codex_pool;
+mod usage;
 mod process;
 pub mod provider;
 use aidesk_types::{Activity, ModelInfo, Provider, ProviderInfo, SessionContext, TokenUsage};

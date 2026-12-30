@@ -53,5 +53,5 @@ AIDesk 通过 `RcService::start_with_authorization` 在节点开始监听前安�
 ## 访问限制与启动配置
 
 - 允许业务操作后仍要通过系统权限、锁屏策略、会话占用、文件路径等检查。设备已获授权也可能因缺少路由或平台能力而无法执行。
-- 远程 AI 默认需要可信的隔离启动器。只有显式开启 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 且再次通过同账号校验，才可使用目标机普通 Codex 身份。已配置的远程启动器优先，启动失败不回退。Claude Code 不适用该例外，详见[远程访问](README.md#远程访问)。
-- `Host::start_runtime_host` 只接收设备服务和启动选项。Rust API 与 CLI 均不接受显式授权列表。`runtime.config` 的 `security` 组只报告 `account_codex`。
+- 目标 Host 实时校验同账号身份，默认允许使用本机 Codex 和 Claude Code。两者可独立关闭本地身份访问。已配置的隔离启动器优先，失败时不回退，详见[远程访问](README.md#远程访问)。
+- `Host::start_runtime_host` 只接收设备服务和启动选项。Rust API 与 CLI 均不接受显式授权列表。`runtime.config` 的 `security` 组报告 `account_codex` 和 `account_claude`。

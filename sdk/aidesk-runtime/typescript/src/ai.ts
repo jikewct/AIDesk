@@ -1,5 +1,17 @@
 import type { AIConnection } from './stream.js'
 export type AIProvider = 'codex' | 'claude_code'
+export type UsageWindow = {
+  used_percent: number
+  duration_minutes: number | null
+  resets_at: number | null
+}
+export type ProviderUsage = {
+  provider: AIProvider
+  account: string | null
+  plan: string | null
+  limits: { id: string; model: string | null; windows: UsageWindow[] }[]
+  ordinary_usage_allowed: boolean | null
+}
 export type AIProviderInfo = {
   id: AIProvider
   provider: AIProvider
@@ -152,6 +164,7 @@ type OnError = (error: Error) => void
 export function aiClient(channel: AIConnection) {
   const call = channel.call.bind(channel)
   return {
+    usage: (provider: AIProvider) => call<ProviderUsage>('usage.get', { provider }),
     providers: async () =>
       (await call<{ providers: AIProviderInfo[] }>('provider.list', {})).providers,
     provider: (provider: AIProvider) => call<AIProviderInfo>('provider.get', { provider }),

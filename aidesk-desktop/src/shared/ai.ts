@@ -1,4 +1,5 @@
 import type {
+  ProviderUsage,
   AIChat,
   AIConfig,
   AIHistoryQuery,
@@ -16,6 +17,7 @@ import type { ProjectOwner } from './api'
 export type AIContext = ProjectOwner & { projectId: string }
 export type ChatContext = AIContext & { sessionId: string }
 export interface DesktopAI {
+  usage(owner: ProjectOwner, provider: AIProvider): Promise<ProviderUsage>
   opened(c: AIContext & { sessionId?: string }): Promise<void>
   providers(c: AIContext): Promise<AIProviderInfo[]>
   list(c: AIContext): Promise<ProjectSession[]>
@@ -46,7 +48,21 @@ export interface DesktopAI {
   ): () => void
   cancel(c: ChatContext, turnId: string): ReturnType<AIChat['cancel']>
 }
+export const projectPathErrors = {
+  project_dir_missing: '找不到项目目录。若目录已移动或改名，请在「新建项目」中选择新位置。若要继续原会话，请恢复原目录及其中的 .ai 文件夹。',
+  project_not_directory: '项目路径指向文件，或上级路径中有一项不是文件夹。请选择有效的项目目录。',
+  project_access_denied: '没有权限读取项目目录。请在项目所在设备上允许 AIDesk 访问该文件夹。',
+  transcript_dir_invalid: '无法创建会话。.ai 和 .ai/sessions 必须是普通文件夹，不能是文件或符号链接。',
+  transcript_create_failed: '无法在项目的 .ai/sessions 中创建会话记录。请检查目录写入权限和磁盘剩余空间。',
+  path_unavailable: '无法访问项目目录或写入会话记录。请检查目录是否存在，以及 .ai/sessions 是否可写。'
+}
+
 export const aiErrors: Record<string, string> = {
+  usage_limit_exceeded: '当前 AI 账号的使用额度已用尽。请查看下方额度和重置时间，或切换智能体。',
+  rate_limited: '当前请求过于频繁，请稍后重试。',
+  context_limit_exceeded: '对话上下文已超出模型限制，请新建对话。',
+  model_unavailable: '当前模型不可用，请选择其他模型。',
+  usage_unsupported: '该智能体暂不支持查询额度。',
   provider_unavailable: '目标设备没有可用的 AI 程序，请检查安装及启动配置。',
   provider_auth_required: '请在目标设备登录对应的 AI 服务。',
   provider_mismatch: '此会话已绑定其他提供方，请新建对话。',
@@ -58,7 +74,7 @@ export const aiErrors: Record<string, string> = {
   busy: '会话或项目正在运行，请稍后重试。',
   conflict: '设备身份或请求内容已变化，请刷新确认。',
   not_found: '项目或会话已移除，请刷新列表。',
-  path_unavailable: '项目目录不可用或无法写入会话记录。',
+  ...projectPathErrors,
   transcript_error: '会话记录不可用，请检查项目中的 .ai 目录。',
   method_not_found: '请升级并重启目标设备上的 Runtime。',
   unsupported_version: 'AI 协议版本不兼容，请更新并重启目标设备的 Runtime。',

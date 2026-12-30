@@ -61,23 +61,40 @@ fn executable(path: &Path) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {
     Local,
-    Isolated,
-    Account,
-}
-
-impl Access {
-    fn permits_local(self, kind: Provider) -> bool {
-        self == Self::Local || (self == Self::Account && kind == Provider::Codex)
-    }
+    Denied,
+    Account { codex: bool, claude: bool },
 }
 
 #[test]
-fn account_access_only_relaxes_codex() {
-    assert!(Access::Account.permits_local(Provider::Codex));
-    assert!(!Access::Account.permits_local(Provider::ClaudeCode));
+fn account_launchers_respect_provider_switches_and_isolation() {
+    let exe = env::current_exe().unwrap();
+    let mut launchers = Launchers {
+        codex: Some(exe.clone()),
+        claude: Some(exe.clone()),
+        remote_codex: None,
+        remote_claude: None,
+        search: vec![],
+    };
     for kind in [Provider::Codex, Provider::ClaudeCode] {
-        assert!(!Access::Isolated.permits_local(kind));
-        assert!(Access::Local.permits_local(kind));
+        for codex in [false, true] {
+            for claude in [false, true] {
+                let access = Access::Account { codex, claude };
+                let enabled = if kind == Provider::Codex { codex } else { claude };
+                assert_eq!(launchers.resolve(kind, access).is_ok(), enabled);
+            }
+        }
+    }
+    launchers.remote_codex = Some(exe.clone());
+    launchers.remote_claude = Some(exe.clone());
+    for kind in [Provider::Codex, Provider::ClaudeCode] {
+        assert!(launchers.resolve(kind, Access::Denied).is_err());
+        assert!(launchers.resolve(kind, Access::Account { codex: false, claude: false }).is_ok());
+    }
+    launchers.remote_codex = Some(exe.join("missing"));
+    launchers.remote_claude = Some(exe.join("missing"));
+    for kind in [Provider::Codex, Provider::ClaudeCode] {
+        assert!(launchers.resolve(kind, Access::Local).is_ok());
+        assert!(launchers.resolve(kind, Access::Account { codex: true, claude: true }).is_err());
     }
 }
 
@@ -105,13 +122,22 @@ impl Launchers {
             Provider::Codex => (&self.codex, &self.remote_codex),
             Provider::ClaudeCode => (&self.claude, &self.remote_claude),
         };
-        if access != Access::Local
-            && let Some(path) = remote
-        {
-            return configured(path);
-        }
-        if !access.permits_local(kind) {
-            return Err(error("forbidden"));
+        match access {
+            Access::Denied => return Err(error("forbidden")),
+            Access::Account { codex, claude } => {
+                // 已指定的隔离启动器不可用时，禁止回退到本地身份。
+                if let Some(path) = remote {
+                    return configured(path);
+                }
+                let enabled = match kind {
+                    Provider::Codex => codex,
+                    Provider::ClaudeCode => claude,
+                };
+                if !enabled {
+                    return Err(error("forbidden"));
+                }
+            }
+            Access::Local => {}
         }
         if let Some(path) = local {
             return configured(path);
@@ -343,7 +369,22 @@ impl Stream {
 }
 
 pub(super) fn map_error(value: &Value, resume: bool) -> AgentError {
+    // 区分套餐用尽与瞬时限流，不能仅凭 HTTP 429 推断额度耗尽。
+    let info = value.get("codexErrorInfo").or_else(|| value.pointer("/data/codexErrorInfo"));
+    match info.and_then(Value::as_str) {
+        Some("usageLimitExceeded") => return error("usage_limit_exceeded"),
+        Some("rateLimitExceeded") => return error("rate_limited"),
+        Some("contextWindowExceeded") => return error("context_limit_exceeded"),
+        Some("modelNotFound") => return error("model_unavailable"),
+        _ => {}
+    }
     let msg = value.to_string().to_lowercase();
+    if msg.contains("usage_limit_reached") || msg.contains("you've hit your usage limit") {
+        return error("usage_limit_exceeded");
+    }
+    if msg.contains("rate_limit_exceeded") {
+        return error("rate_limited");
+    }
     if [
         "unauthorized",
         "not logged in",

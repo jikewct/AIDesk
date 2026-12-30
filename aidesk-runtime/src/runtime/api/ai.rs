@@ -77,6 +77,11 @@ impl RuntimeApi {
         self.permission_service.require(
             PermissionRequest::new(&Subject::from_peer(peer.as_deref()), action).resource(resource),
         )?;
+        if method == "ai.usage.get" {
+            fields(&params, "provider")?;
+            let usage = self.ai_service.usage(provider(&params["provider"])?, peer).await?;
+            return Ok((json!(usage), None));
+        }
         if method.starts_with("ai.provider.") {
             let get = method.ends_with("get");
             fields(&params, if get { "provider refresh" } else { "refresh" })?;

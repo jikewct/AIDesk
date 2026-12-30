@@ -128,12 +128,16 @@ export function identity(value: unknown) {
 export function info(value: unknown) {
   const d = object(value)
   check(Array.isArray(d.methods))
+  const permissions = d.mac_permissions === undefined ? undefined : object(d.mac_permissions)
   return {
     apiVersion: number(d.api_version),
     runtimeVersion: string(d.runtime_version),
     endpointId: endpoint(d.endpoint_id),
     serverOrigin: string(d.server_origin),
     methods: d.methods.map(string),
+    macPermissions: permissions
+      ? { screen: boolean(permissions.screen), input: boolean(permissions.input) }
+      : undefined,
     heartbeat: heartbeat(d.heartbeat)
   }
 }

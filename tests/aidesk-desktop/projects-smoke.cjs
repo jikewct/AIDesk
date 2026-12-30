@@ -104,6 +104,7 @@ async function main() {
       await page.locator('[title="历史会话"]:visible').first().click()
       return page.locator('.chat-history [data-session-id="' + session.id + '"]')
     }
+    await require('./usage-smoke.cjs')(app, page)
     await row('我的项目').click()
     await (await history()).waitFor()
     assert.deepEqual(await agents.locator('.session-title').allTextContents(), ['AI 对话'])
@@ -385,8 +386,25 @@ async function main() {
     await menu.getByText('claude_code test model').click()
     await visible.getByLabel('给 Claude Code 发送消息').waitFor()
     await visible.getByText('claude_code test model').waitFor()
+    assert.equal(await visible.locator('.usage-summary').count(), 0)
+    // 模拟退出后移动项目，确认真实 Host 的创建失败保留草稿且不提示重连。
+    const moved = project + '-moved'
+    fs.renameSync(project, moved)
+    try {
+      const input = visible.getByLabel('给 Claude Code 发送消息')
+      await input.fill('目录失效测试')
+      await input.press('Enter')
+      const warning = visible.locator('.chat-error').filter({ hasText: '找不到项目目录' })
+      await warning.waitFor({ timeout: 6000 })
+      assert.ok((await warning.innerText()).includes(first.path))
+      assert.equal(await warning.getByText('重试连接').count(), 0)
+      assert.equal(await input.inputValue(), '目录失效测试')
+    } finally {
+      fs.renameSync(moved, project)
+    }
     await click('收起侧栏')
     await click('展开侧栏')
+    await require('./usage-smoke.cjs').switchDevice(app, page)
     await require('./directory-prefetch.cjs')(app, page)
     await require('./transfer-progress.cjs')(app, page)
     await app.close()

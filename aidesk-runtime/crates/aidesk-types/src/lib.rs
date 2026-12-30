@@ -229,3 +229,27 @@ impl EventPage {
         self.events.iter().any(|e| e.turn_id == *id && e.terminal())
     }
 }
+
+// 只传输展示所需的额度字段，不透传原始账号或服务响应。时间统一使用 Unix 毫秒。
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    pub provider: Provider,
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    pub limits: Vec<UsageLimit>,
+    pub ordinary_usage_allowed: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UsageLimit {
+    pub id: String,
+    pub model: Option<String>,
+    pub windows: Vec<UsageWindow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UsageWindow {
+    pub used_percent: u64,
+    pub duration_minutes: Option<u64>,
+    pub resets_at: Option<u64>,
+}

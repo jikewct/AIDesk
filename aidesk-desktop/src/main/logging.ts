@@ -37,7 +37,7 @@ export function operation(fields: Fields = {}): () => Fields {
   return () => ({ ...fields, request_id, duration_ms: Math.round(performance.now() - start) })
 }
 const codes = new Set(
-  'invalid_response request_too_large busy timeout forbidden conflict not_authenticated invalid_params not_found network_error disconnected host_unavailable start_failed identity_mismatch server_mismatch cancelled exec_failed path_unavailable provider_error provider_unavailable provider_auth_required provider_mismatch resume_unavailable approval_required transcript_error project_store_error unsupported_version method_not_found unsupported_method EACCES EEXIST ENOENT EPERM'.split(
+  'invalid_response request_too_large busy timeout forbidden conflict not_authenticated invalid_params not_found network_error disconnected host_unavailable start_failed identity_mismatch server_mismatch cancelled exec_failed path_unavailable project_dir_missing project_not_directory project_access_denied transcript_dir_invalid transcript_create_failed usage_limit_exceeded usage_unsupported rate_limited context_limit_exceeded model_unavailable provider_error provider_unavailable provider_auth_required provider_mismatch resume_unavailable approval_required transcript_error project_store_error unsupported_version method_not_found unsupported_method EACCES EEXIST ENOENT EPERM'.split(
     ' '
   )
 )

@@ -25,13 +25,18 @@ pub(crate) fn error(code: &str) -> ServiceError {
         "conflict" => ("conflict", "Turn ID already used with different input"),
         "forbidden" => (
             "forbidden",
-            "Remote AI access or isolated provider is not configured",
+            "Remote AI access denied by target device",
         ),
         "invalid_params" => ("invalid_params", "Invalid AI parameters"),
         "provider_mismatch" => (
             "provider_mismatch",
             "Create a new session to change providers",
         ),
+        "usage_limit_exceeded" => ("usage_limit_exceeded", "AI usage limit reached"),
+        "rate_limited" => ("rate_limited", "Too many requests"),
+        "context_limit_exceeded" => ("context_limit_exceeded", "Context window exceeded"),
+        "model_unavailable" => ("model_unavailable", "Model not found"),
+        "usage_unsupported" => ("usage_unsupported", "Usage unavailable for this provider"),
         "provider_unavailable" => ("provider_unavailable", "Provider executable is unavailable"),
         "provider_auth_required" => ("provider_auth_required", "Sign in on the target device"),
         "resume_unavailable" => ("resume_unavailable", "Native session cannot be resumed"),
@@ -193,6 +198,16 @@ impl AIService {
     }
     pub(crate) async fn providers(&self, remote: &Peer) -> Vec<aidesk_types::ProviderInfo> {
         self.launchers.providers(self.access(remote)).await
+    }
+    pub(crate) async fn usage(&self, kind: Provider, remote: Peer) -> Result<aidesk_types::ProviderUsage> {
+        let path = self.launchers.resolve(kind, self.access(&remote))?;
+        let _permit = self.permits.try_acquire().map_err(|_| busy())?;
+        tokio::select! {
+            _ = self.shutdown.cancelled() => Err(busy()),
+            result = tokio::time::timeout(Duration::from_secs(10), self.pool.usage(kind, &path, &remote)) => {
+                Ok(result.map_err(|_| ServiceError::new("timeout", "Usage query timed out"))??)
+            }
+        }
     }
     pub(crate) async fn models(
         &self,

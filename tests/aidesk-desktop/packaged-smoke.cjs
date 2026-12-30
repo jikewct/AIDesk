@@ -21,7 +21,32 @@ const output = resolve(
   mac ? 'AIDesk.app' : 'AIDesk'
 )
 
+function checkMacSigning(app) {
+  const targets = [
+    ['', 'com.aidesk.desktop'],
+    ['Contents/Resources/runtime/aidesk-runtime', 'com.aidesk.runtime'],
+    ['Contents/Frameworks/AIDesk Helper.app', 'com.aidesk.desktop.helper'],
+    ...['GPU', 'Plugin', 'Renderer'].map((role) => [
+      `Contents/Frameworks/AIDesk Helper (${role}).app`,
+      'com.aidesk.desktop.helper.' + role.toLowerCase()
+    ])
+  ]
+  let signer
+  for (const [path, identifier] of targets) {
+    const result = spawnSync('/usr/bin/codesign', ['-dr-', join(app, path)], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    const rule = result.stdout + result.stderr
+    assert.ok(rule.includes(`identifier "${identifier}"`), rule)
+    assert.doesNotMatch(rule, /designated => .*cdhash/i)
+    const certificate = rule.match(/certificate leaf = H"([0-9a-f]+)"/i)?.[1]
+    if (!path) signer = certificate
+    assert.equal(certificate, signer, identifier)
+  }
+  console.log('Mac signing passed: stable App, Runtime and Helper identities')
+}
+
 async function main() {
+  if (mac) checkMacSigning(output)
   const { startDeviceServer } = await import('../aidesk-runtime/device-server.mjs')
   const root = mkdtempSync(join(tmpdir(), 'aidesk-package-'))
   const cwd = join(root, '便携 测试')
@@ -105,6 +130,21 @@ async function main() {
       page = context.pages()[0] ?? (await context.waitForEvent('page'))
       await page.locator('[data-machine=local]').waitFor({ timeout: 15000 })
       assert.ok(info(), '窗口打开后 Host 应可连接')
+      if (mac) {
+        // 以 Host 的实际权限为准，测试不操作系统授权开关。
+        const result = spawnSync(runtime, ['host-info'], { env, encoding: 'utf8', timeout: 5000 })
+        assert.equal(result.status, 0, result.stderr)
+        const { screen, input } = JSON.parse(result.stdout).mac_permissions
+        assert.equal(typeof screen, 'boolean')
+        assert.equal(typeof input, 'boolean')
+        const status = await page.evaluate(() => window.desk.macPermissions('status'))
+        assert.deepEqual(status, { screen, input, owned })
+        const hint = page.locator('.mac-control-access')
+        await hint.waitFor({ state: screen && input ? 'hidden' : 'visible', timeout: 5000 })
+        if (!input) assert.match(await hint.innerText(), /辅助功能/)
+        if (!screen) assert.match(await hint.innerText(), /屏幕录制/)
+        console.log('Host and permission UI match', status)
+      }
       if (owned) {
         // 实际创建本地 PTY，验证原生模块、辅助程序和带空格的工作目录。
         await page.evaluate(async (cwd) => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { IDockviewPanelProps } from 'dockview-react'
+import { ChatUsage } from '../usage/Usage'
 import { ChatOutline } from './outline/ChatOutline'
 import { useTurnNavigation } from './outline/useTurnNavigation'
 import { TurnActivity } from './TurnActivity'
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Square
 } from 'lucide-react'
+import { projectPathErrors } from '../../../../shared/ai'
 import { useDesk } from '../../store/workspace'
 import { useTaskContext } from '../pane-manager/TaskContext'
 import { useRuntimeChat } from './useRuntimeChat'
@@ -40,6 +42,16 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
   const label = providerName(runtime.provider)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState('')
+  const [submitted, setSubmitted] = useState<{ id: string; text: string }>()
+  useEffect(() => {
+    if (!submitted) return
+    const turn = session.turns.find((t) => t.id === submitted.id)
+    if (!turn || turn.running) return
+    if (turn.errorCode === 'usage_limit_exceeded') {
+      setDraft((current) => current || submitted.text)
+    }
+    setSubmitted(undefined)
+  }, [submitted, session.turns])
   const [sending, setSending] = useState(false)
   const [copied, setCopied] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -96,7 +108,8 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
     setDraft('')
     navigation.latest()
     try {
-      await runtime.send(text)
+      const id = await runtime.send(text)
+      if (id) setSubmitted({ id, text })
     } catch (error) {
       setError(message(error))
       setDraft((current) => current || text)
@@ -106,6 +119,7 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
     }
   }
   const notice = error || runtime.notice
+  const pathProblem = notice && Object.values(projectPathErrors).includes(notice)
   return (
     <div
       className="ai-chat"
@@ -180,11 +194,21 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
         )}
         {notice && (
           <div className="chat-error" role="alert">
-            <span>{notice}</span>
-            <button onClick={retry} disabled={connecting}>
-              <RefreshCw />
-              重试连接
-            </button>
+            <span>
+              {notice}
+              {pathProblem && tab.cwd && (
+                <>
+                  <br />
+                  项目路径：<bdi>{tab.cwd}</bdi>
+                </>
+              )}
+            </span>
+            {(!pathProblem || !connected) && (
+              <button onClick={retry} disabled={connecting}>
+                <RefreshCw />
+                {pathProblem ? '重新加载' : '重试连接'}
+              </button>
+            )}
           </div>
         )}
         <div className="chat-composer">
@@ -276,6 +300,14 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
             <Folder />
             {tab.cwd}
           </span>
+          {runtime.device && visible && runtime.device.endpointId === runtime.endpointId && (
+            <ChatUsage
+              machine={runtime.device}
+              provider={runtime.provider}
+              model={runtime.selectedModel?.id ?? runtime.model}
+              running={session.status === 'running'}
+            />
+          )}
           <small>Enter 发送 · Shift+Enter 换行</small>
         </div>
       </div>

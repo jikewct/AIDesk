@@ -21,7 +21,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 import type { ProjectEntry, ProjectListing } from '../../../../shared/project-files'
-import { useDesk } from '../../store/workspace'
+import { useSelection, useDesk } from '../../store/workspace'
 import { FloatingPopup } from '../ui/FloatingPopup'
 import { CreateEntryDialog } from './CreateEntryDialog'
 import './project-files.css'
@@ -40,7 +40,8 @@ export function ProjectExplorer({
   close: () => void
   resize: (value: number) => void
 }) {
-  const { target, tasks, machines } = useDesk()
+  const { target } = useSelection('项目')
+  const { tasks, machines } = useDesk()
   const task = tasks.find((task) => task.id === target.taskId)
   const machine = machines.find((machine) => machine.id === target.machineId)
   return (

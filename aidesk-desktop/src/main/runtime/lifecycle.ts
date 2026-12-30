@@ -5,7 +5,13 @@ import { promisify } from 'node:util'
 import { AIDeskClient, RuntimeError } from '@aidesk/runtime-sdk'
 import { errorCode, log } from '../logging'
 
-export type HostState = { online: boolean; owned: boolean; update: boolean; code?: string }
+export type HostState = {
+  macPermissions?: { screen: boolean; input: boolean }
+  online: boolean
+  owned: boolean
+  update: boolean
+  code?: string
+}
 
 async function buildId(path: string) {
   const hash = createHash('sha256')
@@ -40,6 +46,7 @@ export class BackgroundHost {
       : undefined
     return {
       build: typeof build === 'string' && build ? build : undefined,
+      macPermissions: info.macPermissions,
       heartbeat: info.heartbeat
     }
   }
@@ -81,6 +88,7 @@ export class BackgroundHost {
     }
     const { heartbeat, build } = active
     this.changed({
+      macPermissions: active.macPermissions,
       online: heartbeat.state === 'online',
       owned: !!build,
       update: !!build && build !== this.build,

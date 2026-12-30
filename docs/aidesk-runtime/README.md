@@ -126,7 +126,7 @@ Windows PowerShell 示例
 | 日志 | `RUST_LOG` 默认 `info`。出口由 `AIDESK_LOG_STDERR` 控制，默认 `0`，开发脚本设为 `1`。轮转上限 25 MiB，保留 7 天、最多 7 个归档 |
 | 会话存储和授权 | `--session-store` 默认 `file`，可选 `keyring`。目标 Host 按[当前授权规则](permission-service.md)校验同账号成员。 |
 | Agent | 启动时记录 `AIDESK_CODEX_BIN`、`AIDESK_CLAUDE_BIN`、`AIDESK_REMOTE_CODEX_BIN`、`AIDESK_REMOTE_CLAUDE_BIN` 及 PATH 搜索目录。未指定本地程序时显示 `auto`，远程启动器未配置时显示 `unset` |
-| 账号访问 | `AIDESK_ALLOW_ACCOUNT_CODEX` 默认 `0`。开启后仍需实时校验同账号身份，已指定的远程启动器优先，启动器不可用时不会绕过它 |
+| 账号访问 | `AIDESK_ALLOW_ACCOUNT_CODEX` 和 `AIDESK_ALLOW_ACCOUNT_CLAUDE` 均默认 `1`。设为 `0` 可分别禁止同账号设备使用目标机对应的本地登录身份 |
 
 [配置加载模块](../../aidesk-runtime/src/config/mod.rs) 在启动时解析并校验输入，将配置按职责交给各服务。布尔环境开关使用 `0` 或 `1`。启动参数、环境变量和已读取的文件内容不会在业务请求中重新加载。输入无效时，先检查启动终端的错误输出。配置解析失败时还没有初始化文件日志。
 
@@ -328,9 +328,11 @@ Host 从绝对 PATH 目录查找本机 CLI，也可在启动前设置 `AIDESK_CO
 
 同账号已绑定设备可访问全部项目的对话正文、发送和取消操作。恢复已保存的设备可加 `--expected-endpoint-id`。例如 `adrt ai --device 0123456789 status <项目ID> <会话ID>`。
 
-远程发送默认关闭。使用隔离模式时，目标机管理员需为对应提供方配置 `AIDESK_REMOTE_CODEX_BIN` 或 `AIDESK_REMOTE_CLAUDE_BIN`，指向已隔离的可信启动程序。它需要接受与官方 CLI 一致的参数及标准输入输出协议，在传入的工作目录内只读执行，限制工作区外访问、命令、hooks 和外部工具，并为连续调用保留同一用户的原生上下文。Runtime 不提供或验证外部沙箱，不能用未隔离的普通 CLI 代替。未配置且未启用下述同账号模式时仍可授权查看历史，远程发送返回 `forbidden`。
+目标 Host 每次校验同账号身份。通过后，远程设备默认可以使用目标机已安装并登录的 Codex 和 Claude Code，消耗目标机账号的额度。仅在信任账号下全部设备时保留默认值。只读问答仍可能读取敏感内容，工具限制不提供系统级隔离。macOS 会在 PATH 之后查找 `~/.local/bin`、`/opt/homebrew/bin` 和 `/usr/local/bin`。
 
-仅在信任账号下全部设备时，可在目标 Host 启动前设置 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 并重启。此时已验证的同账号设备可使用目标机用户的普通 Codex 和登录状态，仍采用只读沙箱，但缺少外部启动器的隔离。Claude Code 不适用。若设置了 `AIDESK_REMOTE_CODEX_BIN`，则始终优先使用该启动器，路径无效也不会回退。取消同账号模式需移除开关并重启 Host。
+在目标机设置 `AIDESK_ALLOW_ACCOUNT_CODEX=0` 或 `AIDESK_ALLOW_ACCOUNT_CLAUDE=0` 并重启 Host，可分别禁止借用本地身份，不影响本机使用。若未配置对应的隔离启动器，远程发送将返回 `forbidden`。
+
+如需隔离，可配置 `AIDESK_REMOTE_CODEX_BIN` 或 `AIDESK_REMOTE_CLAUDE_BIN`。无论上述开关取值如何，已配置的远程启动器始终优先，路径无效或启动失败时不会回退到本地身份。启动器须兼容官方 CLI 参数和标准输入输出协议，保留连续调用的用户上下文，并限制工作区外读取、写入、命令、hooks 和外部工具。部署方负责提供并验证隔离。
 
 详见 [AIService](ai-service.md) 和 [IPC 协议](../protocols/aidesk-runtime/ipc/README.md)。
 

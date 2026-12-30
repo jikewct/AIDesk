@@ -132,6 +132,7 @@ export function Transfers() {
   const [jobs, set] = useState<Transfer[]>([])
   const [open, expand] = useState(false)
   const [hint, show] = useState('')
+  const active = useDesk((s) => s.view === '文件')
   const scope = useDesk((s) => s.account?.scope)
   useEffect(() => {
     clipboard = undefined
@@ -149,6 +150,13 @@ export function Transfers() {
     }
     void window.desk.files({ action: 'jobs' }).then((r) => receive(r.jobs ?? []))
     const unsubscribe = window.desk.onTransfers(receive)
+    return () => {
+      alive = false
+      unsubscribe()
+    }
+  }, [])
+  useEffect(() => {
+    if (!active) return
     // 只截获应用内文件拖放。Tab 拖拽完整交给 Dockview。
     let last: HTMLElement | null = null,
       timer: number | undefined
@@ -195,14 +203,12 @@ export function Transfers() {
     window.addEventListener('drop', handle, true)
     window.addEventListener('dragend', reset, true)
     return () => {
-      alive = false
-      unsubscribe()
-      clearTimeout(timer)
+      reset()
       window.removeEventListener('dragover', handle, true)
       window.removeEventListener('drop', handle, true)
       window.removeEventListener('dragend', reset, true)
     }
-  }, [])
+  }, [active])
   const running = jobs.filter((j) => j.state === '等待' || j.state === '传输中')
   const current = running.find((j) => j.state === '传输中')
   if (!jobs.length && !hint) return null

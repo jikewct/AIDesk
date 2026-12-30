@@ -1,0 +1,22 @@
+.mac-control-access {
+  margin: 4px 10px 8px;
+  padding: 10px;
+  border: 1px solid #ead5a5;
+  background: #fff8e9;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #73460f;
+}
+.mac-control-access p {
+  color: #795527;
+  margin: 5px 0;
+  line-height: 1.5;
+}
+.mac-control-access button {
+  color: #175cb9;
+  font-size: 12px;
+  padding: 4px 0;
+}
+.mac-control-access button:hover {
+  text-decoration: underline;
+}

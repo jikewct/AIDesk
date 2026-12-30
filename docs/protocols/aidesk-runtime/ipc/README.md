@@ -99,7 +99,7 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 | 方法                        | params                              | result                                                                                                                                                       |
 | ------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `runtime.status`          | `{}`                                | 内存快照 `{ version, endpoint_id, device_code?, user?, heartbeat, node_running }`。版本为 Host 程序版本，未知设备码和用户为 null，不触发网络或读取凭据                                        |
-| `runtime.info`            | `{}`                                | API 版本、Runtime 版本、账号服务 origin、endpoint ID、支持的方法列表                                                                                                            |
+| `runtime.info`            | `{}`                                | API 版本、Runtime 版本、账号服务 origin、endpoint ID、支持的方法列表。macOS 桌面 Host 可返回 `mac_permissions`，其中 `screen` 为屏幕录制权限，`input` 为键鼠事件发送权限。结果只用于本机诊断，缺失表示未知                                                                                                            |
 | `runtime.config`          | `{}`                                | 已认证的本机只读查询。返回 Host 启动快照，各组字段为 `{value, from}`。`host.desktop_build.value` 为桌面端拉起后台 Host 时传入的 Runtime SHA-256 标识，空或缺失表示不由桌面端管理，仅用于版本比对。含真实绝对目录 `host.data_dir.value`，不含密钥、令牌或完整启动器路径。拒绝额外参数，不支持跨设备路由。先检查 `runtime.info.methods`，未提供快照的嵌入式 Host 不公布此方法 |
 | `runtime.stop`            | `{}`                                | `null`，通知当前 Host 正常关闭，已受理的写入继续完成。仅在明确要求停止时调用                                                                                                                 |
 | `device.identity`         | `{}`                                | 本机 `endpoint_id`、`key_path`，不含私钥                                                                                                                             |
@@ -132,7 +132,7 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 
 `project.*` 与 `ai.connect` 共用目标校验。省略路由字段表示本机。远端必须提供 10 位数字字符串 `device_code`，可附加字符串 `expected_endpoint_id`。字段类型错误（包括显式 null）、仅传预期端点或解析到本机均返回 `invalid_params`。预期身份与查询结果不符时返回 `conflict`，不会转发或回退到本机。
 
-项目路径由目标 Host 解析，必须为绝对目录路径。目录不可用或创建会话时无法写入项目的 `.ai/sessions` 目录返回 `path_unavailable`，SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
+项目路径由目标 Host 解析，必须为绝对目录路径。找不到项目目录返回 `project_dir_missing`，路径包含非目录项返回 `project_not_directory`，拒绝访问返回 `project_access_denied`，其他路径异常保留 `path_unavailable`。创建会话时，`.ai` 或 `.ai/sessions` 是文件或符号链接返回 `transcript_dir_invalid`，无法创建记录返回 `transcript_create_failed`。错误响应不含实际路径，由桌面端展示当前项目路径。SQLite 索引读写或旧数据导入失败返回 `project_store_error`。会话接口只返回元数据。数据结构及调用示例见 [ProjectService](../../../aidesk-runtime/project-service.md)。
 
 `device.code` 和 `device.bind` 的平台和 Runtime 版本由本机生成，不接受外部密钥或 endpoint ID。
 签名接口只允许 DeviceService 的设备挑战流程，不提供通用签名。

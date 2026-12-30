@@ -203,6 +203,7 @@ function groupTurn(
     end: turn.finished_at,
     state: turn.state,
     activity: turn.activity,
+    errorCode: turn.error_code,
     error: turn.state === 'failed' ? (aiErrors[turn.error_code ?? ''] ?? '本轮执行失败') : undefined
   }
 }

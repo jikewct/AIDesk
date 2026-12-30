@@ -12,6 +12,7 @@
       "project.get",
       "ai.connect"
     ],
+    "mac_permissions": { "screen": true, "input": false },
     "heartbeat": {
       "state": "stopped",
       "device_code": null,
@@ -90,6 +91,7 @@
         "methods": [
           "ai.provider.list",
           "ai.provider.get",
+          "ai.usage.get",
           "ai.model.list",
           "ai.model.get",
           "ai.session.create",

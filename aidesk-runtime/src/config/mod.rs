@@ -231,7 +231,8 @@ impl RuntimeConfig {
                 "remote_claude_bin": bin(&a.remote_claude,"unset"),
             },
             "security": {
-                "account_codex": setting(self.agent.account_codex.unwrap_or(false),specified(self.agent.account_codex.is_some(),Env)),
+                "account_codex": setting(self.agent.account_codex.unwrap_or(true),specified(self.agent.account_codex.is_some(),Env)),
+                "account_claude": setting(self.agent.account_claude.unwrap_or(true),specified(self.agent.account_claude.is_some(),Env)),
             },
         })
     }

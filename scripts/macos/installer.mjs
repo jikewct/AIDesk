@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { localSigningIdentity } from './local-signing.mjs'
 import { createRelease } from '../release.mjs'
 
 const identity = process.env.AIDESK_MAC_IDENTITY
@@ -19,20 +20,39 @@ export async function prepareMacApp(app, version, installer) {
   const release = installer ? createRelease(version) : undefined
   if (release) writeFileSync(join(resources, 'aidesk-release.json'), JSON.stringify(release.config))
   // 先签嵌套二进制，最后封存整个应用以及更新公钥。
-  if (identity) {
-    const { sign } = await import('@electron/osx-sign')
-    await sign({
+  // Electron Packager 默认给不同角色的 Helper 使用同一个标识。
+  for (const role of ['GPU', 'Plugin', 'Renderer']) {
+    const plist = join(
       app,
-      identity,
-      binaries: [runtime],
-      preAutoEntitlements: false,
-      optionsForFile: () => ({ hardenedRuntime: true })
-    })
-  } else {
-    console.warn('使用本机临时签名，未进行 Apple 公证')
-    run('codesign', '--force', '--sign', '-', runtime)
-    run('codesign', '--force', '--deep', '--sign', '-', app)
+      'Contents/Frameworks',
+      `AIDesk Helper (${role}).app/Contents/Info.plist`
+    )
+    run(
+      '/usr/bin/plutil',
+      '-replace',
+      'CFBundleIdentifier',
+      '-string',
+      'com.aidesk.desktop.helper.' + role.toLowerCase(),
+      plist
+    )
   }
+  const { sign } = await import('@electron/osx-sign')
+  const signingIdentity = identity || localSigningIdentity()
+  if (!identity) console.warn('使用本机固定自签名，未进行 Apple 公证', signingIdentity)
+  await sign({
+    app,
+    identity: signingIdentity,
+    identityValidation: Boolean(identity),
+    binaries: [runtime],
+    // 语言资源由框架封存，不作为可执行文件逐个签名。
+    ignore: (file) => file.endsWith('.pak'),
+    preAutoEntitlements: false,
+    optionsForFile: (file) => ({
+      hardenedRuntime: Boolean(identity),
+      timestamp: identity ? undefined : 'none',
+      additionalArguments: file === runtime ? ['--identifier', 'com.aidesk.runtime'] : []
+    })
+  })
   run('codesign', '--verify', '--deep', '--strict', app)
   if (profile) {
     const archive = app + '.zip'

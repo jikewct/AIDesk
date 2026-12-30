@@ -575,3 +575,12 @@ useDesk.subscribe((state, previous) => {
     // Storage may be unavailable; the live workspace remains usable.
   }
 })
+
+// 后台工作区只读取属于自己的选中设备、项目和标签。
+export function useSelection(view: WorkspaceView): Selection {
+  const target = useDesk((s) => (s.view === view ? s.target : s.selections[view]?.target))
+  const activeByTask = useDesk((s) =>
+    s.view === view ? s.activeByTask : s.selections[view]?.activeByTask
+  )
+  return { target: target ?? { machineId: 'local' }, activeByTask: activeByTask ?? {} }
+}

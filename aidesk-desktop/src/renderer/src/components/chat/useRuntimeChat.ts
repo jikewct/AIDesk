@@ -335,6 +335,7 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
       const status = await window.desk.ai.history(c, { turn_id: turnId }).catch(() => undefined)
       if (status?.turns[0]?.turn_id !== turnId) throw error
     }
+    return turnId
   }
   async function stop() {
     if (task && id && view.turnId)
@@ -346,10 +347,9 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
     reprobe((n) => n + 1)
     reload((n) => n + 1)
   }
-  const remoteNotice =
-    provider === 'codex'
-      ? '远程 Codex 不可用。请检查目标设备的隔离启动器 AIDESK_REMOTE_CODEX_BIN。若信任同账号下的全部设备，也可设置 AIDESK_ALLOW_ACCOUNT_CODEX=1 并重启 Runtime，使用已登录的本机 Codex。'
-      : '远程 Claude Code 不可用。请在目标设备上将 AIDESK_REMOTE_CLAUDE_BIN 指向可信的隔离启动器，重启 Runtime 后重试。'
+  const agentName = provider === 'codex' ? 'Codex' : 'Claude Code'
+  const agentKey = provider === 'codex' ? 'CODEX' : 'CLAUDE'
+  const remoteNotice = `远程 ${agentName} 不可用。请确认目标设备已安装并登录 ${agentName}，且 AIDESK_ALLOW_ACCOUNT_${agentKey} 未设为 0。若已配置 AIDESK_REMOTE_${agentKey}_BIN，请检查该隔离启动器。修改配置后请重启目标设备的 Runtime。`
   const notice = legacyHost
     ? '本机 Runtime 版本过旧，无法连接本机或远程 AI。请更新并重启本机 Runtime。'
     : !online
@@ -372,6 +372,7 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
     stop,
     retry,
     device,
+    endpointId: task?.endpointId,
     providers,
     providerError: !online ? notice : probeError,
     probing: online && probing,

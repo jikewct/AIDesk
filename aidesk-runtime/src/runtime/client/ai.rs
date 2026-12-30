@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use aidesk_types::{
-    AiConfig, AiStatus, ConfigPatch, ModelInfo, ModelList, Provider, ProviderInfo, SendOptions,
-    TokenUsage, Turn,
+    AiConfig, AiStatus, ConfigPatch, ModelInfo, ModelList, Provider, ProviderInfo, ProviderUsage,
+    SendOptions, TokenUsage, Turn, UsageLimit, UsageWindow,
 };
 pub struct AiClient<'a> {
     runtime_client: &'a RuntimeClient,
@@ -51,6 +51,9 @@ impl<'a> AiClient<'a> {
         Ok(serde_json::from_value(
             connection.call(method, params).await?,
         )?)
+    }
+    pub async fn usage(&self, provider: Provider) -> Result<ProviderUsage> {
+        self.call("ai.usage.get", json!({"provider":provider})).await
     }
     pub async fn models(&self, provider: Provider, refresh: bool) -> Result<ModelList> {
         self.call(

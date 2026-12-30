@@ -10,7 +10,9 @@
 
 打包时优先复用通过 SHA-256 校验的 Electron 缓存。首次下载超时可设置 `ELECTRON_MIRROR` 后重试。
 
-Windows 需要保留整个免安装目录及其相对路径。Mac 只需复制完整的 `AIDesk.app`，跨机分发推荐使用 DMG。目标机无需安装 Node.js、Rust 或开发工具。使用 Codex、Claude Code 时，执行任务的设备仍需配置对应工具。
+Windows 需要保留整个免安装目录及其相对路径。Mac 只需复制完整的 `AIDesk.app`，跨机分发推荐使用 DMG。目标机无需安装 Node.js、Rust 或开发工具。执行 AI 任务的设备需安装并登录对应 CLI。
+
+同账号设备默认可使用目标机的 Codex 和 Claude Code 登录状态及额度。若不信任账号下全部设备，请在目标 Host 启动前设置 `AIDESK_ALLOW_ACCOUNT_CODEX=0` 和 `AIDESK_ALLOW_ACCOUNT_CLAUDE=0`。已配置的隔离启动器仍可使用，详见[远程访问](../aidesk-runtime/README.md#远程访问)。
 
 ## macOS 应用与 DMG
 
@@ -25,7 +27,11 @@ Apple Silicon 产物在 `dist/mac-arm64/`，Intel 在 `dist/mac-x64/`。每个�
 
 ### 签名与公证
 
-本机构建默认使用临时签名。对外分发前，在构建机钥匙串中配置 Developer ID Application 证书和 `notarytool` 凭据，使用以下环境变量构建。指定公证配置后，脚本会分别提交应用和 DMG，并附加公证票据。
+本机运行 `npm run package` 或 `npm run package:installer` 时，若未设置 `AIDESK_MAC_IDENTITY`，首次构建会创建有效期十年的 `AIDesk Local Code Signing` 自签名证书和私钥，导入当前用户的默认钥匙串。后续构建复用同一身份，不修改系统信任根。遇到同名的多个身份或签名失败时构建报错，不回退到临时签名。钥匙串如提示使用密钥，请先确认申请程序为系统的 codesign。
+
+主应用标识为 `com.aidesk.desktop`，Runtime 使用 `com.aidesk.runtime`，各个 Electron Helper 有独立的固定标识。可通过 `codesign -dr- /Applications/AIDesk.app` 和 `codesign -dr- /Applications/AIDesk.app/Contents/Resources/runtime/aidesk-runtime` 查看身份规则。自签名版本应包含稳定的标识和证书指纹。迁移构建机前请在钥匙串访问中加密备份证书及私钥，切勿提交到仓库。相同名称的新证书具有不同指纹。
+
+对外分发前，在构建机钥匙串中配置 Developer ID Application 证书和 `notarytool` 凭据，使用以下环境变量构建。指定公证配置后，脚本会分别提交应用和 DMG，并附加公证票据。
 
 ```sh
 export AIDESK_MAC_IDENTITY="Developer ID Application: 组织名 (TEAMID)"
@@ -61,7 +67,7 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 
 - 双击包根目录的 `AIDesk.exe`。Desktop 在当前用户会话中复用已有 Host，或无控制台启动 `runtime/aidesk-runtime.exe host`。关闭主窗口会保留托盘和 Host，双击托盘图标或再次启动可恢复窗口。
 - 托盘可查看在线状态、复制设备码、打开日志目录和重启桌面端启动的 Host。选择“退出 AIDesk”或执行 `.\AIDesk.exe --quit` 关闭桌面端及其后台 Host。独立启动的 Host 不由托盘停止或重启。
-- “登录时自动启动”默认关闭。勾选后只在当前用户登录时以 `--background` 启动托盘和 Host。移动目录前先取消勾选，迁移后重新启用。注销会结束用户进程。需要锁屏控制时另行运行 `Install-Service.cmd`，见[桌面服务](../aidesk-runtime/desktop-service-windows.md)。
+- “登录时自动启动”默认关闭。勾选后只在当前用户登录时以 `--background` 启动托盘和 Host。移动目录前先取消勾选，迁移后重新启用。注销会结束用户进程。需要锁屏控制且尚未安装 Helper 时，可在设置中安装，或双击包内的 `Install-Service.cmd`。
 - Desktop 意外退出后 Host 可继续工作。托盘运行时每 5 秒检查 Host，仅在确认不可用时拉起，失败后逐步延长到 60 秒。重启不会恢复已中断的远控或终端会话。
 - 若启动时发现桌面端留下的后台 Host 与当前包的 Runtime 摘要不同，托盘会提示切换。确认后重启到当前包版本。免安装版不下载更新。更新整个便携包前应从托盘退出。
 - 可设置 `AIDESK_DIST_DIR` 指定打包和验收输出根目录，默认使用 `dist`。如旧包仍在运行，请使用独立输出目录或先退出。
@@ -70,6 +76,16 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 
 - 应用复用独立 Host，或在后台启动并监控随包 Host。关闭窗口后保留菜单栏图标和 Host，点菜单栏的「打开主界面」或再次启动即可恢复。若图标被收起，请展开系统隐藏的菜单栏项目。选择「退出 AIDesk」或按 ⌘Q 会停止桌面端管理的 Host，独立启动的 Host 继续运行。
 - 菜单栏可复制设备码、查看日志、重启托管的 Host 和选择登录时自动启动。登录启动仅驻留后台。初次使用时按需允许本地网络、屏幕录制和辅助功能权限。
+
+#### 能看到 Mac 画面，但鼠标和键盘无响应
+
+屏幕录制负责采集画面，辅助功能负责向被控 Mac 发送鼠标和键盘事件。请在**被控 Mac** 上检查权限。
+
+1. 将 AIDesk 拖到「应用程序」后再打开。侧栏提示键鼠不可用时，点击「申请辅助功能权限」。若没有出现系统提示，再点「打开辅助功能设置」，也可从菜单栏「远程控制权限」直接进入。
+2. 在「系统设置 → 隐私与安全性 → 辅助功能」中启用正在使用的 AIDesk。若列表中没有它，点「+」选择实际安装的应用。若复用了单独启动的 Host，请检查启动该 Host 的应用，或在确认没有活动连接后退出独立 Host，再由 AIDesk 启动。
+3. 返回应用稍等几秒，确认菜单栏中「辅助功能（鼠标和键盘）」与「屏幕录制」均已授权。若状态仍未更新，请从菜单栏彻底退出并重新打开，重新连接并确认控制端未启用只读模式。从临时签名迁移到固定签名、重建证书或改用 Developer ID 时可能需要重新授权。固定签名有助于跨版本识别，首次授权和系统要求的再次确认仍须手动完成。
+
+从安装版应用目录检查当前用户 Host 的实际权限可运行 `/Applications/AIDesk.app/Contents/Resources/runtime/aidesk-runtime host-info`。输出中 `mac_permissions.screen` 表示可采集画面，`mac_permissions.input` 表示可发送键鼠事件。旧 Host 不返回这两个字段时，菜单仍可打开系统设置。
 
 ### 通用设置
 
@@ -92,4 +108,14 @@ AIDESK_DIST_DIR=dist/mac-validation npm run smoke:packaged
 AIDESK_DIST_DIR=dist/mac-validation node --import tsx tests/aidesk-desktop/mac-update-smoke.mjs
 ```
 
-更新验收模拟旧版版本号和应用目录，实际下载测试 DMG、验签、挂载、替换并启动新版，核对 Host 和隔离用户配置。正式发布前还需验证 Apple 公证及真实 GitHub Release 的跨版本升级。
+更新验收模拟旧版版本号和应用目录，实际下载测试 DMG、验签、挂载、替换并启动新版，核对 Host 和隔离用户配置。可额外设置 `AIDESK_TEST_PREVIOUS_APP` 指向上次固定签名的 `.app`，脚本会复制旧应用并按旧版主程序和 Runtime 的签名要求验证新版。对照升级前后通过 Finder 启动的 Host 权限，避免把终端继承的权限当成应用授权。正式发布前还需验证 Apple 公证及真实 GitHub Release 的跨版本升级。
+
+### Windows 真机验收记录（2026-12-30）
+
+| 验收范围 | 结果 |
+| --- | --- |
+| 安装与升级 | 隔离安装 AIDeskTest 0.1.0，确认桌面和开始菜单快捷方式已创建。从本地签名源下载 0.1.1，执行升级后用户数据保留，回装 0.1.0 被拒绝。 |
+| Host 与卸载 | 使用本地模拟设备注册服务复测，确认旧 Host 退出、新 Host 就绪。卸载后安装目录、卸载注册表项和快捷方式均已移除，用户数据仍在。测试结束后已清理隔离数据。 |
+| 正式构建与服务 | 主仓库 `2ed06e1`，子模块 `17bccb4f`。正式版更新清单签名及安装包大小、SHA-256 校验通过。另用随包 Runtime 在真机重装 Helper，保留正在运行的用户 Host。 |
+
+隔离安装禁用了服务变更和登录自启。此次未发布 GitHub Release，也未通过安装向导实测 UAC。服务重装步骤和锁屏帧率见 [Windows 锁屏远控服务](../aidesk-runtime/desktop-service-windows.md#锁屏真机验收)。

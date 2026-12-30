@@ -1062,3 +1062,13 @@ footer {
 .project-session .session-model { max-width: 30%; }
 .project-session time { font-size: 10px; white-space: nowrap; }
 .project-session.current { background: #e3e3e3; color: #222; }
+
+.workspace-view {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.workspace-view[hidden] {
+  display: none;
+}

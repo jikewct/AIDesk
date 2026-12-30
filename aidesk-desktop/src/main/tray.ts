@@ -6,6 +6,7 @@ import type { AIDeskClient } from '@aidesk/runtime-sdk'
 import { BackgroundHost, type HostState } from './runtime/lifecycle'
 import type { DesktopConfig } from './config'
 
+import { openMacPrivacy } from './mac-permissions'
 import { startUpdater } from './updates'
 import type { Release } from './releases'
 
@@ -58,6 +59,8 @@ export function startTray(
         next.online === state.online &&
         next.owned === state.owned &&
         next.update === state.update &&
+        next.macPermissions?.input === state.macPermissions?.input &&
+        next.macPermissions?.screen === state.macPermissions?.screen &&
         next.code === state.code
       )
         return
@@ -122,6 +125,22 @@ export function startTray(
           enabled: state.owned && !busy,
           click: () => void restart()
         },
+        ...(mac
+          ? [
+              {
+                label: '远程控制权限',
+                submenu: (['input', 'screen'] as const).map((key) => {
+                  const access = state.macPermissions?.[key]
+                  return {
+                    label:
+                      (key === 'input' ? '辅助功能（鼠标和键盘）' : '屏幕录制') +
+                      (access === undefined ? '…' : access ? ' · 已授权' : ' · 未授权'),
+                    click: () => void openMacPrivacy(key)
+                  }
+                })
+              }
+            ]
+          : []),
         ...(updateItem ? [updateItem()] : []),
         { label: '打开日志目录', click: () => void shell.openPath(join(client.dataDir, 'logs')) },
         { type: 'separator' },
@@ -132,5 +151,5 @@ export function startTray(
   tray.on('double-click', show)
   tray.on('balloon-click', show)
   render()
-  return { tray, host }
+  return { tray, host, getState: () => state }
 }

@@ -51,6 +51,7 @@ declare_methods!(IPC_METHODS, ipc_permission, {
 declare_methods!(AI_METHODS, ai_permission, {
     "ai.provider.list" => AiHistory,
     "ai.provider.get" => AiHistory,
+    "ai.usage.get" => AiHistory,
     "ai.model.list" => AiHistory,
     "ai.model.get" => AiHistory,
     "ai.session.create" => SessionCreate,

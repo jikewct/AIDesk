@@ -1,3 +1,4 @@
+import type { ProjectOwner } from '../../shared/api'
 import { errorCode, log, logId, machine, operation, turnId } from '../logging'
 import type { BrowserWindow } from 'electron'
 import type {
@@ -39,6 +40,22 @@ export function bindAi(
       session_id: logId(c.sessionId)
     }
   }
+  // 额度属于设备上的智能体账号，不要求设备已打开项目。
+  register('ai:usage', async (owner: ProjectOwner, provider: AIProvider) => {
+    const { route, valid } = projectRoute(owner)
+    try {
+      const usage = await client.ai(route).usage(provider)
+      if (!valid() || usage.provider !== provider) throw Error('设备或账号已变化。')
+      return usage
+    } catch (error) {
+      if (error instanceof RuntimeError) {
+        if (['unsupported_method', 'method_not_found', 'unsupported_version'].includes(error.code))
+          throw Error('目标设备的 Runtime 版本不支持额度查询。')
+        if (error.code !== 'provider_error' && aiErrors[error.code]) throw Error(aiErrors[error.code])
+      }
+      throw Error('暂时无法获取额度，请稍后刷新。')
+    }
+  })
   register('ai:opened', async (c: ChatContext) => {
     if (c?.endpointId && c.projectId) log('chat.opened', contextFields(c))
   })

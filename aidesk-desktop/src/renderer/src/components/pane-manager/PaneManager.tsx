@@ -16,16 +16,19 @@ import { FilePreview } from '../project-files/FilePreview'
 import { ChatPane } from '../chat/ChatPane'
 import { TaskContext } from './TaskContext'
 import { useShallow } from 'zustand/react/shallow'
-import { useDesk, type WorkspaceView } from '../../store/workspace'
+import { useDesk, useSelection, type WorkspaceView } from '../../store/workspace'
 
 // 每个项目独立挂载，切换后保留已打开的分栏和终端。会话和文件各自使用一个工作区。
-export function PaneManager() {
-  const view = useDesk((s) => s.view)
-  const taskId = useDesk((s) => s.target.taskId)
+export function PaneManager({ view }: { view: WorkspaceView }) {
+  const active = useDesk((s) => s.view === view)
+  const {
+    target: { taskId }
+  } = useSelection(view)
   const projects = useDesk(
     useShallow((s) => {
+      if (view !== '项目') return []
       const ids = new Set(s.tabs.filter((t) => t.view === '项目').map((t) => t.taskId))
-      if (s.view === '项目' && s.target.taskId) ids.add(s.target.taskId)
+      if (taskId) ids.add(taskId)
       return [...ids]
     })
   )
@@ -40,15 +43,9 @@ export function PaneManager() {
           </div>
         ))}
       {projects.map((id) => (
-        <ViewDock
-          key={id}
-          owner="项目"
-          projectTaskId={id}
-          visible={view === '项目' && taskId === id}
-        />
+        <ViewDock key={id} owner="项目" projectTaskId={id} visible={active && taskId === id} />
       ))}
-      <ViewDock owner="会话" visible={view === '会话' && !!taskId} />
-      <ViewDock owner="文件" visible={view === '文件' && !!taskId} />
+      {view !== '项目' && <ViewDock owner={view} visible={active && !!taskId} />}
     </div>
   )
 }
@@ -61,11 +58,8 @@ function ViewDock({
   visible: boolean
   projectTaskId?: string
 }) {
-  const taskId =
-    useDesk(
-      (s) =>
-        projectTaskId ?? (s.view === owner ? s.target.taskId : s.selections[owner]?.target.taskId)
-    ) ?? ''
+  const { target } = useSelection(owner)
+  const taskId = projectTaskId ?? target.taskId ?? ''
   const apiRef = useRef<DockviewApi | null>(null)
   const listeners = useRef<{ dispose(): void }[]>([])
   const [ready, setReady] = useState(false)

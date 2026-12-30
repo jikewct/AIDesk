@@ -31,7 +31,15 @@ pub struct RuntimeStatus {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct MacPermissions {
+    pub screen: bool,
+    pub input: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct RuntimeInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_permissions: Option<MacPermissions>,
     pub api_version: u32,
     pub runtime_version: String,
     pub endpoint_id: String,

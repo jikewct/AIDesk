@@ -15,6 +15,7 @@ import { windowHandlers } from './ipc/handlers'
 
 import { mkdirSync } from 'node:fs'
 import { installedRelease } from './releases'
+import { bindMacPermissions } from './mac-permissions'
 import { desktopService } from './windows-service'
 
 const mac = process.platform === 'darwin'
@@ -126,6 +127,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
+  if (mac && supervisor) bindMacPermissions(register, supervisor.getState)
   if (process.platform === 'win32' && background && !release?.test)
     register('windows:service', (action: string) => desktopService(runtimeBin, action))
   // 只允许会话链接交给系统浏览器，窗口内仍禁止导航和弹窗。

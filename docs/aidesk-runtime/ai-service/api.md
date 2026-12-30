@@ -15,7 +15,7 @@
 
 1. [`ai.connect`](#1-aiconnect)
 2. [`ai.provider.list`](#2-aiproviderlist)
-3. [`ai.provider.get`](#3-aiproviderget)
+3. [`ai.provider.get`](#3-aiproviderget) · [`ai.usage.get`](#设备额度-aiusageget)
 4. [`ai.model.list`](#4-aimodellist)
 5. [`ai.model.get`](#5-aimodelget)
 6. [`ai.session.create`](#6-aisessioncreate)
@@ -92,6 +92,7 @@
     "methods": [
       "ai.provider.list",
       "ai.provider.get",
+      "ai.usage.get",
       "ai.model.list",
       "ai.model.get",
       "ai.session.create",
@@ -208,6 +209,22 @@
   }
 }
 ```
+
+## 设备额度 `ai.usage.get`
+
+按连接的目标设备和必填的 `provider` 查询，与项目、会话无关。需要 AI 历史读取权限，远程调用还要通过目标设备的启动器授权。查询不发送提示词。
+
+```json
+{"id":"usage","type":"request","method":"ai.usage.get","params":{"provider":"codex"}}
+```
+
+```json
+{"id":"usage","type":"response","result":{"provider":"codex","account":"t***@example.org","plan":"plus","limits":[{"id":"codex","model":null,"windows":[{"used_percent":12,"duration_minutes":300,"resets_at":1900000000000},{"used_percent":2,"duration_minutes":10080,"resets_at":null}]}],"ordinary_usage_allowed":true}}
+```
+
+目标设备在返回前脱敏邮箱。账号、套餐、常规额度可用性、模型、周期分钟数和重置时间（Unix 毫秒）未知时为 `null`。每个额度分组可有多个周期，百分比表示已用。没有可用周期时不推断剩余额度，也不据此阻止发送。
+
+当前只接入 Codex。未实现的智能体可返回 `usage_unsupported`，未登录返回 `provider_auth_required`。执行失败时 `usage_limit_exceeded` 表示额度耗尽，`rate_limited` 表示请求限流。
 
 ## 4. `ai.model.list`
 
@@ -338,7 +355,7 @@
 
 ## 6. `ai.session.create`
 
-创建项目下的会话记录。目标 Host 分配 ID，第一次发送时才启动原生线程。项目不可用返回 not_found 或 path_unavailable。请求结果未知时先核对列表，不自动重复创建。
+创建项目下的会话记录。目标 Host 分配 ID，第一次发送时才启动原生线程。项目不在索引中返回 `not_found`。目录和会话文件异常见[项目错误码](../../protocols/aidesk-runtime/ipc/README.md)。请求结果未知时先核对列表，不自动重复创建。
 
 | 入参 | 类型 | 约束与默认值 |
 | --- | --- | --- |

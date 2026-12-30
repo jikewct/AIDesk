@@ -6,7 +6,7 @@ Runtime 支持 Codex 和 Claude Code 的文本对话、增量输出、历史回�
 
 ## 1. 服务边界
 
-沿用 [ProjectService](project-service.md) 的十个管理接口和 [Runtime IPC](../protocols/aidesk-runtime/ipc/README.md) 的 JSON v1。用户在大厅点“新建会话”时只创建本地记录。首次查询模型或发送消息时按需启动进程，打开历史记录无需安装或登录对应 CLI。
+沿用 [ProjectService](project-service.md) 的十个管理接口和 [Runtime IPC](../protocols/aidesk-runtime/ipc/README.md) 的 JSON v1。用户在大厅点“新建会话”时只创建本地记录。查询模型、查询额度或发送消息时按需启动进程。读取历史记录本身无需安装或登录对应 CLI。
 
 | 模块 | 负责 | 持有的状态 |
 | --- | --- | --- |
@@ -151,13 +151,15 @@ JSONL 事件共同字段为 `v, seq, ts, turn_id, type`。文件内 `seq` 按会
 - 本机通过已认证的 Runtime IPC 调用。远程由本机 Host 核验设备码、目标 endpoint 和账号访问权限，目标 Host 再核验调用方身份。远程代码、原生 CLI、凭据和正文文件均留在目标设备，界面只接收授权返回的事件。
 - 目标 Host 使用 PermissionService 在握手、逐帧收发和请求执行前校验同账号身份。成员可访问全部会话正文、发送和取消操作。其他设备连历史正文也不可读取。撤权后拒绝新请求并在下一次收发时关闭流，已启动任务仍由目标 Host 管理。
 - 当前 rc 节点仅注册一个应用处理器。现有处理器区分项目与 AI 请求，保留旧项目报文格式，为 AI 增加带版本的明确操作白名单和错误响应。旧对端不支持时返回 `unsupported_version` 或可识别的能力缺失提示。拒绝嵌套路由、任意 IPC、外部 cwd、可执行路径、环境变量及原生恢复 ID。
-- 首版面向只读问答和代码审查。工具白名单不等于操作系统沙箱。远程启用前须验证工作区外读取、写入、命令执行、项目 hooks 和外部工具的隔离。默认情况下，目标机须显式配置 `AIDESK_REMOTE_CODEX_BIN` 或 `AIDESK_REMOTE_CLAUDE_BIN` 指向可信的隔离启动程序。未配置则返回 `forbidden`。例外是目标 Host 显式设置 `AIDESK_ALLOW_ACCOUNT_CODEX=1` 后，已验证的同账号设备可以使用目标机的普通 Codex，缺少外部隔离。启动程序的隔离能力由部署方保证，详见 [Runtime 远程访问](README.md#远程访问)。编辑文件、运行命令以及逐次交互审批后续单独设计，禁止自动接受全部权限请求。
+- 远程问答和代码审查沿用只读限制。通过实时同账号校验的设备默认可以使用目标机的 Codex 和 Claude Code 登录身份。工具白名单不提供系统级隔离。需要隔离时请配置可信启动器，验证工作区外读取、写入、命令执行、项目 hooks 和外部工具的限制。配置和关闭方式见 [Runtime 远程访问](README.md#远程访问)。
 
 ### 错误与处理
 
 | 错误码 | 调用方处理 |
 | --- | --- |
 | `not_found` / `path_unavailable` | 检查项目可见性、会话归属及目标目录 |
+| `project_dir_missing` / `project_not_directory` / `project_access_denied` | 分别检查目录是否存在、路径是否指向文件、目标 Host 是否有权读取 |
+| `transcript_dir_invalid` / `transcript_create_failed` | 检查 .ai 和 .ai/sessions 是否为普通目录，以及写入权限和磁盘空间 |
 | `provider_unavailable` / `provider_auth_required` | 在目标设备安装、升级或登录官方 CLI |
 | `provider_mismatch` / `resume_unavailable` | 选择原提供方或显式新建会话，保留历史 |
 | `busy` / `conflict` | 查看当前轮次或核对重复请求内容 |

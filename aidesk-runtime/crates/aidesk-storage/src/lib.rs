@@ -74,13 +74,24 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+// 只传递错误类型，实际路径由桌面端从当前项目读取。
+fn directory_error(error: std::io::Error) -> StorageError {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => StorageError::new("project_dir_missing", "Project directory not found"),
+        ErrorKind::NotADirectory => StorageError::new("project_not_directory", "Project path is not a directory"),
+        ErrorKind::PermissionDenied => StorageError::new("project_access_denied", "Project directory access denied"),
+        _ => unavailable(),
+    }
+}
+
 fn directory(path: &str) -> Result<String> {
     let path = Path::new(path);
     if !path.is_absolute() {
         return Err(invalid());
     }
-    let real = fs::canonicalize(path).map_err(|_| unavailable())?;
-    fs::read_dir(&real).map_err(|_| unavailable())?;
+    let real = fs::canonicalize(path).map_err(directory_error)?;
+    fs::read_dir(&real).map_err(directory_error)?;
     real.into_os_string()
         .into_string()
         .map_err(|_| unavailable())

@@ -31,7 +31,9 @@ fn main() -> Result<()> {
                 .arg("--exercise")
                 .env("AIDESK_CODEX_BIN", &exe)
                 .env("AIDESK_CLAUDE_BIN", &exe)
-                .env("AIDESK_REMOTE_CODEX_BIN", &exe)
+                .env_remove("AIDESK_ALLOW_ACCOUNT_CODEX")
+                .env_remove("AIDESK_ALLOW_ACCOUNT_CLAUDE")
+                .env_remove("AIDESK_REMOTE_CODEX_BIN")
                 .env_remove("AIDESK_REMOTE_CLAUDE_BIN")
                 .status()?;
             ensure!(status.success(), "AI integration failed");
@@ -57,6 +59,8 @@ fn fake_codex() -> Result<()> {
         let id = &req["id"];
         let params = &req["params"];
         match req["method"].as_str().unwrap() {
+            "account/read" => send(json!({"id":id,"result":{"account":{"email":"tester@example.org","planType":"plus"}}})),
+            "account/rateLimits/read" => send(json!({"id":id,"result":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1900000000},"secondary":{"usedPercent":16,"windowDurationMins":10080}},"ordinaryUsageAllowed":false}})),
             "model/list" if params["cursor"].is_null() => send(
                 json!({"id":id,"result":{"data":[{"id":"one","model":"fixture","displayName":"Fixture","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"}],"nextCursor":"more"}}),
             ),
@@ -92,6 +96,13 @@ fn fake_codex() -> Result<()> {
                 } else {
                     ensure!(params["cwd"] == root.as_str());
                     let text = params["input"][0]["text"].as_str().unwrap();
+                    if text == "quota" {
+                        send(json!({"id":id,"result":{"turn":{"id":turn}}}));
+                        send(json!({"method":"turn/completed","params":{"threadId":tid,"turn":{
+                            "id":turn,"status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"usage reached"}
+                        }}}));
+                        continue;
+                    }
                     if text == "crash" {
                         return Ok(());
                     }
@@ -138,6 +149,8 @@ fn fake_codex() -> Result<()> {
     }
 }
 fn fake_claude(args: &[String]) -> Result<()> {
+    ensure!(args.windows(2).any(|a| a == ["--permission-mode", "dontAsk"]));
+    ensure!(args.windows(2).any(|a| a == ["--tools", "Read,Glob,Grep"]));
     if args.iter().any(|a| a == "--input-format") {
         ensure!(receive()?["request"]["subtype"] == "initialize");
         send(
@@ -348,6 +361,10 @@ async fn exercise() -> Result<()> {
         pid,
         stream_body(&mut replay, recovered.turn_id, "turn.completed").await?
     );
+    let quota = b.send("quota", SendOptions::default()).await?;
+    stream_body(&mut replay, quota.turn_id, "turn.failed").await?;
+    let detail = b.history(json!({"turn_id":quota.turn_id})).await?;
+    assert_eq!(detail["turns"][0]["error_code"], "usage_limit_exceeded");
     // Keep this subscription alive across a Host restart and IPC token change.
     drop(first);
     let mut sessions = Vec::new();
@@ -629,10 +646,13 @@ async fn exercise() -> Result<()> {
     let chat = ai.session(&p.id, &sessions[0].0);
     let cursor = chat.status().await?.last_seq;
     assert!(!ai.models(Provider::Codex, false).await?.cached);
-    assert_eq!(
-        code(ai.models(Provider::ClaudeCode, false).await.unwrap_err()),
-        "forbidden"
-    );
+    let usage = ai.usage(Provider::Codex).await?;
+    assert_eq!(usage.account.as_deref(), Some("t***@example.org"));
+    assert_eq!(usage.limits[0].windows[1].duration_minutes, Some(10080));
+    assert_eq!(usage.limits[0].windows[0].resets_at, Some(1_900_000_000_000));
+    assert_eq!(usage.ordinary_usage_allowed, Some(false));
+    assert_eq!(code(ai.usage(Provider::ClaudeCode).await.unwrap_err()), "usage_unsupported");
+    assert!(!ai.models(Provider::ClaudeCode, false).await?.cached);
     let config = chat
         .configure(ConfigPatch {
             model: None,
@@ -665,14 +685,12 @@ async fn exercise() -> Result<()> {
         consume(&chat, turn.turn_id, cursor, "turn.completed").await?,
         "continued"
     );
+    let claude = ai.session(&p.id, &sessions[1].0);
+    let cursor = claude.status().await?.last_seq;
+    let turn = claude.send("remote", SendOptions::default()).await?;
     assert_eq!(
-        code(
-            ai.session(&p.id, &sessions[1].0)
-                .send("remote", SendOptions::default())
-                .await
-                .unwrap_err()
-        ),
-        "forbidden"
+        consume(&claude, turn.turn_id, cursor, "turn.completed").await?,
+        "continued"
     );
     // A subscription opened before logout must not deliver later local changes.
     let mut feed = chat.subscribe(None).await?;

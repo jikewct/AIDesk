@@ -93,6 +93,7 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
   })
   await Promise.all([client.connect(), client.connect()])
   assert.deepEqual(calls, ['runtime.info', 'device.identity'])
+  assert.deepEqual((await client.runtime.info()).macPermissions, { screen: true, input: false })
   assert.deepEqual(await client.runtime.config(), cases.config.response.result)
   const projects = client.projects()
   const project = await projects.open(cases.open.request.params.path)

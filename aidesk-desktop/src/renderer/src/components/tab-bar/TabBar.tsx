@@ -12,7 +12,7 @@ export function TabBar({
   show?: () => void
   settings: () => void
   filesHidden: boolean
-  toggleFiles: () => void
+  toggleFiles?: () => void
 }) {
   const { view, target, tasks, machines, tabs, activeByTask, close, create, select } = useDesk()
   const task = tasks.find((t) => t.id === target.taskId)
@@ -30,14 +30,14 @@ export function TabBar({
         e.preventDefault()
         close(activeByTask[target.taskId]!)
       }
-      if (e.key.toLowerCase() === 't') {
+      if (e.key.toLowerCase() === 't' && view !== '文件') {
         e.preventDefault()
         if (task) create(task.id)
       }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [task, tabs, target, activeByTask, close, create])
+  }, [view, task, tabs, target, activeByTask, close, create])
   return (
     <header
       data-terminal-focus-release-surface="true"

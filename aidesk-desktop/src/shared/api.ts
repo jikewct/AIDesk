@@ -58,7 +58,11 @@ export type ViewerUpdate = {
   state: import('@aidesk/runtime-sdk').ViewerState
   error?: string
 }
+export type MacControlAccess = { screen: boolean; input: boolean; owned: boolean }
 export interface Desktop {
+  macPermissions?(
+    action: 'status' | 'request' | 'input' | 'screen'
+  ): Promise<MacControlAccess | undefined>
   files(command: import('./browser').FileCommand): Promise<import('./browser').FileResult>
   onTransfers(listener: (jobs: import('./browser').Transfer[]) => void): () => void
   windowsService?(

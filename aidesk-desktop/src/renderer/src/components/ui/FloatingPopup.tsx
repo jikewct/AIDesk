@@ -1,4 +1,5 @@
 import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useDesk } from '../../store/workspace'
 import { createPortal } from 'react-dom'
 import './floating-popup.css'
 
@@ -26,6 +27,14 @@ export function FloatingPopup({
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
+  // 菜单挂在 body，切换工作区时需单独关闭。
+  useLayoutEffect(
+    () =>
+      useDesk.subscribe((next, previous) => {
+        if (next.view !== previous.view) close.current()
+      }),
+    []
+  )
   const [position, setPosition] = useState({ left: 0, top: 0, ready: false })
   function locate() {
     const popup = ref.current
@@ -67,15 +76,19 @@ export function FloatingPopup({
     const scroll = (event: Event) => {
       if (!ref.current?.contains(event.target as Node)) close.current()
     }
+    // 异步加载额度等内容会改变弹窗高度，重新对齐锚点，避免超出窗口。
+    const observer = new ResizeObserver(locate)
+    if (ref.current) observer.observe(ref.current)
     window.addEventListener('pointerdown', outside, true)
     window.addEventListener('resize', locate)
     window.addEventListener('scroll', scroll, true)
     return () => {
+      observer.disconnect()
       window.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('resize', locate)
       window.removeEventListener('scroll', scroll, true)
     }
-  }, [anchor])
+  }, [anchor, point?.x, point?.y, placement])
   return createPortal(
     <div
       ref={ref}

@@ -35,6 +35,10 @@ const desktop: Desktop = {
       ipcRenderer.removeListener('file-jobs', receive)
     }
   },
+  macPermissions:
+    process.platform === 'darwin' && !process.defaultApp
+      ? (action) => ipcRenderer.invoke('mac:permissions', action)
+      : undefined,
   windowsService:
     process.platform === 'win32' && !process.defaultApp
       ? (action) => ipcRenderer.invoke('windows:service', action)
@@ -50,6 +54,7 @@ const desktop: Desktop = {
     }
   },
   ai: {
+    usage: (owner, provider) => ipcRenderer.invoke('ai:usage', owner, provider),
     opened: (c) => ipcRenderer.invoke('ai:opened', c),
     providers: (c) => ipcRenderer.invoke('ai:providers', c),
     list: (c) => ipcRenderer.invoke('ai:list', c),

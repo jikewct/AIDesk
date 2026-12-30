@@ -84,13 +84,41 @@ async fn transcript_creation_failure_rolls_back_metadata() -> Result<()> {
     let p = projects.open(root.path().to_str().unwrap()).await?;
     assert_eq!(
         code(projects.create_session(&p.id, None).await.unwrap_err()),
-        "path_unavailable"
+        "transcript_dir_invalid"
     );
     assert!(projects.list_sessions(&p.id).await?.is_empty());
     assert_eq!(
         fs::read_to_string(root.path().join(".ai"))?,
         "existing file"
     );
+    host.shutdown_runtime_host().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_directory_errors_distinguish_read_and_write_failures() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let host = Host::start_runtime_host(common::service(data.path()).await?, HostStartupOptions::load_defaults()?).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(data.path())).await?;
+    let projects = client.projects(None);
+    let p = projects.open(root.path().to_str().unwrap()).await?;
+    let file = root.path().join("file");
+    fs::write(&file, "")?;
+    assert_eq!(code(projects.open(file.to_str().unwrap()).await.unwrap_err()), "project_not_directory");
+    // 特权测试进程可能不受目录权限位限制。
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))?;
+    if fs::read_dir(root.path()).is_err() {
+        assert_eq!(code(projects.create_session(&p.id, None).await.unwrap_err()), "project_access_denied");
+    }
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500))?;
+    if fs::create_dir(root.path().join("probe")).is_err() {
+        assert_eq!(code(projects.create_session(&p.id, None).await.unwrap_err()), "transcript_create_failed");
+    }
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    assert!(projects.list_sessions(&p.id).await?.is_empty());
     host.shutdown_runtime_host().await?;
     Ok(())
 }
@@ -199,7 +227,7 @@ async fn projects_and_sessions_survive_restart() -> Result<()> {
     dir.close()?;
     assert_eq!(
         code(projects.create_session(&p.id, None).await.unwrap_err()),
-        "path_unavailable"
+        "project_dir_missing"
     );
     assert_eq!(projects.get(&p.id).await?, restored);
     host.shutdown_runtime_host().await?;

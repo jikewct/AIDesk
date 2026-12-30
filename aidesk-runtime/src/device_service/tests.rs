@@ -843,6 +843,15 @@ async fn shared_sdk_contract() -> Result<()> {
                 .contains(method)
         );
     }
+    // 系统权限随测试进程的启动方式变化，样例只固定字段和类型。
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    for field in ["screen", "input"] {
+        let value = &info["result"]["mac_permissions"][field];
+        assert!(value.is_boolean());
+        expected["mac_permissions"][field] = value.clone();
+    }
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
+    expected.as_object_mut().unwrap().remove("mac_permissions");
     expected["methods"] = info["result"]["methods"].clone();
     expected["runtime_version"] = json!(env!("CARGO_PKG_VERSION"));
     expected["endpoint_id"] = json!(f.mock.endpoint);

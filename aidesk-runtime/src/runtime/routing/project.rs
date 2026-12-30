@@ -63,6 +63,11 @@ impl RuntimeApi {
             (None, Some(code)) => Err(match code {
                 "forbidden" => ApiError::new("forbidden", "Remote project access denied"),
                 "invalid_params" => invalid(),
+                "project_dir_missing" => ApiError::new("project_dir_missing", "Project directory not found"),
+                "project_not_directory" => ApiError::new("project_not_directory", "Project path is not a directory"),
+                "project_access_denied" => ApiError::new("project_access_denied", "Project directory access denied"),
+                "transcript_dir_invalid" => ApiError::new("transcript_dir_invalid", "Invalid session directory"),
+                "transcript_create_failed" => ApiError::new("transcript_create_failed", "Cannot create session transcript"),
                 "path_unavailable" => {
                     ApiError::new("path_unavailable", "Remote directory unavailable")
                 }
