@@ -1,4 +1,6 @@
 import { app, clipboard, dialog, Menu, nativeImage, Notification, shell, Tray } from 'electron'
+import { readFileSync } from 'node:fs'
+import trayIcon from '../../assets/AIDesk-32.png?asset'
 import { join } from 'node:path'
 import type { AIDeskClient } from '@aidesk/runtime-sdk'
 import { BackgroundHost, type HostState } from './runtime/lifecycle'
@@ -15,27 +17,15 @@ export function notifyTray(tray: Tray, content: string) {
   } else tray.displayBalloon({ title: 'AIDesk', content })
 }
 
-// 32px 蓝底白色 A，直接生成 BGRA，避免托盘依赖外部图标路径。
-function trayIcon() {
-  const pixels = Buffer.alloc(32 * 32 * 4)
-  for (let y = 0; y < 32; y++)
-    for (let x = 0; x < 32; x++) {
-      const dx = Math.abs(x - 15.5)
-      if (Math.hypot(Math.max(0, dx - 8), Math.max(0, Math.abs(y - 15.5) - 8)) > 7.5) continue
-      const leg = (y - 6) * 0.39
-      const white = y >= 6 && y < 26 && (Math.abs(dx - leg) < 2.3 || (y >= 18 && y <= 20 && dx < 6))
-      pixels.writeUInt32LE(white ? 0xffffffff : 0xff2563eb, (y * 32 + x) * 4)
-    }
-  return nativeImage.createFromBitmap(pixels, { width: 32, height: 32, scaleFactor: mac ? 2 : 1 })
-}
-
 export function startTray(
   config: DesktopConfig,
   client: AIDeskClient,
   show: () => void,
   release?: Release
 ) {
-  const tray = new Tray(trayIcon())
+  // macOS 菜单栏以 16 点显示同一张 32 像素图标。
+  const icon = nativeImage.createFromBuffer(readFileSync(trayIcon), { scaleFactor: mac ? 2 : 1 })
+  const tray = new Tray(icon)
   // 静默更新不显示安装向导，由重启后的托盘提示旧目录残留。
   const retained = process.argv.find((arg) => arg.startsWith('--retained-install='))
   if (release && retained)

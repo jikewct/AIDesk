@@ -70,6 +70,7 @@ export async function packageDesktop(runtime, buildUI, installer = false) {
     const [desktop] = await packager({
       dir: app,
       name: productName,
+      icon: resolve('aidesk-desktop/assets/AIDesk.' + (mac ? 'icns' : 'ico')),
       out: join(work, 'packaged'),
       appBundleId: 'com.aidesk.desktop',
       electronVersion,

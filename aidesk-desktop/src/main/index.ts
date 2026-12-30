@@ -5,6 +5,7 @@ import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
+import appIcon from '../../assets/AIDesk-256.png?asset'
 import { startTray, notifyTray } from './tray'
 import { createRuntime } from './runtime/client'
 import { bindAccount } from './ipc/account'
@@ -105,6 +106,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 500,
     title: 'AIDesk',
+    icon: appIcon,
     ...fullWindowChromeOptions(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -144,6 +146,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (!app.isPackaged) app.dock?.setIcon(appIcon)
   Menu.setApplicationMenu(
     process.platform === 'win32'
       ? null

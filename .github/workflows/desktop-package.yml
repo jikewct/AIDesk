@@ -10,6 +10,7 @@ on:
       - 'scripts/release.mjs'
       - 'tests/aidesk-desktop/mac-update-smoke.mjs'
       - 'aidesk-desktop/src/main/**'
+      - 'aidesk-desktop/assets/**'
       - 'scripts/package-desktop.mjs'
       - 'tests/aidesk-desktop/packaged-smoke.cjs'
       - '.github/workflows/desktop-package.yml'

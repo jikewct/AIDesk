@@ -6,7 +6,7 @@
     "strict": true,
     "jsx": "react-jsx",
     "skipLibCheck": true,
-    "types": ["node", "vite/client"],
+    "types": ["node", "vite/client", "electron-vite/node"],
     "allowImportingTsExtensions": true,
     "noEmit": true
   },

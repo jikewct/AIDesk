@@ -21,6 +21,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "AIDesk"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define MUI_ICON "../../../aidesk-desktop/assets/AIDesk.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
