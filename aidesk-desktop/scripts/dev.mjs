@@ -13,6 +13,10 @@ import { AIDeskClient } from '@aidesk/runtime-sdk'
 
 const { logLevel } = await tsImport('../src/main/config.ts', import.meta.url)
 const { DesktopLog } = await tsImport('../src/main/logging.ts', import.meta.url)
+const { runningTrays, quitTrays } = await tsImport(
+  '../src/main/runtime/tray-instance.ts',
+  import.meta.url
+)
 const desktop = fileURLToPath(new URL('../', import.meta.url))
 const vite = join(
   dirname(createRequire(import.meta.url).resolve('electron-vite/package.json')),
@@ -69,16 +73,31 @@ async function runSession(env, restart, uiArgs) {
   })
   const dataDir = client.dataDir
   const args = ['--data-dir', dataDir]
-  const existing = await client.runtime.info().catch((error) => {
-    if (error.code !== 'host_unavailable') throw error
-  })
-  if (existing) {
-    if (!restart)
-      throw Error(
-        'Host already running for ' +
-          dataDir +
-          '. Use npm run dev -- --restart-host to replace it, or npm run dev:isolated.'
-      )
+  const trays = runningTrays(dataDir)
+  const inspect = () =>
+    client.runtime.info().catch((error) => {
+      if (error.code !== 'host_unavailable') throw error
+    })
+  const existing = await inspect()
+  if (!restart && (existing || trays.length))
+    throw Error(
+      'Host or tray already running for ' +
+        dataDir +
+        '. Use npm run dev -- --restart-host to replace it, or npm run dev:isolated.'
+    )
+  if (restart) {
+    // 即使 IPC 暂时消失，托盘也会重启 Host，因此先退出同目录的托盘。
+    if (trays.length) {
+      console.log('正在退出 AIDesk 托盘及其托管的 Host…')
+      client.disconnect()
+      await quitTrays(trays)
+    }
+    const remaining = trays.length ? await inspect() : existing
+    if (
+      remaining?.methods.includes('runtime.config') &&
+      (await client.runtime.config()).host.desktop_build?.value
+    )
+      throw Error('检测到安装版管理的 Host，未找到对应托盘。请先从托盘菜单退出 AIDesk，再重试。')
     const stopped = spawnSync(executable, [...args, 'host-stop'], {
       stdio: 'inherit',
       timeout: 35000

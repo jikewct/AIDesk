@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
 import appIcon from '../../assets/AIDesk-256.png?asset'
 import { startTray, notifyTray } from './tray'
+import { registerTray } from './runtime/tray-instance'
 import { createRuntime } from './runtime/client'
 import { bindAccount } from './ipc/account'
 import { bindProjects } from './ipc/projects'
@@ -97,6 +98,8 @@ function createWindow() {
     : undefined
   const width = Math.min(1380, area?.width ?? 1380)
   const height = Math.min(880, area?.height ?? 880)
+  const macAccess = mac && supervisor
+  const serviceAccess = process.platform === 'win32' && background && !release?.test
   const win = new BrowserWindow({
     width,
     height,
@@ -111,6 +114,12 @@ function createWindow() {
     ...fullWindowChromeOptions(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      // 沙箱 preload 无法可靠读取 defaultApp，只暴露本窗口实际注册的接口。
+      additionalArguments: macAccess
+        ? ['--aidesk-mac-permissions']
+        : serviceAccess
+          ? ['--aidesk-windows-service']
+          : [],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
@@ -127,8 +136,8 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
-  if (mac && supervisor) bindMacPermissions(register, supervisor.getState)
-  if (process.platform === 'win32' && background && !release?.test)
+  if (macAccess) bindMacPermissions(register, macAccess.getState)
+  if (serviceAccess)
     register('windows:service', (action: string) => desktopService(runtimeBin, action))
   // 只允许会话链接交给系统浏览器，窗口内仍禁止导航和弹窗。
   register('window:open-web-link', async (href: string) => {
@@ -161,6 +170,11 @@ app.whenReady().then(async () => {
   )
   if (background) {
     if (mac && !showRequested) app.dock?.hide()
+    // 先登记托盘，再启动 Host。接管请求与 --quit 共用正常退出和资源清理流程。
+    app.once(
+      'quit',
+      registerTray(client.dataDir, () => app.quit())
+    )
     supervisor = startTray(config, client, showMainWindow, release)
     try {
       await supervisor.host.refresh()

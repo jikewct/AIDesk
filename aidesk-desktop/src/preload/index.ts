@@ -35,14 +35,12 @@ const desktop: Desktop = {
       ipcRenderer.removeListener('file-jobs', receive)
     }
   },
-  macPermissions:
-    process.platform === 'darwin' && !process.defaultApp
-      ? (action) => ipcRenderer.invoke('mac:permissions', action)
-      : undefined,
-  windowsService:
-    process.platform === 'win32' && !process.defaultApp
-      ? (action) => ipcRenderer.invoke('windows:service', action)
-      : undefined,
+  macPermissions: process.argv.includes('--aidesk-mac-permissions')
+    ? (action) => ipcRenderer.invoke('mac:permissions', action)
+    : undefined,
+  windowsService: process.argv.includes('--aidesk-windows-service')
+    ? (action) => ipcRenderer.invoke('windows:service', action)
+    : undefined,
   openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
     open: (owner) => ipcRenderer.invoke('viewer:open', owner),

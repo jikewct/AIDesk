@@ -225,6 +225,29 @@ async function main() {
     mkdirSync(data)
     writeFileSync(join(data, 'settings.txt'), 'public_relays=0\nlan_visible=0\n')
     await runUI(true)
+    // 使用真实打包版，验证普通启动保留托盘，显式接管按顺序退出托盘与 Host。
+    const { runDev } = await import('../../aidesk-desktop/scripts/dev.mjs')
+    const devEnv = { ...env, AIDESK_RUNTIME_BIN: runtime }
+    const tray = launch()
+    try {
+      for (let i = 0; i < 150 && !info(); i++) await delay(100)
+      assert.ok(info(), tray.log())
+      const identity = readFileSync(join(data, 'device.key'))
+      await assert.rejects(runDev(devEnv, false), /--restart-host/)
+      assert.ok(info())
+      await runDev(devEnv, true, ['-e', `
+        const assert = require('node:assert/strict')
+        assert.throws(() => process.kill(${tray.pid}, 0), { code: 'ESRCH' })
+        assert.ok(require('node:fs').existsSync(require('node:path').join(process.env.AIDESK_DATA_DIR, 'node-ipc.json')))
+      `])
+      assert.equal(await tray.done, 0, tray.log())
+      assert.deepEqual(readFileSync(join(data, 'device.key')), identity)
+      assert.ok(!info(), '开发会话结束后安装版不应自动重启')
+      console.log('Packaged tray takeover passed')
+    } finally {
+      if (await Promise.race([tray.done.then(() => false), delay(100, true)])) appCommand('--quit')
+      await tray.done
+    }
     assert.ok(!existsSync(join(data, 'node-ipc.json')))
     const host = spawn(runtime, ['host', '--managed'], {
       env,

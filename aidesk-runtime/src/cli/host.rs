@@ -214,11 +214,11 @@ async fn shutdown_host_with_deadline(shutdown: impl Future<Output = Result<()>>,
 pub(super) async fn execute_stop(data_dir: Option<PathBuf>) -> Result<()> {
     let data_dir = aidesk_device::resolve_data_dir(data_dir.as_deref())?;
     let ipc_descriptor_path = data_dir.join("node-ipc.json");
-    if !ipc_descriptor_path.try_exists()? {
-        return Ok(());
+    // 托盘退出时 IPC 可能已经删除，仍需等待节点释放设备锁。
+    if ipc_descriptor_path.try_exists()? {
+        let runtime_client = RuntimeClient::connect_to_local_host(Some(&data_dir)).await?;
+        runtime_client.request_stop().await?;
     }
-    let runtime_client = RuntimeClient::connect_to_local_host(Some(&data_dir)).await?;
-    runtime_client.request_stop().await?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     // IPC 先关闭，节点稍后才释放身份锁。两者都完成后才能立即重启。
     let node_lock_path = data_dir.join("device.key.online");

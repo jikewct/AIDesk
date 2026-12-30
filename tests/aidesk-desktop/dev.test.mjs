@@ -95,3 +95,33 @@ test('managed Host stops on supervisor pipe EOF', { timeout: 30000 }, async (t) 
   assert.equal((await done)[0], 0)
   assert.ok(!existsSync(join(env.AIDESK_DATA_DIR, 'node-ipc.json')))
 })
+
+test('dev detects a tray without Host IPC and leaves other data directories alone', { timeout: 30000 }, async (t) => {
+  const env = await workspace(t)
+  env.TEST_BUILD_RUNTIME = executable
+  const trayModule = new URL('../../aidesk-desktop/src/main/runtime/tray-instance.ts', import.meta.url)
+  const tray = async (dir) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { registerTray } from '${trayModule.href}'
+      const close = registerTray(process.argv[1], () => { close(); process.exit(0) })
+      console.log('ready')
+      process.stdin.resume()
+    `, dir], { stdio: ['pipe', 'pipe', 'inherit'] })
+    t.after(async () => {
+      if (child.exitCode === null) {
+        child.stdin.end()
+        await once(child, 'exit')
+      }
+    })
+    const [ready] = await once(child.stdout, 'data')
+    assert.equal(ready.toString().trim(), 'ready')
+    return child
+  }
+  const other = await tray(join(env.AIDESK_DATA_DIR, 'other'))
+  const owner = await tray(env.AIDESK_DATA_DIR)
+  await assert.rejects(runDev(env, false, checkUI), /--restart-host/)
+  assert.equal(owner.exitCode, null)
+  await runDev(env, true, checkUI)
+  assert.equal(owner.exitCode, 0)
+  assert.equal(other.exitCode, null)
+})

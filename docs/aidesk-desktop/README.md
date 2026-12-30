@@ -12,10 +12,12 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 
 | 根目录命令 | Host 生命周期 |
 | --- | --- |
-| `npm run dev` | 编译 Runtime 和 SDK，启动专属 Host，确认就绪后再打开 Electron。发现同目录已有 Host 时退出并保留该进程 |
-| `npm run dev -- --restart-host` | 显式停止同一数据目录的旧 Host，等待 IPC 和设备锁释放，再启动本次构建。会中断旧连接和运行中的任务，先保存工作 |
+| `npm run dev` | 编译 Runtime 和 SDK，启动专属 Host，确认就绪后再打开 Electron。发现同目录已有托盘或 Host 时退出并保留原进程 |
+| `npm run dev -- --restart` 或 `npm run dev -- --restart-host` | 正常退出同一数据目录的安装版或免安装版托盘，再停止剩余的旧 Host，等待 IPC 和设备锁释放后启动本次构建。会中断旧连接和运行中的任务，先保存工作 |
 | `npm run dev:isolated` | 使用临时数据目录和 Electron 配置，不影响原 Host。正常退出时清理临时目录，需保留的日志请提前复制 |
 | `npm run dev:ui`、`npm start` | SDK 复用已有 Host 或自动启动后台 Host。关闭 UI 时保留 Host |
+
+Windows 和 macOS 的新版托盘会在 Runtime 数据目录登记实例，即使 Host 暂时离线也能接收退出请求。开发会话结束后不会重新打开托盘，Windows SYSTEM Helper 保持运行。旧版托盘未登记实例，首次接管前请从托盘菜单选择“退出 AIDesk”。仅关闭主窗口会保留托盘。
 
 正式版见[桌面端部署](deployment.md)。Windows 可运行单文件安装程序，选择是否安装 Helper，并从 GitHub Releases 获取更新。免安装版双击包根目录的 `AIDesk.exe`，关闭窗口后由系统托盘管理后台 Host。macOS 直接打开独立的 `AIDesk.app`，或从 DMG 拖入「应用程序」。关闭窗口后可从菜单栏恢复。
 

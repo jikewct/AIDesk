@@ -146,9 +146,9 @@ switch (mode) {
     break
   case 'dev':
   case 'isolated': {
-    const restart = process.argv[3] === '--restart-host'
+    const restart = ['--restart', '--restart-host'].includes(process.argv[3])
     if (process.argv.length > 3 && (!restart || mode !== 'dev' || process.argv.length !== 4))
-      throw Error('Usage: npm run dev [-- --restart-host] or npm run dev:isolated')
+      throw Error('Usage: npm run dev [-- --restart|--restart-host] or npm run dev:isolated')
     await npm(['run', 'build:sdk'], env)
     const { runDev } = await import('../aidesk-desktop/scripts/dev.mjs')
     if (mode === 'dev') {
