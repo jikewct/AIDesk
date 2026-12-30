@@ -28,6 +28,13 @@ export function startTray(
   release?: Release
 ) {
   const tray = new Tray(trayIcon())
+  // 静默更新不显示安装向导，由重启后的托盘提示旧目录残留。
+  const retained = process.argv.find((arg) => arg.startsWith('--retained-install='))
+  if (release && retained)
+    tray.displayBalloon({
+      title: 'AIDesk ' + release.version + ' 已安装',
+      content: '旧版目录未完全删除：' + retained.slice('--retained-install='.length)
+    })
   const updateItem = release ? startUpdater(release, tray, render) : undefined
   const login = {
     name: release?.test ? 'AIDeskTest' : 'AIDesk',
