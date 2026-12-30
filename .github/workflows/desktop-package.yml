@@ -6,6 +6,9 @@ on:
       - 'deploy/aidesk-desktop/**'
       - 'scripts/desktop.mjs'
       - 'scripts/windows/**'
+      - 'scripts/macos/**'
+      - 'scripts/release.mjs'
+      - 'tests/aidesk-desktop/mac-update-smoke.mjs'
       - 'aidesk-desktop/src/main/**'
       - 'scripts/package-desktop.mjs'
       - 'tests/aidesk-desktop/packaged-smoke.cjs'
@@ -28,11 +31,11 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - run: npm run package
-        if: runner.os != 'Windows'
       - run: npm run package:installer
-        if: runner.os == 'Windows'
         env:
           AIDESK_INSTALLER_TEST: '1'
       - run: npm run smoke:packaged
+        timeout-minutes: 5
+      - run: node --import tsx tests/aidesk-desktop/mac-update-smoke.mjs
+        if: runner.os == 'macOS'
         timeout-minutes: 5

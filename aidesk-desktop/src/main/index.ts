@@ -5,7 +5,7 @@ import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { bindTerminal } from './ipc/terminal'
-import { startTray } from './tray'
+import { startTray, notifyTray } from './tray'
 import { createRuntime } from './runtime/client'
 import { bindAccount } from './ipc/account'
 import { bindProjects } from './ipc/projects'
@@ -16,14 +16,20 @@ import { mkdirSync } from 'node:fs'
 import { installedRelease } from './releases'
 import { desktopService } from './windows-service'
 
-const background = app.isPackaged && process.platform === 'win32'
+const mac = process.platform === 'darwin'
+const background = app.isPackaged && (mac || process.platform === 'win32')
 const release = background ? installedRelease(process.resourcesPath) : undefined
 if (release?.test) {
-  const profile = join(app.getPath('appData'), 'AIDeskTest')
+  const profile =
+    mac && app.commandLine.hasSwitch('user-data-dir')
+      ? app.getPath('userData')
+      : join(app.getPath('appData'), 'AIDeskTest')
   mkdirSync(profile, { recursive: true })
   app.setPath('userData', profile)
-  process.env.AIDESK_DATA_DIR = join(profile, 'host')
-  process.env.AIDESK_SERVER_URL = 'http://127.0.0.1:1'
+  const isolated = mac && process.env.AIDESK_TEST_SECONDARY_DISPLAY === '1'
+  if (!isolated || !process.env.AIDESK_DATA_DIR) process.env.AIDESK_DATA_DIR = join(profile, 'host')
+  if (!isolated || !/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.AIDESK_SERVER_URL || ''))
+    process.env.AIDESK_SERVER_URL = 'http://127.0.0.1:1'
 }
 const config = loadDesktopConfig(
   {
@@ -37,10 +43,13 @@ const { profile, renderer, testSecondaryDisplay } = config.desktop
 if (profile.value) app.setPath('userData', profile.value)
 let supervisor: ReturnType<typeof startTray> | undefined
 let quitting = false
-let showRequested = !background || !process.argv.includes('--background')
+let showRequested =
+  !background ||
+  (!process.argv.includes('--background') && !(mac && app.getLoginItemSettings().wasOpenedAtLogin))
 function showMainWindow() {
   showRequested = true
   if (quitting || !app.isReady() || (background && !supervisor)) return
+  if (mac && background) void app.dock?.show()
   const win = BrowserWindow.getAllWindows()[0]
   if (!win) return createWindow()
   if (win.isMinimized()) win.restore()
@@ -108,13 +117,14 @@ function createWindow() {
     if (!quitting && supervisor && !supervisor.tray.isDestroyed()) {
       event.preventDefault()
       win.hide()
+      if (mac) app.dock?.hide()
     }
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
-  if (background && !release?.test)
+  if (process.platform === 'win32' && background && !release?.test)
     register('windows:service', (action: string) => desktopService(runtimeBin, action))
   // 只允许会话链接交给系统浏览器，窗口内仍禁止导航和弹窗。
   register('window:open-web-link', async (href: string) => {
@@ -145,14 +155,12 @@ app.whenReady().then(async () => {
         ])
   )
   if (background) {
+    if (mac && !showRequested) app.dock?.hide()
     supervisor = startTray(config, client, showMainWindow, release)
     try {
       await supervisor.host.refresh()
     } catch {
-      supervisor.tray.displayBalloon({
-        title: 'AIDesk',
-        content: 'Host 暂时不可用，将自动重试。请从托盘查看日志。'
-      })
+      notifyTray(supervisor.tray, 'Host 暂时不可用，将自动重试。请从菜单查看日志。')
     }
   }
   if (showRequested) showMainWindow()

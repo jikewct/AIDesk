@@ -1,7 +1,7 @@
 import { packager } from '@electron/packager'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { prepareMacApp, buildDmg } from './macos/installer.mjs'
 import { createRequire } from 'node:module'
 import {
   chmodSync,
@@ -54,12 +54,12 @@ function stagePty(app) {
   if (mac) chmodSync(join(dest, native, 'spawn-helper'), 0o755)
 }
 
-export async function packageDesktop(runtime, buildUI) {
+export async function packageDesktop(runtime, buildUI, installer = false) {
   const output = resolve(process.env.AIDESK_DIST_DIR || 'dist', (mac ? 'mac-' : 'win-') + arch)
   mkdirSync(output, { recursive: true })
   const work = mkdtempSync(join(output, '.build-'))
   const app = join(work, 'app')
-  const bundle = join(work, 'AIDesk')
+  const bundle = join(work, mac ? 'AIDesk.app' : 'AIDesk')
   try {
     await buildUI(join(app, 'out'))
     const { name, productName, version, main } = require('./package.json')
@@ -78,32 +78,27 @@ export async function packageDesktop(runtime, buildUI) {
       asar: { unpackDir: 'node_modules/node-pty' },
       prune: false
     })
-    if (!mac) renameSync(desktop, bundle)
-    mkdirSync(join(bundle, 'runtime'), { recursive: true })
-    copyFileSync(runtime, join(bundle, 'runtime', mac ? 'aidesk-runtime' : 'aidesk-runtime.exe'))
-    const entry = mac ? 'AIDesk.command' : 'AIDesk.exe'
+    renameSync(mac ? join(desktop, 'AIDesk.app') : desktop, bundle)
+    const resources = mac ? join(bundle, 'Contents/Resources') : bundle
+    mkdirSync(join(resources, 'runtime'), { recursive: true })
+    copyFileSync(runtime, join(resources, 'runtime', mac ? 'aidesk-runtime' : 'aidesk-runtime.exe'))
+    const entry = mac ? 'Contents/MacOS/AIDesk' : 'AIDesk.exe'
     if (mac) {
-      renameSync(desktop, join(bundle, 'desktop'))
-      copyFileSync(join('deploy/aidesk-desktop/macos', entry), join(bundle, entry))
+      const release = await prepareMacApp(bundle, version, installer)
+      if (release) buildDmg(bundle, output, release)
     } else {
       for (const script of ['Install-Service.cmd', 'Uninstall-Service.cmd'])
         copyFileSync(join('deploy/aidesk-desktop/windows', script), join(bundle, script))
     }
-    if (mac) {
-      chmodSync(join(bundle, entry), 0o755)
-      execFileSync('codesign', [
-        '--force',
-        '--deep',
-        '--sign',
-        '-',
-        join(bundle, 'desktop/AIDesk.app')
-      ])
-    }
     // 完成构建后再替换上次的输出，避免开发环境和发布包共用 out。
-    const dest = join(output, 'AIDesk')
+    const dest = join(output, mac ? 'AIDesk.app' : 'AIDesk')
     if (existsSync(dest)) {
-      const oldWindowsBundle = !mac && existsSync(join(dest, 'AIDesk.bat')) && existsSync(join(dest, 'desktop', 'AIDesk.exe'))
-      if (!existsSync(join(dest, entry)) && !oldWindowsBundle) throw Error('目标目录包含未知内容：' + dest)
+      const oldWindowsBundle =
+        !mac &&
+        existsSync(join(dest, 'AIDesk.bat')) &&
+        existsSync(join(dest, 'desktop', 'AIDesk.exe'))
+      if (!existsSync(join(dest, entry)) && !oldWindowsBundle)
+        throw Error('目标目录包含未知内容：' + dest)
       renameSync(dest, join(work, 'previous'))
     }
     try {
@@ -112,7 +107,7 @@ export async function packageDesktop(runtime, buildUI) {
       if (existsSync(join(work, 'previous'))) renameSync(join(work, 'previous'), dest)
       throw error
     }
-    console.log('AIDesk:', join(dest, entry))
+    console.log('AIDesk:', mac ? dest : join(dest, entry))
     return { path: dest, version }
   } finally {
     rmSync(work, { recursive: true, force: true })

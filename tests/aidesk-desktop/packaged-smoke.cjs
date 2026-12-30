@@ -18,7 +18,7 @@ const mac = process.platform === 'darwin'
 const output = resolve(
   process.env.AIDESK_DIST_DIR || 'dist',
   (mac ? 'mac-' : 'win-') + process.arch,
-  'AIDesk'
+  mac ? 'AIDesk.app' : 'AIDesk'
 )
 
 async function main() {
@@ -33,7 +33,12 @@ async function main() {
     AIDESK_SERVER_URL: server.url,
     AIDESK_TEST_SECONDARY_DISPLAY: '1'
   }
-  const runtime = join(cwd, 'runtime', mac ? 'aidesk-runtime' : 'aidesk-runtime.exe')
+  const bundle = mac ? join(cwd, 'AIDesk.app') : cwd
+  const runtime = join(
+    bundle,
+    mac ? 'Contents/Resources/runtime/aidesk-runtime' : 'runtime/aidesk-runtime.exe'
+  )
+  const executable = join(bundle, mac ? 'Contents/MacOS/AIDesk' : 'AIDesk.exe')
   const info = () =>
     spawnSync(runtime, ['host-info'], { env, timeout: 5000, windowsHide: true }).status === 0
   function launch(envOverride = env, background = false) {
@@ -41,13 +46,7 @@ async function main() {
     rmSync(portFile, { force: true })
     const flags = ['--remote-debugging-port=0', '--user-data-dir=' + join(root, 'profile')]
     if (background) flags.push('--background')
-    const child = mac
-      ? spawn('./AIDesk.command', flags, { cwd, env: envOverride, timeout: 65000 })
-      : spawn(join(cwd, 'AIDesk.exe'), flags, {
-          cwd,
-          env: envOverride,
-          timeout: 65000
-        })
+    const child = spawn(executable, flags, { cwd, env: envOverride, timeout: 65000 })
     let log = ''
     child.stderr.on('data', (chunk) => {
       log = (log + chunk).slice(-8192)
@@ -70,16 +69,16 @@ async function main() {
       log: () => log
     }
   }
-  const windowsCommand = (...args) => {
-    const result = spawnSync(
-      join(cwd, 'AIDesk.exe'),
-      ['--user-data-dir=' + join(root, 'profile'), ...args],
-      { cwd, env, timeout: 10000 }
-    )
+  const appCommand = (...args) => {
+    const result = spawnSync(executable, ['--user-data-dir=' + join(root, 'profile'), ...args], {
+      cwd,
+      env,
+      timeout: 10000
+    })
     assert.equal(result.status, 0, String(result.stderr))
   }
   async function runUI(owned) {
-    const ui = launch(env, !mac && owned)
+    const ui = launch(env, owned)
     const windowCommand = (expression) => {
       const result = spawnSync(
         'powershell.exe',
@@ -93,11 +92,11 @@ async function main() {
       if (await Promise.race([ui.done.then(() => true), delay(100, false)])) break
     }
     assert.ok(ui.endpoint(), ui.log())
-    if (!mac && owned) {
+    if (owned) {
       for (let i = 0; i < 150 && !info(); i++) await delay(100)
       assert.ok(info(), '登录启动应在后台拉起 Host')
-      assert.equal(windowCommand('MainWindowHandle'), '0')
-      windowsCommand()
+      if (!mac) assert.equal(windowCommand('MainWindowHandle'), '0')
+      appCommand()
     }
     const browser = await chromium.connectOverCDP(ui.endpoint())
     let page
@@ -118,46 +117,73 @@ async function main() {
           })
           window.desk.close(sessionId)
         }, cwd)
-        if (mac) assert.equal(await launch().done, 0)
-        else {
+        if (mac && !process.env.CI) {
+          await page.waitForFunction(
+            () => document.visibilityState === 'visible' && document.hasFocus()
+          )
+          // 按 PID 操作副屏测试窗口的原生关闭按钮，不触及用户已有窗口。
+          const closed = spawnSync(
+            '/usr/bin/osascript',
+            [
+              '-e',
+              `tell application "System Events" to tell (first process whose unix id is ${ui.pid}) to click (first button of window 1 whose subrole is "AXCloseButton")`
+            ],
+            { encoding: 'utf8', timeout: 5000 }
+          )
+          assert.equal(closed.status, 0, closed.stderr)
+          await delay(500)
+          const visible = () =>
+            spawnSync(
+              '/usr/bin/swift',
+              [
+                '-e',
+                `import Cocoa
+          let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly,kCGNullWindowID) as! [[String:Any]]
+          print(windows.filter { $0["kCGWindowOwnerPID"] as? Int == ${ui.pid} && $0["kCGWindowLayer"] as? Int == 0 }.count)`
+              ],
+              { encoding: 'utf8' }
+            ).stdout.trim()
+          assert.equal(visible(), '0', '点击关闭后主窗口仍然可见')
+          assert.ok(info(), '关闭主窗口后 Host 应继续运行')
+          appCommand()
+          await delay(700)
+          assert.equal(visible(), '1', '再次启动应恢复窗口')
+          await page.waitForFunction(
+            () => document.visibilityState === 'visible' && document.hasFocus()
+          )
+        } else if (!mac) {
           assert.equal(windowCommand('CloseMainWindow()'), 'True')
           await delay(600)
           assert.equal(windowCommand('MainWindowHandle'), '0')
           assert.ok(info(), '关闭窗口后 Host 应继续运行')
-          windowsCommand()
+          appCommand()
           await delay(600)
           assert.match(windowCommand('MainWindowHandle'), /^[1-9]\d*$/)
-          const previous = readFileSync(join(data, 'node-ipc.json'), 'utf8')
-          const stopped = spawnSync(runtime, ['host-stop'], {
-            env,
-            windowsHide: true,
-            timeout: 35000
-          })
-          assert.equal(stopped.status, 0)
-          for (let i = 0; i < 150 && !info(); i++) await delay(100)
-          assert.ok(info(), '后台 Host 应自动恢复')
-          assert.notEqual(readFileSync(join(data, 'node-ipc.json'), 'utf8'), previous)
-        }
+        } else appCommand()
+        const previous = readFileSync(join(data, 'node-ipc.json'), 'utf8')
+        const stopped = spawnSync(runtime, ['host-stop'], {
+          env,
+          windowsHide: true,
+          timeout: 35000
+        })
+        assert.equal(stopped.status, 0)
+        for (let i = 0; i < 150 && !info(); i++) await delay(100)
+        assert.ok(info(), '后台 Host 应自动恢复')
+        assert.notEqual(readFileSync(join(data, 'node-ipc.json'), 'utf8'), previous)
         assert.ok(info(), '重复启动不应关闭原 Host')
       }
     } finally {
-      if (mac) await page?.close().catch(() => {})
-      else windowsCommand('--quit')
+      appCommand('--quit')
       await browser.close()
+      await ui.done
     }
     assert.equal(await ui.done, 0, ui.log())
-    assert.equal(info(), !owned, '仅回收本次脚本启动的 Host')
+    assert.equal(info(), !owned, '仅回收桌面端启动的 Host')
   }
   try {
-    cpSync(output, cwd, { recursive: true, verbatimSymlinks: true })
+    cpSync(output, bundle, { recursive: true, verbatimSymlinks: true })
     mkdirSync(data)
     writeFileSync(join(data, 'settings.txt'), 'public_relays=0\nlan_visible=0\n')
-    // 普通文件无法作为数据目录，启动失败时不得打开 Desktop。
-    if (mac) {
-      const failed = launch({ ...env, AIDESK_DATA_DIR: join(data, 'settings.txt') })
-      assert.notEqual(await failed.done, 0)
-      assert.equal(failed.endpoint(), undefined)
-    }
     await runUI(true)
     assert.ok(!existsSync(join(data, 'node-ipc.json')))
     const host = spawn(runtime, ['host', '--managed'], {

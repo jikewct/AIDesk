@@ -3,6 +3,7 @@ import { createReadStream, existsSync, readFileSync } from 'node:fs'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
+export const releaseTarget = process.platform === 'darwin' ? 'mac-' + process.arch : 'win-x64'
 export type Release = { version: string; publicKey: string; test: boolean }
 export function installedRelease(resources: string): Release | undefined {
   const file = join(resources, 'aidesk-release.json')
@@ -18,7 +19,7 @@ function versionNumber(version: string) {
   }, 0)
 }
 
-export function readManifest(current: Release, text: string) {
+export function readManifest(current: Release, text: string, target = releaseTarget) {
   const { payload, signature } = JSON.parse(text)
   if (
     typeof payload !== 'string' ||
@@ -28,7 +29,10 @@ export function readManifest(current: Release, text: string) {
   const { product, version, file, size, sha256 } = JSON.parse(payload)
   if (
     product !== (current.test ? 'AIDeskTest' : 'AIDesk') ||
-    file !== product + '-Setup-' + version + '-x64.exe' ||
+    file !==
+      (target === 'win-x64'
+        ? product + '-Setup-' + version + '-x64.exe'
+        : product + '-' + version + '-' + target + '.dmg') ||
     !Number.isSafeInteger(size) ||
     size <= 0 ||
     size > 1024 ** 3 ||
@@ -68,7 +72,10 @@ export async function downloadUpdate(
     return response.body
   }
   let manifest = ''
-  for await (const bytes of await request('latest/download/latest-win-x64.json', 20000)) {
+  for await (const bytes of await request(
+    'latest/download/latest-' + releaseTarget + '.json',
+    20000
+  )) {
     manifest += Buffer.from(bytes).toString()
     if (manifest.length > 16384) throw Error('更新清单过大')
   }

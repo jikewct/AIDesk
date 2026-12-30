@@ -63,8 +63,8 @@ npm run dev
 | `npm run dev:ui`、`npm start` | 仅启动 UI 开发服务器、预览已构建的 UI |
 | `npm run build` | 构建带 desktop 功能的 Runtime、SDK 和 Electron 应用 |
 | `npm run build:runtime`、`npm run build:ui`、`npm run build:sdk` | 分别构建，UI 会先构建 SDK |
-| `npm run package:installer` | [构建 Windows x64 单文件安装包、更新清单及免安装目录](docs/aidesk-desktop/deployment.md) |
-| `npm run package`、`npm run smoke:packaged` | [构建并验证 macOS / Windows 免安装目录](docs/aidesk-desktop/deployment.md) |
+| `npm run package:installer` | [构建 macOS DMG 或 Windows 安装程序、独立应用及签名更新清单](docs/aidesk-desktop/deployment.md) |
+| `npm run package`、`npm run smoke:packaged` | [构建并验证 macOS 应用或 Windows 免安装目录](docs/aidesk-desktop/deployment.md) |
 | `npm run build:desktop` | 单独构建桌面应用及 SDK，与 `build:ui` 等价 |
 | `npm run build:server`、`npm run build:relay`、`npm run build:all` | 独立构建服务端、中继或全部应用 |
 | `npm test` | 桌面和 SDK 单元测试、跨端协议样例、Runtime 库和终端 CLI 测试 |

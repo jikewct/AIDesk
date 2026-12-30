@@ -3,9 +3,16 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { downloadUpdate, verifyDownload, type Release } from './releases'
+import { stageMacUpdate, launchMacUpdate } from './mac-update'
 import { log } from './logging'
 
-export function startUpdater(current: Release, tray: Tray, render: () => void) {
+export function startUpdater(
+  current: Release,
+  tray: Tray,
+  render: () => void,
+  notify: (message: string) => void
+) {
+  const mac = process.platform === 'darwin'
   const directory = join(app.getPath('userData'), 'updates')
   let ready: Awaited<ReturnType<typeof downloadUpdate>>
   let busy = false
@@ -21,10 +28,13 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
         return
       }
       if (!manual) {
-        tray.displayBalloon({
-          title: 'AIDesk ' + ready.version + ' 已下载',
-          content: '请在托盘菜单中确认重启安装。'
-        })
+        notify(
+          'AIDesk ' +
+            ready.version +
+            ' 已下载，请在' +
+            (mac ? '菜单栏' : '托盘') +
+            '中确认重启安装。'
+        )
         return
       }
       const result = await dialog.showMessageBox({
@@ -32,23 +42,33 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
         buttons: ['稍后', '重启安装'],
         cancelId: 0,
         message: '安装 AIDesk ' + ready.version + '？',
-        detail: '将关闭桌面程序和它启动的 Host，中断远控和终端连接。保留数据和现有 Helper。'
+        detail: '将关闭桌面程序和它启动的 Host，中断远控和终端连接。保留用户数据。'
       })
       if (result.response !== 1 || tray.isDestroyed()) return
       await verifyDownload(ready)
-      const installer = spawn(ready.path, ['/S', '/UPDATE'], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
-      })
-      await once(installer, 'spawn')
-      installer.unref()
+      if (mac) {
+        const appPath = join(process.resourcesPath, '../..')
+        const work = await stageMacUpdate(appPath, current, ready)
+        await launchMacUpdate(appPath, work, app.getPath('userData'))
+      } else {
+        const installer = spawn(ready.path, ['/S', '/UPDATE'], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        })
+        await once(installer, 'spawn')
+        installer.unref()
+      }
       app.quit()
     } catch {
       ready = undefined
       log('desktop.update_failed', {}, 'WARN')
       if (manual && !tray.isDestroyed())
-        dialog.showErrorBox('AIDesk', '更新失败。请检查网络、发布签名和安装包完整性。')
+        dialog.showErrorBox(
+          'AIDesk',
+          '更新失败。请检查网络、发布签名和安装包完整性。' +
+            (mac ? '请将应用复制到可写的应用程序目录后重试。' : '')
+        )
     } finally {
       busy = false
       render()

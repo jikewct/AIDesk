@@ -49,21 +49,25 @@ test('packaged desktop resolves the bundled runtime and platform lifecycle and s
   const root = mkdtempSync(resolve(tmpdir(), 'aidesk-config-'))
   const resourcesPath = resolve(
     root,
-    process.platform === 'darwin' ? 'desktop/AIDesk.app/Contents/Resources' : process.platform === 'win32' ? 'resources' : 'desktop/resources'
+    process.platform === 'darwin'
+      ? 'AIDesk.app/Contents/Resources'
+      : process.platform === 'win32'
+        ? 'resources'
+        : 'desktop/resources'
   )
   const binary = resolve(
-    root,
+    process.platform === 'darwin' ? resourcesPath : root,
     'runtime',
     process.platform === 'win32' ? 'aidesk-runtime.exe' : 'aidesk-runtime'
   )
-  mkdirSync(resolve(root, 'runtime'))
+  mkdirSync(resolve(binary, '..'), { recursive: true })
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const app = { ...dev, packaged: true, resourcesPath }
   assert.throws(() => loadDesktopConfig(app, {}), /缺少 Runtime/)
   writeFileSync(binary, '')
   const cfg = loadDesktopConfig(app, { AIDESK_RUNTIME_BIN: 'ignored', AIDESK_MANAGED_HOST: '0' })
   assert.equal(cfg.host.runtimeBin.value, binary)
-  assert.equal(cfg.host.autoStart.value, process.platform === 'win32')
+  assert.equal(cfg.host.autoStart.value, true)
   const env = { AIDESK_TEST_SECONDARY_DISPLAY: '1' }
   assert.equal(loadDesktopConfig(dev, {}).desktop.testSecondaryDisplay.value, false)
   assert.equal(loadDesktopConfig(dev, env).desktop.testSecondaryDisplay.value, true)

@@ -60,8 +60,7 @@ if (mode === 'helper:install' && process.platform !== 'win32') {
   console.error('helper:install 仅支持在 Windows 本机运行。')
   process.exit(1)
 }
-if (mode === 'installer' && (process.platform !== 'win32' || process.arch !== 'x64')) throw Error('安装版需要在 Windows x64 上构建')
-if (mode === 'package') {
+if (mode === 'package' || mode === 'installer') {
   const supported = process.platform === 'darwin' ? ['arm64', 'x64'] : ['x64']
   if (!['darwin', 'win32'].includes(process.platform) || !supported.includes(process.arch) ||
       (process.argv[3] && process.argv[3] !== process.platform))
@@ -95,10 +94,12 @@ switch (mode) {
   case 'installer':
   case 'package': {
     const { packageDesktop } = await import('./package-desktop.mjs')
-    const bundle = await packageDesktop(executable, (output) =>
-      npm(['run', 'build', '-w', 'aidesk', '--', '--outDir', output], env)
+    const bundle = await packageDesktop(
+      executable,
+      (output) => npm(['run', 'build', '-w', 'aidesk', '--', '--outDir', output], env),
+      mode === 'installer'
     )
-    if (mode === 'installer') {
+    if (mode === 'installer' && process.platform === 'win32') {
       const { buildInstaller } = await import('./windows/installer.mjs')
       buildInstaller(bundle.path, bundle.version)
     }

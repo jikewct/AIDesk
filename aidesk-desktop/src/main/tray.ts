@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, Menu, nativeImage, shell, Tray } from 'electron'
+import { app, clipboard, dialog, Menu, nativeImage, Notification, shell, Tray } from 'electron'
 import { join } from 'node:path'
 import type { AIDeskClient } from '@aidesk/runtime-sdk'
 import { BackgroundHost, type HostState } from './runtime/lifecycle'
@@ -6,6 +6,14 @@ import type { DesktopConfig } from './config'
 
 import { startUpdater } from './updates'
 import type { Release } from './releases'
+
+const mac = process.platform === 'darwin'
+export function notifyTray(tray: Tray, content: string) {
+  if (tray.isDestroyed()) return
+  if (mac) {
+    if (Notification.isSupported()) new Notification({ title: 'AIDesk', body: content }).show()
+  } else tray.displayBalloon({ title: 'AIDesk', content })
+}
 
 // 32px 蓝底白色 A，直接生成 BGRA，避免托盘依赖外部图标路径。
 function trayIcon() {
@@ -18,7 +26,7 @@ function trayIcon() {
       const white = y >= 6 && y < 26 && (Math.abs(dx - leg) < 2.3 || (y >= 18 && y <= 20 && dx < 6))
       pixels.writeUInt32LE(white ? 0xffffffff : 0xff2563eb, (y * 32 + x) * 4)
     }
-  return nativeImage.createFromBitmap(pixels, { width: 32, height: 32 })
+  return nativeImage.createFromBitmap(pixels, { width: 32, height: 32, scaleFactor: mac ? 2 : 1 })
 }
 
 export function startTray(
@@ -35,12 +43,16 @@ export function startTray(
       title: 'AIDesk ' + release.version + ' 已安装',
       content: '旧版目录未完全删除：' + retained.slice('--retained-install='.length)
     })
-  const updateItem = release ? startUpdater(release, tray, render) : undefined
-  const login = {
-    name: release?.test ? 'AIDeskTest' : 'AIDesk',
-    path: process.execPath,
-    args: ['--background']
-  }
+  const updateItem = release
+    ? startUpdater(release, tray, render, (message) => notifyTray(tray, message))
+    : undefined
+  const login = mac
+    ? {}
+    : {
+        name: release?.test ? 'AIDeskTest' : 'AIDesk',
+        path: process.execPath,
+        args: ['--background']
+      }
   let state: HostState = { online: false, owned: false, update: false }
   let initialized = false
   let busy = false
@@ -65,11 +77,7 @@ export function startTray(
       label = state.online ? '在线' : state.owned ? 'Host 运行中，等待上线' : '未连接或离线'
       if (state.update) label += ' · 可切换到随包版本'
       render()
-      if (notify)
-        tray.displayBalloon({
-          title: 'AIDesk',
-          content: '后台 Host 与当前程序版本不同，可从托盘重启并切换版本。'
-        })
+      if (notify) notifyTray(tray, '后台 Host 与当前程序版本不同，可从菜单重启并切换版本。')
     }
   )
   async function restart() {

@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { downloadUpdate, readManifest, verifyDownload } from '../src/main/releases'
+import { downloadUpdate, readManifest, verifyDownload, releaseTarget } from '../src/main/releases'
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const current = {
@@ -15,7 +15,10 @@ const current = {
   publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString()
 }
 const bytes = Buffer.from('test installer')
-const file = 'AIDeskTest-Setup-0.1.10-x64.exe'
+const file =
+  releaseTarget === 'win-x64'
+    ? 'AIDeskTest-Setup-0.1.10-x64.exe'
+    : 'AIDeskTest-0.1.10-' + releaseTarget + '.dmg'
 function manifest(extra = {}) {
   const payload = JSON.stringify({
     version: '0.1.10',
@@ -46,7 +49,7 @@ test('download checks bytes, reuses validated cache and rejects tampering', asyn
   let asset = bytes
   let downloads = 0
   const server = createServer((req, res) => {
-    if (req.url === '/latest/download/latest-win-x64.json') return res.end(manifest())
+    if (req.url === '/latest/download/latest-' + releaseTarget + '.json') return res.end(manifest())
     if (req.url === '/download/v0.1.10/' + file) {
       downloads++
       return res.end(asset)
@@ -72,4 +75,16 @@ test('download checks bytes, reuses validated cache and rejects tampering', asyn
   await assert.rejects(downloadUpdate(current, directory, feed))
   asset = bytes
   assert.deepEqual(await downloadUpdate(current, directory, feed), update)
+})
+
+test('release assets must match the OS and CPU architecture', () => {
+  for (const target of ['mac-arm64', 'mac-x64', 'win-x64']) {
+    const file =
+      target === 'win-x64'
+        ? 'AIDeskTest-Setup-0.1.10-x64.exe'
+        : 'AIDeskTest-0.1.10-' + target + '.dmg'
+    assert.equal(readManifest(current, manifest({ file }), target)?.file, file)
+    for (const other of ['mac-arm64', 'mac-x64', 'win-x64'])
+      if (other !== target) assert.throws(() => readManifest(current, manifest({ file }), other))
+  }
 })
