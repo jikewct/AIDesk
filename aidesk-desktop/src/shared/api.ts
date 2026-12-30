@@ -66,7 +66,8 @@ export interface Desktop {
   ): Promise<MacControlAccess | undefined>
   files(command: import('./browser').FileCommand): Promise<import('./browser').FileResult>
   onTransfers(listener: (jobs: import('./browser').Transfer[]) => void): () => void
-  softwareUpdate?(action: 'status' | 'click' | 'mounted'): Promise<UpdateStatus>
+  softwareUpdate?(action: 'click' | 'mounted' | 'dismiss'): Promise<void>
+  onSoftwareUpdate(listener: (status: UpdateStatus) => void): () => void
   windowsService?(
     action: 'status' | 'install' | 'uninstall'
   ): Promise<{ installed: boolean; message: string }>
@@ -118,4 +119,10 @@ declare global {
   }
 }
 
-export type UpdateStatus = { version: string; label: string; busy: boolean; detail: string }
+export type UpdateStatus = {
+  version: string
+  label: string
+  busy: boolean
+  detail: string
+  notice?: { version: string; notes: string }
+}

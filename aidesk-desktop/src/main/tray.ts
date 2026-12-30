@@ -27,7 +27,7 @@ export function startTray(
   // macOS 菜单栏以 16 点显示同一张 32 像素图标。
   const icon = nativeImage.createFromBuffer(readFileSync(trayIcon), { scaleFactor: mac ? 2 : 1 })
   const tray = new Tray(icon)
-  const updater = release ? startUpdater(release, tray, render) : undefined
+  const updater = release ? startUpdater(release, tray, render, show) : undefined
   const login = mac
     ? {}
     : {

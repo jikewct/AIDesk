@@ -10,6 +10,8 @@ import {
 } from 'lucide-react'
 import { defaults, terminalOptions, useTerminalSettings } from '../../store/terminal-settings'
 import { version } from '../../../../../package.json'
+import type { UpdateStatus } from '../../../../shared/api'
+import { UpdateNotice } from '../update/UpdateNotice'
 import './settings.css'
 
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -106,20 +108,13 @@ function Slider({
     </label>
   )
 }
-function SoftwareUpdate() {
-  const [status, setStatus] = useState<import('../../../../shared/api').UpdateStatus>()
-  useEffect(() => {
-    const refresh = () => void window.desk.softwareUpdate!('status').then(setStatus)
-    refresh()
-    const timer = setInterval(refresh, 1000)
-    return () => clearInterval(timer)
-  }, [])
+function SoftwareUpdate({ status }: { status?: UpdateStatus }) {
   return (
     <Row title={status ? '当前版本 ' + status.version : '读取版本中…'} hint={status?.detail}>
       <div className="segments">
         <button
           disabled={!status || status.busy}
-          onClick={() => void window.desk.softwareUpdate!('click').then(setStatus)}
+          onClick={() => void window.desk.softwareUpdate!('click')}
         >
           {status?.label ?? '检查更新'}
         </button>
@@ -163,7 +158,13 @@ function WindowsService() {
   )
 }
 
-export function SettingsDialog({ close }: { close: () => void }) {
+export function SettingsDialog({
+  close,
+  updateStatus
+}: {
+  close: () => void
+  updateStatus?: UpdateStatus
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [query, search] = useState('')
   const [shells, setShells] = useState<{ system: string; choices: string[] }>()
@@ -403,7 +404,7 @@ export function SettingsDialog({ close }: { close: () => void }) {
         : '当前构建不支持在线更新。',
       keywords: '检查更新 版本 下载',
       body: window.desk.softwareUpdate ? (
-        <SoftwareUpdate />
+        <SoftwareUpdate status={updateStatus} />
       ) : (
         <Row title={'当前版本 ' + version}>
           <div className="segments">
@@ -494,6 +495,7 @@ export function SettingsDialog({ close }: { close: () => void }) {
           </div>
         </article>
       </div>
+      <UpdateNotice status={updateStatus} />
     </dialog>
   )
 }

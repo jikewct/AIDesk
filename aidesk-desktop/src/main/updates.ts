@@ -9,15 +9,17 @@ import { stageMacUpdate, launchMacUpdate } from './mac-update'
 import { log } from './logging'
 import type { UpdateStatus } from '../shared/api'
 
-export function startUpdater(current: Release, tray: Tray, render: () => void) {
+export function startUpdater(current: Release, tray: Tray, render: () => void, show: () => void) {
   const directory = join(app.getPath('userData'), 'updates')
   let ready: Awaited<ReturnType<typeof downloadUpdate>>
   let state: UpdateStatus = { version: current.version, label: '检查更新', busy: false, detail: '' }
   let timer: NodeJS.Timeout
   let stopped = false
-  function change(label: string, busy: boolean, detail = '') {
-    state = { version: current.version, label, busy, detail }
+  const listeners = new Set<() => void>()
+  function change(label: string, busy: boolean, detail = '', notice?: UpdateStatus['notice']) {
+    state = { version: current.version, label, busy, detail, notice }
     render()
+    for (const notify of listeners) notify()
   }
   function schedule(delay: number) {
     clearTimeout(timer)
@@ -33,7 +35,7 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
   }
   async function install() {
     if (!ready || stopped || tray.isDestroyed()) return
-    change('正在安装…', true)
+    change('正在安装…', true, state.detail, state.notice)
     try {
       await verifyDownload(ready)
       if (process.platform === 'darwin') {
@@ -56,7 +58,7 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
       failed(true)
     }
   }
-  async function check(manual: boolean) {
+  async function check(manual: boolean, fromTray = false) {
     if (state.busy || stopped || tray.isDestroyed()) return
     if (ready) return install()
     clearTimeout(timer)
@@ -78,24 +80,14 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
         if (manual) await dialog.showMessageBox({ message: '已是最新版本 ' + current.version })
         return
       }
-      const detail = [ready.notes, '更新将重启桌面程序和它管理的 Host，中断远控和终端连接。']
-        .filter(Boolean)
-        .join('\n\n')
-      const marker = ready.path + '.prompted'
-      if (manual || !existsSync(marker)) {
-        change('已下载 ' + ready.version, true, detail)
-        const result = await dialog.showMessageBox({
-          type: 'question',
-          buttons: ['稍后', '立即更新'],
-          cancelId: 0,
-          defaultId: 0,
-          message: 'AIDesk ' + ready.version + ' 已准备就绪',
-          detail
-        })
-        await writeFile(marker, '').catch(() => {})
-        if (result.response === 1) return install()
-      }
-      change('立即更新 ' + ready.version, false, detail)
+      // 后台下载完成不抢焦点。仅在用户主动关闭卡片后记住本版本的选择。
+      const notice =
+        manual || !existsSync(ready.path + '.prompted')
+          ? { version: ready.version, notes: ready.notes }
+          : undefined
+      const detail = [ready.notes, '更新会中断远控和终端连接。'].filter(Boolean).join('\n\n')
+      change('立即更新 ' + ready.version, false, detail, notice)
+      if (fromTray) show()
     } catch {
       failed(manual)
     }
@@ -107,11 +99,22 @@ export function startUpdater(current: Release, tray: Tray, render: () => void) {
   })
   return {
     status: () => state,
+    subscribe(notify: () => void) {
+      listeners.add(notify)
+      return () => {
+        listeners.delete(notify)
+      }
+    },
+    dismiss() {
+      if (!ready || !state.notice || state.busy) return
+      void writeFile(ready.path + '.prompted', '').catch(() => {})
+      change(state.label, false, state.detail)
+    },
     click: () => void check(true),
     item: () => ({
       label: state.label + (state.busy || ready ? '' : ' · ' + current.version),
       enabled: !state.busy,
-      click: () => void check(true)
+      click: () => void check(true, true)
     })
   }
 }

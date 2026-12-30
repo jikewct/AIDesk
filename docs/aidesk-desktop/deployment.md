@@ -72,7 +72,7 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 1. Windows 本地第一次构建安装版会在 `%USERPROFILE%\.aidesk-build\AIDesk-release.pem` 生成 Ed25519 发布私钥。妥善离线备份，严禁提交或随包分发。换机或在 CI 发布时通过 `AIDESK_UPDATE_KEY` 指向同一私钥文件。更换密钥后，旧客户端只接受由旧密钥签名的更新，需手动重新安装才能改信新密钥。
 2. 提升 `aidesk-desktop/package.json` 的三段数字版本并同步锁文件，运行 `npm run package:installer`。仅使用 ECS 时直接按下文“仅发布到 ECS”操作。若也要手动发布到 GitHub，在 `jikewct/AIDesk` 创建标签为 `v<版本>` 的稳定版 Release，将相同版本的各平台产物上传到同一个 Release，设为 Latest。Windows 上传 Setup EXE 和 `latest-win-x64.json`，Mac 上传各自的 DMG 和 `latest-mac-arm64.json` 或 `latest-mac-x64.json`。每个平台和架构必须沿用其旧版信任的密钥。不要改名或修改 EXE。构建命令不会自动发布。
 3. 构建前可设置 `AIDESK_RELEASE_NOTES`（最多 1000 字符），说明随清单签名。将同一批产物放到 ECS 的 `~/aidesk-deploy/updates/releases/`。先上传 `download/v<版本>/<安装包>`，核对摘要，再用同目录临时文件重命名的方式发布 `latest/download/latest-<目标>.json`。不要覆盖历史安装包。仅支持 GitHub 的旧客户端无法发现 ECS 更新，需要手动安装一次支持 ECS 的版本。
-4. 客户端启动后 15～30 秒并行获取两份清单，分别验签后选择最高版本。同版本摘要冲突时停止下载。优先从 ECS 下载，失败或校验不通过则从 GitHub 重新下载。清单超时 8 秒，下载连续 30 秒无数据时切换。无更新时每 6 小时检查，失败时 30 分钟后重试。托盘和设置可查看进度。下载完成后弹窗一次，选择稍后可从托盘或设置直接安装。缓存存放在用户配置目录的 `updates`，重启后重新验签并校验本地安装包。清单签名不替代 Windows Authenticode。
+4. 客户端启动后 15～30 秒并行获取两份清单，分别验签后选择最高版本。同版本摘要冲突时停止下载。优先从 ECS 下载，失败或校验不通过则从 GitHub 重新下载。清单超时 8 秒，下载连续 30 秒无数据时切换。无更新时每 6 小时检查，失败时 30 分钟后重试。托盘和设置可查看进度。下载完成后在应用右下角显示更新卡片，可展开发行说明。点击“更新”会中断远控和终端连接。关闭卡片后同版本不再自动提示，仍可从托盘或设置安装。缓存存放在用户配置目录的 `updates`，重启后重新验签并校验本地安装包。清单签名不替代 Windows Authenticode。
 5. Windows 隔离测试设置 `AIDESK_INSTALLER_TEST=1` 和独立的 `AIDESK_DIST_DIR`，生成 AIDeskTest 安装包，使用单独的密钥、安装目录和用户配置，禁用自启与服务变更。测试源 `AIDESK_TEST_FEED=http://127.0.0.1:<端口>/` 需提供 `latest/download/latest-win-x64.json` 和 `download/v<版本>/<文件名>`。多个回环源以英文逗号分隔。正式版忽略测试源。
 
 ### 仅发布到 ECS

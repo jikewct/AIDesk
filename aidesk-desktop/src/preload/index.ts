@@ -1,6 +1,6 @@
 import { installWindowDrag } from './window-drag'
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Desktop, Output, ViewerUpdate } from '../shared/api'
+import type { Desktop, Output, UpdateStatus, ViewerUpdate } from '../shared/api'
 function watch<T>(
   c: unknown,
   list: boolean,
@@ -41,6 +41,11 @@ const desktop: Desktop = {
   softwareUpdate: process.argv.includes('--aidesk-updates')
     ? (action) => ipcRenderer.invoke('desktop:update', action)
     : undefined,
+  onSoftwareUpdate(listener) {
+    const receive = (_: unknown, status: UpdateStatus) => listener(status)
+    ipcRenderer.on('desktop:update-status', receive)
+    return () => ipcRenderer.removeListener('desktop:update-status', receive)
+  },
   windowsService: process.argv.includes('--aidesk-windows-service')
     ? (action) => ipcRenderer.invoke('windows:service', action)
     : undefined,

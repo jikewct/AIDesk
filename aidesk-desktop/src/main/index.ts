@@ -145,16 +145,23 @@ function createWindow() {
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
   const updater = supervisor?.updater
-  if (updater)
+  if (updater) {
+    const sendStatus = () => {
+      if (!win.webContents.isDestroyed())
+        win.webContents.send('desktop:update-status', updater.status())
+    }
+    win.once('closed', updater.subscribe(sendStatus))
     register('desktop:update', async (action: string) => {
+      if (action === 'mounted') sendStatus()
       // 本地 Host 可用且 React 首次挂载后，才允许安装器提交新启动入口。
       if (action === 'mounted' && trial && trialReady && !quitting) {
         trialReady = false
         await confirmWindowsInstall().catch(() => app.quit())
       }
       if (action === 'click') updater.click()
-      return updater.status()
+      if (action === 'dismiss') updater.dismiss()
     })
+  }
   if (macAccess) bindMacPermissions(register, macAccess.getState)
   if (serviceAccess)
     register('windows:service', (action: string) => desktopService(runtimeBin, action))

@@ -1,0 +1,83 @@
+.update-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  width: min(360px, calc(100vw - 32px));
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  background: #fff;
+  color: #696969;
+  border: 1px solid #cfcfcf;
+  border-radius: 14px;
+  box-shadow:
+    0 12px 32px #0002,
+    0 3px 9px #0002;
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-app-region: no-drag;
+}
+.update-notice h2,
+.update-notice p {
+  margin: 0;
+}
+.update-notice h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: #141414;
+}
+.update-notice .update-version {
+  font-size: 14px;
+}
+.update-notice .update-dismiss {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 24px;
+  min-height: 24px;
+  padding: 0;
+  background: white;
+  border: 1px solid #ccc;
+  border-radius: 50%;
+  color: #444;
+}
+.update-notice .update-dismiss svg {
+  width: 13px;
+  height: 13px;
+}
+.update-notice .update-dismiss:hover {
+  background: #f4f4f4;
+}
+.update-notice .update-notes-toggle {
+  padding: 0;
+  min-height: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.update-notice .update-notes-toggle:hover {
+  background: transparent;
+  color: #111;
+}
+.update-notes {
+  max-height: min(180px, 30vh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  width: 100%;
+}
+.update-notice .update-install {
+  width: 100%;
+  min-height: 32px;
+  border-radius: 8px;
+  color: white;
+  background: #171717;
+  font-size: 14px;
+  font-weight: 500;
+}
+.update-notice .update-install:hover:enabled {
+  background: #333;
+}

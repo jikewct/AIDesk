@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import type { UpdateStatus } from '../../shared/api'
+import { UpdateNotice } from './components/update/UpdateNotice'
 import { SettingsDialog } from './components/settings/SettingsDialog'
 import { useDesk, type WorkspaceView } from './store/workspace'
 import { useConnections } from './components/sidebar/ConnectionIndicator'
@@ -20,6 +22,7 @@ export function App() {
     visit((previous) => (previous.includes(view) ? previous : [...previous, view]))
   }, [view])
   const mounted = (owner: WorkspaceView) => view === owner || visited.includes(owner)
+  const [update, setUpdate] = useState<UpdateStatus>()
   const [settings, showSettings] = useState(false)
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
@@ -32,7 +35,12 @@ export function App() {
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
   useEffect(() => {
-    void window.desk.softwareUpdate?.('mounted')
+    if (!window.desk.softwareUpdate) return
+    const unsubscribe = window.desk.onSoftwareUpdate(setUpdate)
+    void window.desk.softwareUpdate('mounted')
+    return unsubscribe
+  }, [])
+  useEffect(() => {
     void refresh(true)
     const timer = setInterval(() => void refresh(false, true), 15000)
     return () => clearInterval(timer)
@@ -46,8 +54,10 @@ export function App() {
       {mounted('文件') && (
         <FileWorkspace connections={connections} settings={() => showSettings(true)} />
       )}
+      {!settings && <UpdateNotice status={update} />}
       {settings && (
         <SettingsDialog
+          updateStatus={update}
           close={() => {
             showSettings(false)
             requestAnimationFrame(() =>
