@@ -126,6 +126,38 @@ async function exchange(host: Host, timeout: number, payload: Buffer) {
   })
 }
 
+// 连接码只通过本机认证 IPC 传递。拒绝批量码、中继码和含分隔符的输入。
+const invitePattern = /^rc1[1-9A-HJ-NP-Za-km-z]{50,4096}$/
+export async function assistance(host: Host, action: 'issue' | 'cancel' | 'join', invite?: string) {
+  if (action === 'join' && (typeof invite !== 'string' || !invitePattern.test(invite)))
+    throw new RuntimeError('invalid_params', '请输入完整的临时协助码。')
+  const command =
+    action === 'issue' ? 'assist-code' : action === 'cancel' ? 'assist-cancel' : 'paste\t' + invite
+  const reply = (await exchange(host, 5000, Buffer.from(command))).toString('utf8')
+  if (!reply.startsWith('ok\t'))
+    throw new RuntimeError('unavailable', '临时协助不可用，请检查协助码和双方 Runtime 版本。')
+  const value = reply.slice(3)
+  if (action === 'cancel') return ''
+  if (action === 'issue') {
+    check(invitePattern.test(value))
+    return value
+  }
+  check(/^[a-f0-9]{64}$/.test(value) && value !== host.endpointId)
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    const snapshot = (await exchange(host, 2000, Buffer.from('peek'))).toString('utf8')
+    if (
+      snapshot.split('\n').some((line) => {
+        const fields = line.split('\t')
+        return fields[0] === 'dev' && fields[1] === value && fields[5] === 'online'
+      })
+    )
+      return value
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  throw new RuntimeError('timeout', '未连接到对方，请确认设备在线并重新生成协助码。')
+}
+
 // peek 只读本机节点快照，不登记大厅窗口或文件接收心跳。
 export async function readConnections(host: Host, timeout: number) {
   const bytes = await exchange(host, timeout, Buffer.from('peek'))

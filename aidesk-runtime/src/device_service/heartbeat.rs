@@ -80,6 +80,8 @@ impl Heartbeat {
                         tracing::warn!(state=%status.state, error_code=%code, retry_secs=delay.as_secs(), "device.heartbeat");
                     } else {
                         tracing::info!(state=%status.state, "device.heartbeat");
+                        // 首次报到或断线恢复后重新核验账号目录。
+                        device_manager.peers_changed.notify_one();
                     }
                 }
                 device_manager.set_heartbeat_status(status);

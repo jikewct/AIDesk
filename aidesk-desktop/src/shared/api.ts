@@ -18,6 +18,7 @@ export type Machine = {
   legacyAiHost?: boolean
   bound?: boolean
   lastSeenAt?: string | null
+  offlineReason?: string
   pending?: boolean
   id: string
   name: string
@@ -70,6 +71,9 @@ export interface Desktop {
   ): Promise<{ installed: boolean; message: string }>
   openWebLink(url: string): Promise<void>
   viewer: {
+    invite(): Promise<string>
+    cancelInvite(): Promise<void>
+    assist(code: string): Promise<string>
     open(owner: ProjectOwner): Promise<void>
     subscribe(callback: (update: ViewerUpdate) => void): () => void
   }

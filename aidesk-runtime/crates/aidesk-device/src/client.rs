@@ -292,6 +292,15 @@ impl AuthClient {
         code: &str,
         identity: &DeviceIdentity,
     ) -> Result<Device, Error> {
+        self.report_presence(code, identity, None).await
+    }
+
+    pub(crate) async fn report_presence(
+        &self,
+        code: &str,
+        identity: &DeviceIdentity,
+        session: Option<&Session>,
+    ) -> Result<Device, Error> {
         validate_code(code)?;
         let challenge: Challenge = self
             .send(
@@ -309,14 +318,22 @@ impl AuthClient {
             &challenge.challenge_id,
             &challenge.message,
         )?;
-        let device: Device = self
-            .send(
-                Method::POST,
-                &format!("api/v1/devices/{code}/heartbeat"),
-                Some(json!({"challenge_id":challenge.challenge_id,"signature":signature})),
-                None,
-            )
-            .await?;
+        let mut body = json!({"challenge_id":challenge.challenge_id,"signature":signature});
+        let path = format!("api/v1/devices/{code}/heartbeat");
+        // 旧服务端不支持会话关联时继续独立报到。401 在消费挑战前返回。
+        let session = if challenge.account_presence {
+            body["account_presence"] = json!(true);
+            session
+        } else {
+            None
+        };
+        let result = self.send(Method::POST, &path, Some(body.clone()), session).await;
+        let device: Device = match result {
+            Err(e) if session.is_some() && e.is_unauthorized() => {
+                self.send(Method::POST, &path, Some(body), None).await?
+            }
+            other => other?,
+        };
         validate_device(&device)?;
         if device.device_code != code || device.endpoint_id != identity.endpoint_id() {
             return Err(Error::Protocol("heartbeat device identity mismatch"));

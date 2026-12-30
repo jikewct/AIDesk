@@ -71,6 +71,9 @@ impl Devices {
                 "Unexpected device code",
             ));
         }
+        if device["extends"]["device_online"] != true || device["extends"]["account_logged_in"] != true {
+            return Err(ServiceError::new("forbidden", "Device is not online with this account"));
+        }
         device["endpoint_id"]
             .as_str()
             .map(str::to_owned)
@@ -270,16 +273,16 @@ impl Devices {
         devices: &[aidesk_device::Device],
     ) -> std::result::Result<(), ServiceError> {
         for device in devices {
-            tracing::debug!(device_id=%crate::log_id(&device.endpoint_id),online=device.online,"device.presence");
+            tracing::debug!(device_id=%crate::log_id(&device.endpoint_id),device_online=device.extends.device_online,"device.presence");
         }
-        // An unbound local identity must not act as an account member.
+        // 绑定本身不授予访问权限，双方都必须持有有效登录会话且设备心跳在线。
         let peers = if devices
             .iter()
-            .any(|device| device.endpoint_id == self.identity.endpoint_id)
+            .any(|device| device.endpoint_id == self.identity.endpoint_id && device.account_online())
         {
             devices
                 .iter()
-                .filter(|device| device.endpoint_id != self.identity.endpoint_id)
+                .filter(|device| device.endpoint_id != self.identity.endpoint_id && device.account_online())
                 .map(|device| device.endpoint_id.clone())
                 .collect::<Vec<_>>()
         } else {

@@ -110,8 +110,8 @@ function render(data) {
       cell(row, item.owner_username ?? "未绑定");
       const presence = cell(row, "");
       const badge = document.createElement("span");
-      badge.className = item.online ? "badge active" : "badge";
-      badge.textContent = item.online ? "在线" : "离线";
+      badge.className = item.extends.device_online ? "badge active" : "badge";
+      badge.textContent = item.extends.device_online ? "在线" : "离线";
       const seen = document.createElement("span");
       seen.className = "secondary";
       seen.textContent = item.last_seen_at ? time(item.last_seen_at) : "尚未报到";

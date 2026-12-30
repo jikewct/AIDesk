@@ -19,7 +19,7 @@ import './account.css'
 function errorText(error: unknown) {
   return (error as Error).message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 }
-function Modal({
+export function Modal({
   title,
   children,
   close,
@@ -417,7 +417,7 @@ export function DeviceDetails({ machine: m }: { machine: Machine }) {
             ? '设备状态暂时无法更新，请稍后刷新。'
             : m.pending
               ? '项目已保留，设备重新绑定后可继续使用。'
-              : '设备离线，请检查目标设备的 Runtime。'}
+              : m.offlineReason ?? '设备离线，请检查目标设备的 Runtime。'}
         </p>
       )}
       <div className="device-actions">

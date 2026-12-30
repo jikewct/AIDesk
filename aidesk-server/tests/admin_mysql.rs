@@ -122,6 +122,8 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
                 .len()
                 == 2
     );
+    ensure!(devices["devices"][0]["extends"]["device_online"].is_boolean());
+    ensure!(devices["devices"][0]["extends"].get("account_logged_in").is_none());
     ensure!(devices["devices"][0]["device_code"] == "0000000001");
     ensure!(devices["devices"][0]["endpoint_id"] == "01".repeat(32));
     ensure!(devices["devices"][0]["name"] == "<img src=x onerror=alert(1)>");

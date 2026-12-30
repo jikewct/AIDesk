@@ -302,7 +302,7 @@ fn is_allowed_rc_command(request: &str) -> bool {
     match fields.next().unwrap_or("") {
         "set" => matches!(fields.next(), Some("public" | "host-only" | "hide-trans-tip" | "ai-admin")),
         "peek" | "snapshot" | "wait-snapshot" | "lobby-closed" | "ipc-version" | "version" | "dial" | "proof" | "dial-proof" | "term-proxy"
-        | "dial-live-wan" | "dial-live-direct" | "direct-seen" | "file-action" | "file-text" | "set-file-save-dir" | "disconnect-files" | "code"
+        | "dial-live-wan" | "dial-live-direct" | "direct-seen" | "file-action" | "file-text" | "set-file-save-dir" | "disconnect-files" | "code" | "assist-code" | "assist-cancel"
         | "batch-code" | "batch-code-reuse" | "batch-revoke" | "revoke" | "paste" | "rename" | "set-group" | "rename-group" | "reorder-groups"
         | "remove" | "revoke-device" | "auto" | "remember" | "agree" | "refuse" | "cancel-remember" | "retry" | "clear-addrs" | "hotkeys"
         | "set-hotkeys" | "set-name" | "set-language" | "set-theme" | "set-theme-axes" | "relay-probe" | "relay-claim" | "relay-use"

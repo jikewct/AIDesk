@@ -65,7 +65,7 @@ export type ConnectionPath = DeviceConnection | number
 function describe(machine: Machine, path?: ConnectionPath) {
   // 账号目录离线优先于旧路径。心跳只能证明设备报到，不能单独证明账号是否登录。
   if (machine.status === 'offline' && !machine.pending)
-    return { state: 'offline', Icon: WifiOff, label: '设备离线 · 对方未登录或心跳超时' }
+    return { state: 'offline', Icon: WifiOff, label: machine.offlineReason ?? '设备离线' }
   if (!canOpenTerminal(machine)) {
     const label = machine.pending
       ? '设备待关联'

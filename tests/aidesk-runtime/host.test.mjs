@@ -38,7 +38,7 @@ test(
       created_at: '2026-01-01',
       device_code: '0123456789',
       endpoint_id: 'a'.repeat(64),
-      online: true
+      extends: { device_online: true, account_logged_in: true }
     }
     let rejectLogin = true
     const server = await startDeviceServer((req, res) => {
@@ -91,6 +91,10 @@ test(
       assert.equal((await peer.runtime.status()).endpointId, info.endpointId)
       assert.equal((await client.devices.identity()).endpointId, info.endpointId)
       assert.deepEqual(await client.auth.restore(), { authenticated: false, user: null })
+      const invite = await client.assistance.issue()
+      assert.ok(invite.startsWith("rc1"))
+      await assert.rejects(client.assistance.join(invite + "\tbad"), { code: "invalid_params" })
+      await client.assistance.cancel()
       await assert.rejects(client.devices.list(), { code: 'not_authenticated' })
       const projects = client.projects()
       const project = await projects.open(dataDir)

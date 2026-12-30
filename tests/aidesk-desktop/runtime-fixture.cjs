@@ -24,7 +24,7 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
     endpoint_id: '0abc'[i].repeat(64),
     platform: i === 1 ? 'windows' : 'macos',
     runtime_version: 'test',
-    online: true,
+    extends: { device_online: true, account_logged_in: true },
     is_current: i === 0,
     bound_at: 'today',
     last_seen_at: null,
@@ -71,7 +71,16 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
       if (buffer.length < 36 || buffer.length < 36 + buffer.readUInt32BE(32)) return
       if (!buffer.subarray(0, 32).equals(Buffer.from(token))) return socket.destroy()
       // 连接快照和 JSON RPC 共用带长度前缀的本地 IPC。
-      if (buffer.subarray(36).toString() === 'peek') {
+      const command = buffer.subarray(36).toString()
+      if (command === 'assist-code' || command === 'assist-cancel') {
+        const issued = command === 'assist-code'
+        if (!issued) fs.writeFileSync(path.join(dir, 'invite-cancelled'), '')
+        const body = Buffer.from('ok\t' + (issued ? 'rc1' + 'a'.repeat(88) : ''))
+        const size = Buffer.alloc(4)
+        size.writeUInt32BE(body.length)
+        return socket.end(Buffer.concat([size, body]))
+      }
+      if (command === 'peek') {
         const body = Buffer.from(`ok\tme\t${endpoint_id}\tLocal\ndev\t${'a'.repeat(64)}\tGPU-01\t\t\tonline\t8\t1\t1\n`)
         const size = Buffer.alloc(4)
         size.writeUInt32BE(body.length)
@@ -126,7 +135,17 @@ module.exports = async function runtimeFixture(dir, loggedIn = true) {
         case 'device.directory':
           if (fs.existsSync(path.join(dir, 'offline')))
             response.error = { code: 'network_error', message: 'offline' }
-          else response.result = { user: account, devices }
+          else {
+            const signedOut = fs.existsSync(path.join(dir, 'signed-out'))
+            response.result = {
+              user: account,
+              devices: devices.map((d) => signedOut && d.name === 'MacBook Pro'
+                ? { ...d, extends: { device_online: true, account_logged_in: false } }
+                : signedOut && d.name === 'Windows-PC'
+                  ? { ...d, extends: { device_online: false, account_logged_in: true } }
+                  : d)
+            }
+          }
           break
         case 'device.bind':
           devices.unshift(device('本地机器', 0))

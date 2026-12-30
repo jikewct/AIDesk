@@ -140,7 +140,8 @@ struct AdminDevice {
     created_at: String,
     bound_at: Option<String>,
     last_seen_at: Option<String>,
-    online: bool,
+    #[sqlx(flatten)]
+    extends: crate::devices::DeviceExtensions,
 }
 
 #[derive(Serialize)]
@@ -165,7 +166,7 @@ async fn devices(
         return Err(ApiError::bad_request("user_id must be positive"));
     }
     let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(format!(
-        "SELECT CAST(d.id AS CHAR) AS id, d.device_code, LOWER(HEX(d.endpoint_id)) AS endpoint_id, d.name, d.platform, d.runtime_version, CAST(u.id AS CHAR) AS owner_id, u.username AS owner_username, DATE_FORMAT(d.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, DATE_FORMAT(b.bound_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS bound_at, {} FROM devices d LEFT JOIN user_devices b ON b.device_id=d.id LEFT JOIN users u ON u.id=b.user_id WHERE d.id > ",
+        "SELECT CAST(d.id AS CHAR) AS id, d.device_code, LOWER(HEX(d.endpoint_id)) AS endpoint_id, d.name, d.platform, d.runtime_version, CAST(u.id AS CHAR) AS owner_id, u.username AS owner_username, DATE_FORMAT(d.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, DATE_FORMAT(b.bound_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS bound_at, {}, NULL AS account_logged_in FROM devices d LEFT JOIN user_devices b ON b.device_id=d.id LEFT JOIN users u ON u.id=b.user_id WHERE d.id > ",
         crate::devices::PRESENCE_COLUMNS
     ));
     query.push_bind(page.after_id.unwrap_or(0));

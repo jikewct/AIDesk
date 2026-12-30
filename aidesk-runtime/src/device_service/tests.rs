@@ -27,7 +27,7 @@ fn user() -> Value {
     json!({"id":"1","username":"alice","role":"user","status":"active","created_at":"2026-12-25T00:00:00Z"})
 }
 fn device(endpoint: &str, code: &str) -> Value {
-    json!({"id":if code == CODE {"1"} else {"2"},"device_code":code,"endpoint_id":endpoint,"name":"Test device","platform":std::env::consts::OS,"runtime_version":env!("CARGO_PKG_VERSION"),"created_at":"now","bound_at":"now"})
+    json!({"id":if code == CODE {"1"} else {"2"},"device_code":code,"endpoint_id":endpoint,"name":"Test device","platform":std::env::consts::OS,"runtime_version":env!("CARGO_PKG_VERSION"),"created_at":"now","bound_at":"now","extends":{"device_online":true,"account_logged_in":true}})
 }
 
 #[derive(Clone)]
@@ -125,7 +125,7 @@ async fn heartbeat(
     assert_eq!(body["signature"].as_str().unwrap().len(), 128);
     s.writes.fetch_add(1, Ordering::SeqCst);
     let mut d = device(&s.endpoint, &code);
-    d["online"] = json!(true);
+    d["extends"]["device_online"] = json!(true);
     Json(d).into_response()
 }
 
@@ -362,7 +362,7 @@ async fn typed_client_uses_host_account_and_configuration() -> Result<()> {
     ensure!(client.directory().await?.devices.len() == 2);
     ensure!(client.rename_device(CODE, "Renamed").await?.name == "Renamed");
     ensure!(client.device(CODE).await?.endpoint_id == f.mock.endpoint);
-    ensure!(client.heartbeat().await?.online);
+    ensure!(client.heartbeat().await?.extends.device_online);
     ensure!(client.heartbeat_status().await?.device_code.as_deref() == Some(CODE));
     let error = client.device("9999999999").await.unwrap_err();
     let remote = error.downcast_ref::<crate::RemoteError>().unwrap();
@@ -425,7 +425,7 @@ async fn account_and_device_methods_round_trip_through_authenticated_ipc() -> Re
         .await?["result"]["name"]
             == "Renamed"
     );
-    ensure!(f.call("device.heartbeat", json!({})).await?["result"]["online"] == true);
+    ensure!(f.call("device.heartbeat", json!({})).await?["result"]["extends"]["device_online"] == true);
     ensure!(
         f.call("device.unbind", json!({"device_code":CODE}))
             .await?
@@ -588,13 +588,13 @@ async fn concurrent_device_writes_are_rejected_and_shutdown_drains_accepted_writ
 async fn automatic_heartbeat_is_independent_of_binding_and_account_session() -> Result<()> {
     let f = Fixture::new().await?;
     let first = f.api.heartbeat_tick().await.unwrap();
-    ensure!(first.device_code == CODE && first.online);
+    ensure!(first.device_code == CODE && first.extends.device_online);
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     ensure!(f.mock.registrations.load(Ordering::SeqCst) == 0);
     f.login().await?;
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     f.mock.bound.store(false, Ordering::SeqCst);
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     ensure!(
         f.mock.registrations.load(Ordering::SeqCst) == 1,
         "explicit unbinding was reversed"
@@ -603,7 +603,7 @@ async fn automatic_heartbeat_is_independent_of_binding_and_account_session() -> 
     ensure!(f.api.heartbeat_tick().await.unwrap_err().code == "busy");
     drop(service);
     f.mock.revoked.store(true, Ordering::SeqCst);
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     ensure!(f.call("auth.restore", json!({})).await?["result"]["authenticated"] == false);
     f.mock.revoked.store(false, Ordering::SeqCst);
     f.login().await?;
@@ -632,7 +632,7 @@ async fn registration_and_manual_heartbeat_work_without_an_account() -> Result<(
     ensure!(f.call("device.code", json!({})).await?["result"] == registered["result"]);
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     ensure!(f.call("runtime.info", json!({})).await?["result"]["heartbeat"]["device_code"] == CODE);
-    ensure!(f.call("device.heartbeat", json!({})).await?["result"]["online"] == true);
+    ensure!(f.call("device.heartbeat", json!({})).await?["result"]["extends"]["device_online"] == true);
     ensure!(f.call("auth.restore", json!({})).await?["result"]["authenticated"] == false);
     ensure!(f.call("device.bind", json!({})).await?["error"]["code"] == "not_authenticated");
     ensure!(f.mock.registrations.load(Ordering::SeqCst) == 0);
@@ -699,7 +699,7 @@ async fn automatic_heartbeat_keeps_device_code_after_an_external_account_switch(
     f.store.save(&f.api.origin, &switched)?;
     f.mock.second_account.store(true, Ordering::SeqCst);
     let device = f.api.heartbeat_tick().await.unwrap();
-    ensure!(device.device_code == CODE && device.online);
+    ensure!(device.device_code == CODE && device.extends.device_online);
     ensure!(f.api.device_service.lock().await.current_user().unwrap().username == "alice");
     f.api.refresh_account_peers().await;
     ensure!(f.api.device_service.lock().await.current_user().unwrap().username == "bob");
@@ -712,17 +712,17 @@ async fn first_start_enrolls_without_login_and_preserves_unbinding_across_restar
     let f = Fixture::new().await?;
     f.mock.bound.store(false, Ordering::SeqCst);
     let device = f.api.heartbeat_tick().await.unwrap();
-    ensure!(device.device_code == CODE && device.online);
+    ensure!(device.device_code == CODE && device.extends.device_online);
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     ensure!(f.mock.registrations.load(Ordering::SeqCst) == 0);
     ensure!(!f.mock.bound.load(Ordering::SeqCst));
     f.login().await?;
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     ensure!(f.mock.registrations.load(Ordering::SeqCst) == 1);
     f.api.heartbeat_tick().await.unwrap();
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
     f.mock.bound.store(false, Ordering::SeqCst);
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     let mut config = ClientConfig::new(&f.api.origin);
     config.use_proxy_env = false;
     let service =
@@ -739,8 +739,32 @@ async fn first_start_enrolls_without_login_and_preserves_unbinding_across_restar
     );
     let registration = f.call("device.bind", json!({})).await?;
     ensure!(registration["result"]["device_code"] == CODE);
-    ensure!(restarted.heartbeat_tick().await.unwrap().online);
+    ensure!(restarted.heartbeat_tick().await.unwrap().extends.device_online);
     ensure!(f.mock.registrations.load(Ordering::SeqCst) == 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_devices_require_live_account_and_device_presence() -> Result<()> {
+    let f = Fixture::new().await?;
+    let local: aidesk_device::Device = serde_json::from_value(device(&f.api.identity.endpoint_id, CODE))?;
+    let peer = "11".repeat(32);
+    let remote: aidesk_device::Device = serde_json::from_value(device(&peer, "0000000002"))?;
+    for index in 0..2 {
+        let mut list = [local.clone(), remote.clone()];
+        f.api.sync_directory_peers(&list).unwrap();
+        ensure!(f.api.is_account_peer(&peer));
+        list[index].extends.device_online = false;
+        f.api.sync_directory_peers(&list).unwrap();
+        ensure!(!f.api.is_account_peer(&peer));
+        list[index].extends.device_online = true;
+        list[index].extends.account_logged_in = Some(false);
+        f.api.sync_directory_peers(&list).unwrap();
+        ensure!(!f.api.is_account_peer(&peer));
+        list[index].extends.account_logged_in = None;
+        f.api.sync_directory_peers(&list).unwrap();
+        ensure!(!f.api.is_account_peer(&peer));
+    }
     Ok(())
 }
 
@@ -769,7 +793,7 @@ async fn verified_membership_reaches_node_and_is_cleared_after_logout() -> Resul
     f.api.refresh_account_peers().await;
     ensure!(f.api.is_account_peer(&"11".repeat(32)));
     f.store.clear(&f.api.origin)?;
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     f.api.refresh_account_peers().await;
     ensure!(updates.lock().unwrap().last().unwrap().is_empty());
     ensure!(!f.api.is_account_peer(&"11".repeat(32)));
@@ -814,7 +838,7 @@ async fn missing_device_reenrolls_with_the_original_key() -> Result<()> {
     ensure!(f.call("device.heartbeat", json!({})).await?["error"]["code"] == "not_found");
     ensure!(f.mock.writes.load(Ordering::SeqCst) == writes);
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 1);
-    ensure!(f.api.heartbeat_tick().await.unwrap().online);
+    ensure!(f.api.heartbeat_tick().await.unwrap().extends.device_online);
     ensure!(f.api.heartbeat_status().device_code.as_deref() == Some(CODE));
     ensure!(f.mock.enrollments.load(Ordering::SeqCst) == 2);
     ensure!(std::fs::read(&f.api.identity.key_path)? == key);

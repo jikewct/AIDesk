@@ -76,13 +76,14 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(anonymous.device_code == independent.device_code);
         ensure!(anonymous.bound_at.is_none());
         ensure!(alice.current_user().is_none() && alice_store.load(&scope)?.is_none());
-        ensure!(alice.heartbeat().await?.online);
+        ensure!(alice.heartbeat().await?.extends.device_online);
         let bindings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_devices")
             .fetch_one(&pool).await?;
         ensure!(bindings == 0);
         let user = alice.register("alice", PASSWORD).await?;
         let registered = alice.login("alice", PASSWORD).await?.binding?;
         ensure!(alice.current_user() == Some(&user));
+        ensure!(registered.account_online());
         let identity = alice.local_device_info();
         let key_path = identity.key_path.clone();
         let key_bytes = std::fs::read(&key_path)?;
@@ -105,8 +106,9 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(alice.local_device().context("missing local device")?.name == "远程改名");
         ensure!(second.device(&registered.device_code).await?.name == "远程改名");
         let online = alice.heartbeat().await?;
-        ensure!(online.online && online.last_seen_at.is_some());
-        ensure!(alice.list_devices().await?.iter().find(|d| d.device_code == registered.device_code).context("missing device")?.online);
+        ensure!(online.extends.device_online && online.last_seen_at.is_some() && online.extends.account_logged_in.is_none());
+        ensure!(second.device(&registered.device_code).await?.account_online());
+        ensure!(alice.list_devices().await?.iter().find(|d| d.device_code == registered.device_code).context("missing device")?.extends.device_online);
         let mut restored = DeviceService::initialize_from_data_dir(client.clone(), alice_store.clone(), &first_dir).await?;
         ensure!(restored.local_device_info() == identity);
         ensure!(restored.restore_session().await?.is_some());
@@ -121,7 +123,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(alice.current_user().is_none());
         alice.login("alice", PASSWORD).await?.binding?;
         alice.list_devices().await?;
-        ensure!(alice.device(&registered.device_code).await?.online, "account logout incorrectly cleared device presence");
+        ensure!(alice.device(&registered.device_code).await?.extends.device_online, "account logout incorrectly cleared device presence");
 
         let mut bob = DeviceService::initialize_from_data_dir(client.clone(), bob_store.clone(), &first_dir).await?;
         let login = bob.login("bob", PASSWORD).await?;
@@ -131,12 +133,18 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(matches!(bob.bind_device().await, Err(Error::Api { status:409,.. })));
         ensure!(matches!(bob.device(&registered.device_code).await, Err(Error::Api { status:404,.. })));
         ensure!(bob.current_user().is_some(), "ordinary API error cleared a valid session");
+        bob.get_device_code().await?;
+        ensure!(bob.heartbeat().await?.extends.device_online);
+        let other_account = alice.device(&registered.device_code).await?;
+        ensure!(other_account.extends.device_online && !other_account.account_online());
         alice.unbind_device(&registered.device_code).await?;
-        ensure!(alice.heartbeat().await?.online);
+        ensure!(alice.heartbeat().await?.extends.device_online);
         ensure!(alice.list_devices().await?.len() == 1);
         let rebound = bob.bind_device().await?;
         ensure!(rebound.id == registered.id && rebound.device_code == registered.device_code);
         sqlx::query("UPDATE users SET status='disabled' WHERE id=?").bind(bob_user.id.parse::<u64>()?).execute(&pool).await?;
+        // 已禁用会话收到 401 后仍能以同一设备证明进行匿名报到。
+        ensure!(bob.heartbeat().await?.extends.device_online);
         ensure!(bob.list_devices().await.is_err_and(|error| error.is_unauthorized()));
         ensure!(bob.current_user().is_none() && bob_store.load(&scope)?.is_none());
         ensure!(matches!(bob.list_devices().await, Err(Error::NotAuthenticated)));

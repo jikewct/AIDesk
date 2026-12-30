@@ -93,7 +93,7 @@ module.exports = async (app, page) => {
   assert.equal(await page.locator('[data-machine=local] .machine .connection-indicator').count(), 0)
   const row = (name) => project.filter({hasText:name})
   const offline = row('离线设备')
-  const offlineLabel = '设备离线 · 对方未登录或心跳超时'
+  const offlineLabel = '设备离线'
   await offline.getByTitle(offlineLabel).waitFor()
   assert.ok(await offline.locator('.connection-indicator.offline').isVisible())
   assert.ok(await offline.locator('.device-add').isDisabled())

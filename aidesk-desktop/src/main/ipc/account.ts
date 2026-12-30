@@ -15,7 +15,14 @@ import {
   type Machine,
   type ProjectOwner
 } from '../../shared/api'
-function machine(d: Device, local: boolean): Machine {
+function offlineReason(d: Device) {
+  if (d.extends?.accountLoggedIn == null) return '无法确认登录状态，请更新账号服务和 Runtime'
+  if (!d.extends.deviceOnline) return '设备离线 · 心跳超时或尚未报到'
+  if (!d.extends.accountLoggedIn) return '对方未登录当前账号'
+}
+
+function machine(d: Device, local: boolean, localError?: string): Machine {
+  const reason = local ? undefined : localError || offlineReason(d)
   return {
     id: local ? 'local' : d.endpointId,
     endpointId: d.endpointId,
@@ -25,14 +32,15 @@ function machine(d: Device, local: boolean): Machine {
     runtimeVersion: d.runtimeVersion,
     bound: true,
     lastSeenAt: d.lastSeenAt,
-    status: local || d.online ? 'online' : 'offline'
+    offlineReason: reason,
+    status: reason ? 'offline' : 'online'
   }
 }
 
 export function bindAccount(
   win: BrowserWindow,
   register: Register,
-  client: Pick<AIDeskClient, 'runtime' | 'devices' | 'auth' | 'device' | 'dataDir'>,
+  client: Pick<AIDeskClient, 'runtime' | 'devices' | 'auth' | 'device' | 'assistance' | 'dataDir'>,
   runtimeBin: string,
   restrict: (ids: Set<string>, changed: boolean) => void
 ) {
@@ -51,6 +59,14 @@ export function bindAccount(
     )
       return
     return names.get(id)
+  })
+  register('viewer:invite', () => client.assistance.issue())
+  register('viewer:cancel-invite', () => client.assistance.cancel())
+  register('viewer:assist', async (code: string) => {
+    const id = await client.assistance.join(code)
+    if (remotes.has(id)) throw Error('同账号在线设备请直接从设备列表打开远程桌面。')
+    await viewers.assist(id)
+    return id
   })
   function revoke(id: string) {
     remotes.get(id)?.dispose()
@@ -85,9 +101,9 @@ export function bindAccount(
     )
     names.clear()
     for (const m of next.machines) if (online.has(m.id)) names.set(m.id, m.name)
-    if (changed || !next.stale) viewers.restrict(new Set(codes.values()), changed)
+    if (changed || !next.stale) viewers.restrict(new Set(online.keys()), changed)
     // A temporary directory outage must not tear down working shells.
-    if (changed || !next.stale) restrict(new Set(codes.values()), changed)
+    if (changed || !next.stale) restrict(new Set(online.keys()), changed)
     return next
   }
   async function snapshot(restore = false): Promise<AccountSnapshot> {
@@ -122,10 +138,13 @@ export function bindAccount(
       const self = devices.find((d) => d.endpointId === info.endpointId)
       if (self) local = { ...local, ...machine(self, true) }
       else local.bound = false
+      const localError = !self
+        ? '请先绑定本机'
+        : offlineReason(self) && '本机账号尚未在线，请检查连接或更新服务端和 Runtime'
       const remote = devices.filter((d) => !d.isCurrent && d.endpointId !== info.endpointId)
       return update({
         account: { user, scope: scope(user.id) },
-        machines: [local, ...remote.map((d) => machine(d, false))]
+        machines: [local, ...remote.map((d) => machine(d, false, localError))]
       })
     } catch (error) {
       log('device.list_failed', { ...details(), error_code: errorCode(error) }, 'WARN')
@@ -242,7 +261,7 @@ export function bindAccount(
     codes.delete(code)
     viewers.revoke(id)
     revoke(id)
-    restrict(new Set(codes.values()), false)
+    restrict(new Set(remotes.keys()), false)
   })
   win.once('closed', () => {
     for (const id of remotes.keys()) revoke(id)

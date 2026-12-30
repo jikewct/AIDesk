@@ -20,7 +20,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 export type { DeviceConnection } from './ipc.js'
-import { discover, readConnections, request, type Host } from './ipc.js'
+import { assistance, discover, readConnections, request, type Host } from './ipc.js'
 import * as protocol from './protocol.js'
 import { RuntimeError } from './protocol.js'
 export { RuntimeError }
@@ -298,6 +298,11 @@ export class AIDeskClient {
     restore: () => this.#call('auth.restore', protocol.restored),
     me: () => this.#call('auth.me', protocol.user, {}, true),
     logout: () => this.#call('auth.logout', protocol.empty)
+  }
+  readonly assistance = {
+    issue: () => this.#withHost((host) => assistance(host, 'issue')),
+    cancel: () => this.#withHost((host) => assistance(host, 'cancel')),
+    join: (invite: string) => this.#withHost((host) => assistance(host, 'join', invite))
   }
   readonly devices = {
     connections: () =>

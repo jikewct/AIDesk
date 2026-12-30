@@ -109,7 +109,7 @@ async fn load(state: &RwLock<LobbyDirectory>, client: &RuntimeClient) -> Result<
             device_code: device.device_code.clone(),
             name: device.name.clone(),
             platform: device.platform.clone(),
-            online: device.online,
+            online: device.account_online(),
         })
         .collect::<Vec<_>>();
     Ok(LobbyDirectory {
@@ -174,7 +174,7 @@ mod tests {
             json!({
                 "id":id.to_string(),"device_code":format!("{id:010}"),"endpoint_id":if id == 1 { identity.endpoint_id.clone() } else { format!("{id:02x}").repeat(32) },
                 "name":format!("Device {id}"),"platform":"macos","runtime_version":"0.1.0",
-                "created_at":"2026-12-25T00:00:00Z","bound_at":"2026-12-25T00:00:00Z","online":false,"last_seen_at":null
+                "created_at":"2026-12-25T00:00:00Z","bound_at":"2026-12-25T00:00:00Z","extends":{"device_online":false,"account_logged_in":true},"last_seen_at":null
             })
         };
         let responses = vec![

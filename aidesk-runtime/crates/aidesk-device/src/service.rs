@@ -134,7 +134,10 @@ impl DeviceService {
     pub async fn heartbeat(&mut self) -> Result<Device, Error> {
         let device = self.local_device.as_ref().ok_or(Error::DeviceNotRegistered)?;
         let start = std::time::Instant::now();
-        let mut result = self.auth_client.device_heartbeat(&device.device_code, &self.identity).await;
+        // 首轮心跳可能早于账号目录刷新。凭据不可用时仍可用本机身份报到。
+        let session = self.load_stored_session().await.ok().flatten()
+            .filter(|s| valid_token(&s.access_token) && now().is_ok_and(|t| t < s.expires_at));
+        let mut result = self.auth_client.report_presence(&device.device_code, &self.identity, session.as_ref()).await;
         match &mut result {
             Ok(device) => {
                 device.is_current = true;

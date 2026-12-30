@@ -17,6 +17,13 @@ pub struct User {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceExtensions {
+    pub device_online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_logged_in: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
@@ -30,9 +37,15 @@ pub struct Device {
     #[serde(default)]
     pub last_seen_at: Option<String>,
     #[serde(default)]
-    pub online: bool,
+    pub extends: DeviceExtensions,
     #[serde(default)]
     pub is_current: bool,
+}
+
+impl Device {
+    pub fn account_online(&self) -> bool {
+        self.extends.device_online && self.extends.account_logged_in == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +89,8 @@ pub(crate) struct LoginResponse {
 
 #[derive(Deserialize)]
 pub(crate) struct Challenge {
+    #[serde(default)]
+    pub account_presence: bool,
     pub challenge_id: String,
     pub message: String,
     pub expires_in: u32,

@@ -1,3 +1,4 @@
+import { Assistance } from './Assistance'
 import { DeviceUsage } from '../usage/Usage'
 import { ConnectionIndicator, type Connections } from './ConnectionIndicator'
 import { projectError } from '../../store/projects'
@@ -91,6 +92,7 @@ export function ProjectSidebar({
     <>
       <div className="heading device-heading">
         <b>设备</b>
+        <Assistance viewers={viewers} />
         <button
           title="刷新设备"
           onClick={() => {

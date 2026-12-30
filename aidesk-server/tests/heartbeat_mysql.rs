@@ -106,7 +106,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         .execute(&pool)
         .await?;
     let device = detail(&app, alice).await?;
-    ensure!(device["online"] == false && device["last_seen_at"].is_null());
+    ensure!(device["extends"]["device_online"] == false && device["last_seen_at"].is_null());
     ensure!(request(&app, Method::GET, "/ready", None, None).await?.0 == StatusCode::OK);
     ensure!(
         request(
@@ -138,14 +138,14 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     let body = signed(&proof, &key)?;
     let (status, device) = beat(&app, alice, body.clone()).await?;
     ensure!(
-        status == StatusCode::OK && device["online"] == true && device["last_seen_at"].is_string()
+        status == StatusCode::OK && device["extends"]["device_online"] == true && device["last_seen_at"].is_string()
     );
     ensure!(beat(&app, alice, body).await?.0 == StatusCode::BAD_REQUEST);
     // Presence survives server reconstruction because its source is MySQL.
     let restarted = router(AppState::new(pool.clone(), 3600).await?);
-    ensure!(detail(&restarted, alice).await?["online"] == true);
+    ensure!(detail(&restarted, alice).await?["extends"]["device_online"] == true);
     sqlx::query("UPDATE user_devices SET last_seen_at=TIMESTAMPADD(SECOND,-91,UTC_TIMESTAMP(6)) WHERE device_id=?").bind(id).execute(&pool).await?;
-    ensure!(detail(&app, alice).await?["online"] == false);
+    ensure!(detail(&app, alice).await?["extends"]["device_online"] == false);
 
     let expired = challenge(&app, alice).await?;
     sqlx::query("UPDATE device_challenges SET expires_at=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE id=UNHEX(?)").bind(expired["challenge_id"].as_str()).execute(&pool).await?;
@@ -213,7 +213,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         .await?
         .0 == StatusCode::OK
     );
-    ensure!(detail(&app, alice).await?["online"] == false);
+    ensure!(detail(&app, alice).await?["extends"]["device_online"] == false);
     ensure!(beat(&app, alice, stale).await?.0 == StatusCode::BAD_REQUEST);
     let proof = signed(&challenge(&app, alice).await?, &key)?;
     ensure!(beat(&app, bob, proof.clone()).await?.0 == StatusCode::NOT_FOUND);
@@ -233,7 +233,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
             .0
             == StatusCode::NO_CONTENT
     );
-    ensure!(detail(&app, observer).await?["online"] == false);
+    ensure!(detail(&app, observer).await?["extends"]["device_online"] == false);
     ensure!(
         request(
             &app,
@@ -272,7 +272,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     .await?;
     ensure!(
         status == StatusCode::OK
-            && list["devices"][0]["online"] == false
+            && list["devices"][0]["extends"]["device_online"] == false
             && list["devices"][0]["last_seen_at"].is_string()
     );
     Ok(())

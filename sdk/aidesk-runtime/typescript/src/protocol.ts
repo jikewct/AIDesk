@@ -90,6 +90,7 @@ function endpoint(value: unknown) {
 }
 export function device(value: unknown) {
   const d = object(value)
+  const extensions = d.extends == null ? null : object(d.extends)
   return {
     id: string(d.id),
     deviceCode: code(d.device_code),
@@ -100,7 +101,10 @@ export function device(value: unknown) {
     createdAt: string(d.created_at),
     boundAt: nullable(d.bound_at, string),
     lastSeenAt: nullable(d.last_seen_at, string),
-    online: boolean(d.online),
+    extends: extensions == null ? null : {
+      deviceOnline: boolean(extensions.device_online),
+      accountLoggedIn: nullable(extensions.account_logged_in ?? null, boolean)
+    },
     isCurrent: boolean(d.is_current)
   }
 }

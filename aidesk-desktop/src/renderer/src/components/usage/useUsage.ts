@@ -79,5 +79,5 @@ export function useUsage(machine: Machine, provider: AIProvider) {
     const timer = setInterval(update, 15000)
     return () => clearInterval(timer)
   }, [key, online])
-  return { ...entry, now, online, refresh, error: online ? entry?.error : '设备离线' }
+  return { ...entry, now, online, refresh, error: online ? entry?.error : machine.offlineReason ?? '设备离线' }
 }

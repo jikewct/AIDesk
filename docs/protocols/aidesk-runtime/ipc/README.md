@@ -136,6 +136,8 @@ AI 只接受 protocol 2。外层 IPC version 仍为 1。握手只发送一次 to
 
 `device.code` 和 `device.bind` 的平台和 Runtime 版本由本机生成，不接受外部密钥或 endpoint ID。
 签名接口只允许 DeviceService 的设备挑战流程，不提供通用签名。
+账号设备返回 `extends: {device_online, account_logged_in}`。Runtime 和桌面端以两者同时为真判定账号在线。匿名设备响应省略账号字段。缺失状态时不授予同账号权限。本机认证通道的 `assist-code` 生成单次桌面邀请，`assist-cancel` 撤销邀请，`paste` 兑换连接码，使用规则见[账号与设备](../../../aidesk-runtime/account-presence.md)。
+
 账号列表、详情、重命名、解绑和 `device.bind` 要求有效会话；设备注册、设备心跳和诊断不要求登录。
 `device.heartbeat` 只使用已缓存的设备码上报一次，缺少设备码时返回 `not_found`，不会发起注册。
 心跳收到 HTTP 404 后清除本机设备缓存，下次自动调度时先重新注册，再上报心跳。

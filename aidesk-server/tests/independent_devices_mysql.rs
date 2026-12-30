@@ -178,7 +178,8 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     ensure!(
         status == StatusCode::OK
             && bound["device_code"] == code
-            && bound["online"] == true
+            && bound["extends"] == json!({"device_online":true,"account_logged_in":true})
+            && bound.get("online").is_none() && bound.get("presence").is_none()
             && bound["bound_at"].is_string()
     );
     let (_, c) = request(&app, Method::POST, &challenge_path, None, None).await?;
@@ -190,10 +191,28 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     );
     // Logging out does not invalidate a device-only heartbeat challenge.
     let (status, guest) = post(&app, &heartbeat_path, proof(&c, &key)?).await?;
-    ensure!(status == StatusCode::OK && guest["online"] == true && guest["bound_at"].is_null());
+    ensure!(status == StatusCode::OK && guest["extends"]["device_online"] == true && guest["bound_at"].is_null());
     let credentials = json!({"username":"guestowner","password":"independent-device-test"});
     let (_, login) = post(&app, "/api/v1/auth/login", credentials).await?;
     let token = login["access_token"].as_str().context("missing token")?;
+    ensure!(guest["extends"] == json!({"device_online":true}));
+    let path = format!("/api/v1/devices/{code}");
+    let (_, signed_out) = request(&app, Method::GET, &path, None, Some(token)).await?;
+    ensure!(signed_out["extends"]["device_online"] == true && signed_out["extends"]["account_logged_in"] == false);
+    for session in [Some(token), None] {
+        let (_, c) = request(&app, Method::POST, &challenge_path, None, None).await?;
+        ensure!(c["account_presence"] == true);
+        let mut beat = proof(&c, &key)?;
+        beat["account_presence"] = json!(true);
+        let (status, reply) = request(&app, Method::POST, &heartbeat_path, Some(beat), session).await?;
+        ensure!(status == StatusCode::OK && reply["extends"] == json!({"device_online":true}));
+        let (_, current) = request(&app, Method::GET, &path, None, Some(token)).await?;
+        ensure!(current["extends"]["device_online"] == true && current["extends"]["account_logged_in"] == session.is_some());
+        sqlx::query("UPDATE devices SET last_seen_at=TIMESTAMPADD(SECOND,-91,UTC_TIMESTAMP(6)) WHERE device_code=?")
+            .bind(code).execute(&pool).await?;
+        let (_, expired) = request(&app, Method::GET, &path, None, Some(token)).await?;
+        ensure!(expired["extends"]["device_online"] == false && expired["extends"]["account_logged_in"] == session.is_some());
+    }
     ensure!(
         request(
             &app,
@@ -206,7 +225,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         .0 == StatusCode::NO_CONTENT
     );
     let (_, c) = request(&app, Method::POST, &challenge_path, None, None).await?;
-    ensure!(post(&app, &heartbeat_path, proof(&c, &key)?).await?.1["online"] == true);
+    ensure!(post(&app, &heartbeat_path, proof(&c, &key)?).await?.1["extends"]["device_online"] == true);
     let (_, list) = request(&app, Method::GET, "/api/v1/devices", None, Some(token)).await?;
     ensure!(list["devices"].as_array().unwrap().is_empty());
     // Device presence expires independently of account sessions.
@@ -214,7 +233,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         .bind(code).execute(&pool).await?;
     let c = registration(&app, &key).await?;
     let (_, offline) = post(&app, "/api/v1/devices/register", metadata(proof(&c, &key)?)).await?;
-    ensure!(offline["online"] == false && offline["device_code"] == code);
+    ensure!(offline["extends"]["device_online"] == false && offline["device_code"] == code);
     Ok(())
 }
 

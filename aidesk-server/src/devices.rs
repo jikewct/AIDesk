@@ -15,10 +15,13 @@ use crate::{AppState, authenticated_user, bearer, error::ApiError};
 
 const CHALLENGE_TTL: u32 = 300;
 // Keep legacy account-scoped heartbeats working during a rolling upgrade.
-pub(crate) const PRESENCE_COLUMNS: &str = "DATE_FORMAT(GREATEST(COALESCE(d.last_seen_at, b.last_seen_at), COALESCE(b.last_seen_at, d.last_seen_at)), '%Y-%m-%dT%H:%i:%s.%fZ') AS last_seen_at, COALESCE(d.last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)), 0) OR COALESCE(b.last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)) AND EXISTS (SELECT 1 FROM sessions ps JOIN users pu ON pu.id=ps.user_id WHERE ps.token_hash=b.heartbeat_session_hash AND ps.user_id=b.user_id AND ps.revoked_at IS NULL AND ps.expires_at > UTC_TIMESTAMP(6) AND pu.status='active'), 0) AS online";
+pub(crate) const PRESENCE_COLUMNS: &str = "DATE_FORMAT(GREATEST(COALESCE(d.last_seen_at, b.last_seen_at), COALESCE(b.last_seen_at, d.last_seen_at)), '%Y-%m-%dT%H:%i:%s.%fZ') AS last_seen_at, COALESCE(d.last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)), 0) OR COALESCE(b.last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)) AND EXISTS (SELECT 1 FROM sessions ps JOIN users pu ON pu.id=ps.user_id WHERE ps.token_hash=b.heartbeat_session_hash AND ps.user_id=b.user_id AND ps.revoked_at IS NULL AND ps.expires_at > UTC_TIMESTAMP(6) AND pu.status='active'), 0) AS device_online";
+// 只在账号目录中计算登录状态，不向匿名设备暴露绑定或会话信息。
+const ACCOUNT_LOGIN: &str = "EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=b.heartbeat_session_hash AND s.user_id=b.user_id AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6) AND u.status='active')";
+
 fn columns() -> String {
     format!(
-        "d.id, d.device_code, d.endpoint_id, d.name, d.platform, d.runtime_version, DATE_FORMAT(d.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, DATE_FORMAT(b.bound_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS bound_at, {PRESENCE_COLUMNS}"
+        "d.id, d.device_code, d.endpoint_id, d.name, d.platform, d.runtime_version, DATE_FORMAT(d.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, DATE_FORMAT(b.bound_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS bound_at, {PRESENCE_COLUMNS}, {ACCOUNT_LOGIN} AS account_logged_in"
     )
 }
 
@@ -47,6 +50,8 @@ struct ChallengeResponse {
     challenge_id: String,
     message: String,
     expires_in: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_presence: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +94,15 @@ struct DeviceRow {
     created_at: String,
     bound_at: Option<String>,
     last_seen_at: Option<String>,
-    online: bool,
+    #[sqlx(flatten)]
+    extends: DeviceExtensions,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+pub(crate) struct DeviceExtensions {
+    device_online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_logged_in: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -103,7 +116,7 @@ struct Device {
     created_at: String,
     bound_at: Option<String>,
     last_seen_at: Option<String>,
-    online: bool,
+    extends: DeviceExtensions,
 }
 
 impl From<DeviceRow> for Device {
@@ -118,7 +131,7 @@ impl From<DeviceRow> for Device {
             created_at: row.created_at,
             bound_at: row.bound_at,
             last_seen_at: row.last_seen_at,
-            online: row.online,
+            extends: row.extends,
         }
     }
 }
@@ -182,7 +195,7 @@ async fn local_device(
     transaction: &mut Transaction<'_, MySql>,
     id: u64,
 ) -> Result<Device, ApiError> {
-    Ok(sqlx::query_as::<_, DeviceRow>("SELECT id, device_code, endpoint_id, name, platform, runtime_version, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, NULL AS bound_at, DATE_FORMAT(last_seen_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS last_seen_at, COALESCE(last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)), 0) AS online FROM devices WHERE id=?")
+    Ok(sqlx::query_as::<_, DeviceRow>("SELECT id, device_code, endpoint_id, name, platform, runtime_version, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at, NULL AS bound_at, DATE_FORMAT(last_seen_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS last_seen_at, COALESCE(last_seen_at > TIMESTAMPADD(SECOND, -90, UTC_TIMESTAMP(6)), 0) AS device_online, NULL AS account_logged_in FROM devices WHERE id=?")
         .bind(id).fetch_one(&mut **transaction).await?.into())
 }
 
@@ -216,6 +229,7 @@ async fn challenge(
             challenge_id,
             message,
             expires_in: CHALLENGE_TTL,
+            account_presence: None,
         }),
     ))
 }
@@ -300,6 +314,9 @@ async fn register(
                     .await?;
             }
         }
+        // 绑定已同时校验账号与设备。登录立即关联该会话，不延长独立设备心跳。
+        sqlx::query("UPDATE user_devices SET heartbeat_session_hash=? WHERE device_id=? AND user_id=?")
+            .bind(bearer(&headers)?).bind(device_id).bind(user).execute(&mut *transaction).await?;
     }
     // Only initial registration and explicit renames set the display name.
     sqlx::query("UPDATE devices SET platform = ?, runtime_version = ? WHERE id = ?")
@@ -458,6 +475,7 @@ async fn heartbeat_challenge(
             challenge_id,
             message,
             expires_in: 60,
+            account_presence: None,
         }),
     ))
 }
@@ -465,6 +483,8 @@ async fn heartbeat_challenge(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HeartbeatRequest {
+    #[serde(default)]
+    account_presence: bool,
     challenge_id: String,
     signature: String,
 }
@@ -475,12 +495,20 @@ async fn heartbeat(
     Path(device_code): Path<String>,
     body: Result<Json<HeartbeatRequest>, JsonRejection>,
 ) -> Result<Json<Device>, ApiError> {
-    if !headers.contains_key(axum::http::header::AUTHORIZATION) {
-        return presence(state, device_code, json(body)?).await;
+    let request = json(body)?;
+    if request.account_presence || !headers.contains_key(axum::http::header::AUTHORIZATION) {
+        // 只允许 v2 设备签名更新独立心跳。可选会话必须匹配当前绑定，不创建绑定。
+        let session = if request.account_presence && headers.contains_key(axum::http::header::AUTHORIZATION) {
+            let hash = bearer(&headers)?;
+            let user = authenticated_user(&state, &hash).await?;
+            Some((user.id, hash))
+        } else {
+            None
+        };
+        return presence(state, device_code, request, session).await;
     }
     let hash = bearer(&headers)?;
     let user = authenticated_user(&state, &hash).await?;
-    let request = json(body)?;
     let challenge_id = parse_hex::<32>(&request.challenge_id)?;
     let signature = Signature::from_bytes(&parse_hex::<64>(&request.signature)?);
     let mut transaction = state.pool.begin().await?;
@@ -547,6 +575,7 @@ async fn presence_challenge(
             challenge_id,
             message,
             expires_in: 60,
+            account_presence: Some(true),
         }),
     ))
 }
@@ -555,6 +584,7 @@ async fn presence(
     state: AppState,
     device_code: String,
     request: HeartbeatRequest,
+    session: Option<(u64, Vec<u8>)>,
 ) -> Result<Json<Device>, ApiError> {
     code(&device_code)?;
     let challenge_id = parse_hex::<32>(&request.challenge_id)?;
@@ -576,6 +606,14 @@ async fn presence(
         .map_err(|_| ApiError::internal())?
         .verify(message.as_bytes(), &signature)
         .map_err(|_| ApiError::invalid_proof())?;
+    // 匿名报到（含旧版 v2）不能延续先前会话的权限。v2 只使用设备心跳时间。
+    if let Some((user, hash)) = session {
+        sqlx::query("UPDATE user_devices SET last_seen_at=NULL, heartbeat_session_hash=IF(user_id=?, ?, NULL) WHERE device_id=?")
+            .bind(user).bind(hash).bind(id).execute(&mut *transaction).await?;
+    } else {
+        sqlx::query("UPDATE user_devices SET last_seen_at=NULL, heartbeat_session_hash=NULL WHERE device_id=?")
+            .bind(id).execute(&mut *transaction).await?;
+    }
     sqlx::query("UPDATE devices SET last_seen_at=UTC_TIMESTAMP(6) WHERE id=?")
         .bind(id)
         .execute(&mut *transaction)

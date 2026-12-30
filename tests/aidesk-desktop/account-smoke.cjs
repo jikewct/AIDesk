@@ -43,6 +43,12 @@ async function main() {
   }
   try {
     await title('登录').waitFor()
+    await title('临时协助').click()
+    await button('生成本机协助码').click()
+    await button('复制协助码').waitFor()
+    await modal.getByTitle('关闭').click()
+    await require('node:timers/promises').setTimeout(100)
+    assert.ok(fs.existsSync(path.join(dir, 'invite-cancelled')))
     await page.addInitScript(() => {
       if (sessionStorage.getItem('legacySeeded')) return
       sessionStorage.setItem('legacySeeded', '1')
@@ -74,6 +80,13 @@ async function main() {
     )
     await page.reload()
     await title('账号菜单').waitFor()
+    fs.writeFileSync(path.join(dir, 'signed-out'), '')
+    await title('刷新设备').click()
+    await page.locator('.machine').filter({ hasText: 'MacBook Pro' }).getByTitle('对方未登录当前账号').waitFor()
+    await page.locator('.machine').filter({ hasText: 'Windows-PC' }).getByTitle('设备离线 · 心跳超时或尚未报到').waitFor()
+    await page.locator('.machine').filter({ hasText: 'MacBook Pro' }).hover()
+    assert.equal(await page.locator('.machine').filter({ hasText: 'MacBook Pro' }).locator('.device-viewer').count(), 0)
+    fs.unlinkSync(path.join(dir, 'signed-out'))
     fs.writeFileSync(path.join(dir, 'offline'), '')
     await title('刷新设备').click()
     await page.getByText('无法连接账号服务，请检查网络后重试。').waitFor()

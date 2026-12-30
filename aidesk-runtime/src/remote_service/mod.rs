@@ -45,6 +45,7 @@ impl RemoteService<'_> {
     async fn device(&self, device_code: &str) -> Result<aidesk_device::Device> {
         let device = self.resolver.lookup(device_code).await?;
         ensure!(device.device_code == device_code, "unexpected device code");
+        ensure!(device.account_online(), "Device is not online with this account");
         Ok(device)
     }
 

@@ -44,6 +44,7 @@ export function bindViewers(
     string,
     {
       viewer: ReturnType<typeof startViewer>
+      temporary: boolean
       update: ViewerUpdate
       details: ReturnType<typeof operation>
     }
@@ -64,9 +65,14 @@ export function bindViewers(
     const name = lookup(owner)
     if (!name) log('viewer.failed', { ...details(), error_code: 'unavailable' }, 'WARN')
     if (!name) throw Error('设备已离线或账号已切换，请刷新设备列表。')
-    const id = owner.endpointId
+    return open(owner.endpointId, name, false)
+  })
+  async function open(id: string, name: string, temporary: boolean) {
+    if (win.isDestroyed()) throw Error('窗口已关闭。')
+    const details = operation(machine(id, id))
     const existing = active.get(id)
     if (existing) {
+      if (existing.temporary !== temporary) throw Error('请先关闭已有远程桌面。')
       publish(existing.update)
       if (existing.viewer.pid) {
         try {
@@ -92,12 +98,12 @@ export function bindViewers(
         if (state === 'closed' || state === 'failed') active.delete(id)
         publish(entry.update)
       },
-      '1920x1080'
+      temporary ? undefined : '1920x1080'
     )
     const update: ViewerUpdate = { id, state: 'connecting' }
-    active.set(id, { viewer, update, details })
+    active.set(id, { viewer, update, details, temporary })
     publish(update)
-  })
+  }
   function revoke(id: string) {
     const entry = active.get(id)
     if (!entry) return
@@ -113,8 +119,10 @@ export function bindViewers(
   })
   return {
     revoke,
+    assist: (id: string) => open(id, '临时协助', true),
     restrict(ids: Set<string>, changed: boolean) {
-      for (const id of active.keys()) if (changed || !ids.has(id)) revoke(id)
+      for (const [id, entry] of active)
+        if (changed || (!entry.temporary && !ids.has(id))) revoke(id)
     }
   }
 }

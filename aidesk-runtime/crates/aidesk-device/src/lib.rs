@@ -16,4 +16,4 @@ pub use storage::KeyringSessionStore;
 pub use storage::{
     FileSessionStore, MemorySessionStore, SessionStore, StorageError, private_temp_file,
 };
-pub use types::{Device, LocalDeviceInfo, Session, User};
+pub use types::{Device, DeviceExtensions, LocalDeviceInfo, Session, User};

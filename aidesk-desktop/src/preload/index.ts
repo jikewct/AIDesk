@@ -43,6 +43,9 @@ const desktop: Desktop = {
     : undefined,
   openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
+    invite: () => ipcRenderer.invoke('viewer:invite'),
+    cancelInvite: () => ipcRenderer.invoke('viewer:cancel-invite'),
+    assist: (code) => ipcRenderer.invoke('viewer:assist', code),
     open: (owner) => ipcRenderer.invoke('viewer:open', owner),
     subscribe(callback) {
       const receive = (_: unknown, update: ViewerUpdate) => callback(update)
