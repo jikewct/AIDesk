@@ -4,6 +4,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  statSync,
   writeFileSync,
   mkdtempSync,
   rmSync,
@@ -45,7 +47,11 @@ export function buildInstaller(bundle, version) {
   const work = mkdtempSync(join(dir, '.installer-'))
   const file = name + '-Setup-' + version + '-x64.exe'
   try {
-    writeFileSync(join(work, 'release.json'), JSON.stringify(config))
+    // 安装器解压后由试运行的客户端按原始字节核对整个应用目录。
+    const files = readdirSync(bundle, { recursive: true, encoding: 'utf8' })
+      .filter((file) => statSync(join(bundle, file)).isFile())
+      .map((file) => ({ file, sha256: digest(readFileSync(join(bundle, file))) }))
+    writeFileSync(join(work, 'release.json'), JSON.stringify({ ...config, files }))
     const args = [
       '/V2',
       '/INPUTCHARSET',

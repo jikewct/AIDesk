@@ -4,6 +4,7 @@ import { bindWindowDrag } from './window/window-drag'
 import { fullWindowChromeOptions } from './window/full-window-options'
 import { app, BrowserWindow, Menu, screen, shell } from 'electron'
 import { join } from 'node:path'
+import { verifyWindowsInstall, confirmWindowsInstall } from './update-windows'
 import { bindTerminal } from './ipc/terminal'
 import appIcon from '../../assets/AIDesk-256.png?asset'
 import { startTray, notifyTray } from './tray'
@@ -46,6 +47,8 @@ const { profile, renderer, testSecondaryDisplay } = config.desktop
 if (profile.value) app.setPath('userData', profile.value)
 let supervisor: ReturnType<typeof startTray> | undefined
 let quitting = false
+let trialReady = false
+const trial = process.platform === 'win32' && release && process.argv.includes('--update-trial')
 let showRequested =
   !background ||
   (!process.argv.includes('--background') && !(mac && app.getLoginItemSettings().wasOpenedAtLogin))
@@ -115,11 +118,14 @@ function createWindow() {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       // 沙箱 preload 无法可靠读取 defaultApp，只暴露本窗口实际注册的接口。
-      additionalArguments: macAccess
-        ? ['--aidesk-mac-permissions']
-        : serviceAccess
-          ? ['--aidesk-windows-service']
-          : [],
+      additionalArguments: [
+        ...(release ? ['--aidesk-updates'] : []),
+        ...(macAccess
+          ? ['--aidesk-mac-permissions']
+          : serviceAccess
+            ? ['--aidesk-windows-service']
+            : [])
+      ],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
@@ -136,6 +142,17 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   if (process.platform === 'darwin') bindWindowDrag(win)
   const register = windowHandlers(win)
+  const updater = supervisor?.updater
+  if (updater)
+    register('desktop:update', async (action: string) => {
+      // 本地 Host 可用且 React 首次挂载后，才允许安装器提交新启动入口。
+      if (action === 'mounted' && trial && trialReady && !quitting) {
+        trialReady = false
+        await confirmWindowsInstall().catch(() => app.quit())
+      }
+      if (action === 'click') updater.click()
+      return updater.status()
+    })
   if (macAccess) bindMacPermissions(register, macAccess.getState)
   if (serviceAccess)
     register('windows:service', (action: string) => desktopService(runtimeBin, action))
@@ -177,8 +194,13 @@ app.whenReady().then(async () => {
     )
     supervisor = startTray(config, client, showMainWindow, release)
     try {
+      if (trial && release) await verifyWindowsInstall(release)
       await supervisor.host.refresh()
+      trialReady = true
+      if (release && process.argv.includes('--update-rolled-back'))
+        notifyTray(supervisor.tray, '更新未完成，已恢复原版本。')
     } catch {
+      if (trial) return app.quit()
       notifyTray(supervisor.tray, 'Host 暂时不可用，将自动重试。请从菜单查看日志。')
     }
   }

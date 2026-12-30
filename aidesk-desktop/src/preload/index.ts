@@ -38,6 +38,9 @@ const desktop: Desktop = {
   macPermissions: process.argv.includes('--aidesk-mac-permissions')
     ? (action) => ipcRenderer.invoke('mac:permissions', action)
     : undefined,
+  softwareUpdate: process.argv.includes('--aidesk-updates')
+    ? (action) => ipcRenderer.invoke('desktop:update', action)
+    : undefined,
   windowsService: process.argv.includes('--aidesk-windows-service')
     ? (action) => ipcRenderer.invoke('windows:service', action)
     : undefined,

@@ -27,16 +27,7 @@ export function startTray(
   // macOS 菜单栏以 16 点显示同一张 32 像素图标。
   const icon = nativeImage.createFromBuffer(readFileSync(trayIcon), { scaleFactor: mac ? 2 : 1 })
   const tray = new Tray(icon)
-  // 静默更新不显示安装向导，由重启后的托盘提示旧目录残留。
-  const retained = process.argv.find((arg) => arg.startsWith('--retained-install='))
-  if (release && retained)
-    tray.displayBalloon({
-      title: 'AIDesk ' + release.version + ' 已安装',
-      content: '旧版目录未完全删除：' + retained.slice('--retained-install='.length)
-    })
-  const updateItem = release
-    ? startUpdater(release, tray, render, (message) => notifyTray(tray, message))
-    : undefined
+  const updater = release ? startUpdater(release, tray, render) : undefined
   const login = mac
     ? {}
     : {
@@ -141,7 +132,7 @@ export function startTray(
               }
             ]
           : []),
-        ...(updateItem ? [updateItem()] : []),
+        ...(updater ? [updater.item()] : []),
         { label: '打开日志目录', click: () => void shell.openPath(join(client.dataDir, 'logs')) },
         { type: 'separator' },
         { label: '退出 AIDesk', click: () => app.quit() }
@@ -151,5 +142,5 @@ export function startTray(
   tray.on('double-click', show)
   tray.on('balloon-click', show)
   render()
-  return { tray, host, getState: () => state }
+  return { tray, host, updater, getState: () => state }
 }

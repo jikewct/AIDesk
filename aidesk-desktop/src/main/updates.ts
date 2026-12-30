@@ -2,93 +2,116 @@ import { app, dialog, type Tray } from 'electron'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { downloadUpdate, verifyDownload, type Release } from './releases'
 import { stageMacUpdate, launchMacUpdate } from './mac-update'
 import { log } from './logging'
+import type { UpdateStatus } from '../shared/api'
 
-export function startUpdater(
-  current: Release,
-  tray: Tray,
-  render: () => void,
-  notify: (message: string) => void
-) {
-  const mac = process.platform === 'darwin'
+export function startUpdater(current: Release, tray: Tray, render: () => void) {
   const directory = join(app.getPath('userData'), 'updates')
   let ready: Awaited<ReturnType<typeof downloadUpdate>>
-  let busy = false
-  async function check(manual: boolean) {
-    if (busy || tray.isDestroyed()) return
-    busy = true
+  let state: UpdateStatus = { version: current.version, label: '检查更新', busy: false, detail: '' }
+  let timer: NodeJS.Timeout
+  let stopped = false
+  function change(label: string, busy: boolean, detail = '') {
+    state = { version: current.version, label, busy, detail }
     render()
+  }
+  function schedule(delay: number) {
+    clearTimeout(timer)
+    if (!stopped) timer = setTimeout(() => void check(false), delay)
+  }
+  function failed(manual: boolean) {
+    ready = undefined
+    log('desktop.update_failed', {}, 'WARN')
+    const message = '更新失败，请检查网络、安装权限或发布文件。将在 30 分钟后重试。'
+    change('重新检查', false, message)
+    if (manual && !stopped) dialog.showErrorBox('AIDesk', message)
+    schedule(30 * 60000)
+  }
+  async function install() {
+    if (!ready || stopped || tray.isDestroyed()) return
+    change('正在安装…', true)
     try {
-      ready ??= await downloadUpdate(current, directory)
-      if (tray.isDestroyed()) return
-      if (!ready) {
-        if (manual) await dialog.showMessageBox({ message: '已是最新版本 ' + current.version })
-        return
-      }
-      if (!manual) {
-        notify(
-          'AIDesk ' +
-            ready.version +
-            ' 已下载，请在' +
-            (mac ? '菜单栏' : '托盘') +
-            '中确认重启安装。'
-        )
-        return
-      }
-      const result = await dialog.showMessageBox({
-        type: 'question',
-        buttons: ['稍后', '重启安装'],
-        cancelId: 0,
-        message: '安装 AIDesk ' + ready.version + '？',
-        detail: '将关闭桌面程序和它启动的 Host，中断远控和终端连接。保留用户数据。'
-      })
-      if (result.response !== 1 || tray.isDestroyed()) return
       await verifyDownload(ready)
-      if (mac) {
+      if (process.platform === 'darwin') {
         const appPath = join(process.resourcesPath, '../..')
         const work = await stageMacUpdate(appPath, current, ready)
         await launchMacUpdate(appPath, work, app.getPath('userData'))
+        app.quit()
       } else {
+        // 安装器完成解压后通过 --quit 请求退出。准备失败时原程序仍可使用。
         const installer = spawn(ready.path, ['/S', '/UPDATE'], {
+          cwd: directory,
           detached: true,
           stdio: 'ignore',
           windowsHide: true
         })
-        await once(installer, 'spawn')
-        installer.unref()
+        await once(installer, 'exit')
+        if (!stopped) failed(true)
       }
-      app.quit()
     } catch {
-      ready = undefined
-      log('desktop.update_failed', {}, 'WARN')
-      if (manual && !tray.isDestroyed())
-        dialog.showErrorBox(
-          'AIDesk',
-          '更新失败。请检查网络、发布签名和安装包完整性。' +
-            (mac ? '请将应用复制到可写的应用程序目录后重试。' : '')
-        )
-    } finally {
-      busy = false
-      render()
+      failed(true)
     }
   }
-  const initial = setTimeout(() => void check(false), 15000)
-  const interval = setInterval(() => {
-    if (!ready) void check(false)
-  }, 6 * 3600000)
+  async function check(manual: boolean) {
+    if (state.busy || stopped || tray.isDestroyed()) return
+    if (ready) return install()
+    clearTimeout(timer)
+    change('正在检查更新…', true)
+    try {
+      ready = await downloadUpdate(current, directory, undefined, (version, received, total) => {
+        const label = '正在下载 ' + version + ' · ' + Math.floor((received * 100) / total) + '%'
+        if (label !== state.label)
+          change(
+            label,
+            true,
+            (received / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB'
+          )
+      })
+      if (stopped || tray.isDestroyed()) return
+      if (!ready) {
+        change('检查更新', false, '已是最新版本')
+        schedule(6 * 3600000)
+        if (manual) await dialog.showMessageBox({ message: '已是最新版本 ' + current.version })
+        return
+      }
+      const detail = [ready.notes, '更新将重启桌面程序和它管理的 Host，中断远控和终端连接。']
+        .filter(Boolean)
+        .join('\n\n')
+      const marker = ready.path + '.prompted'
+      if (manual || !existsSync(marker)) {
+        change('已下载 ' + ready.version, true, detail)
+        const result = await dialog.showMessageBox({
+          type: 'question',
+          buttons: ['稍后', '立即更新'],
+          cancelId: 0,
+          defaultId: 0,
+          message: 'AIDesk ' + ready.version + ' 已准备就绪',
+          detail
+        })
+        await writeFile(marker, '').catch(() => {})
+        if (result.response === 1) return install()
+      }
+      change('立即更新 ' + ready.version, false, detail)
+    } catch {
+      failed(manual)
+    }
+  }
+  schedule(15000 + Math.random() * 15000)
   app.once('before-quit', () => {
-    clearTimeout(initial)
-    clearInterval(interval)
+    stopped = true
+    clearTimeout(timer)
   })
-  return () => ({
-    label: busy
-      ? '正在检查更新…'
-      : ready
-        ? '重启安装 ' + ready.version
-        : '检查更新 · ' + current.version,
-    enabled: !busy,
-    click: () => void check(true)
-  })
+  return {
+    status: () => state,
+    click: () => void check(true),
+    item: () => ({
+      label: state.label + (state.busy || ready ? '' : ' · ' + current.version),
+      enabled: !state.busy,
+      click: () => void check(true)
+    })
+  }
 }

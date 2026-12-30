@@ -1,6 +1,7 @@
 name: Desktop package
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - 'deploy/aidesk-desktop/**'
@@ -8,6 +9,11 @@ on:
       - 'scripts/windows/**'
       - 'scripts/macos/**'
       - 'scripts/release.mjs'
+      - 'scripts/release-ecs.mjs'
+      - 'scripts/publish-desktop.mjs'
+      - 'tests/aidesk-desktop/update-win-smoke.mjs'
+      - 'tests/aidesk-desktop/publish.test.mjs'
+      - '.github/workflows/desktop-release.yml'
       - 'tests/aidesk-desktop/mac-update-smoke.mjs'
       - 'aidesk-desktop/src/main/**'
       - 'aidesk-desktop/assets/**'
@@ -21,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -32,6 +38,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - run: npm run test:publish
+        if: runner.os == 'macOS'
       - run: npm run package:installer
         env:
           AIDESK_INSTALLER_TEST: '1'
@@ -40,3 +48,6 @@ jobs:
       - run: node --import tsx tests/aidesk-desktop/mac-update-smoke.mjs
         if: runner.os == 'macOS'
         timeout-minutes: 5
+      - run: node --import tsx tests/aidesk-desktop/update-win-smoke.mjs
+        if: runner.os == 'Windows'
+        timeout-minutes: 12

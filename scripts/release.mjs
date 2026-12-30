@@ -37,7 +37,17 @@ export function createRelease(version) {
   function writeManifest(dir, target, file) {
     const bytes = readFileSync(join(dir, file))
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const payload = JSON.stringify({ product: name, version, file, size: bytes.length, sha256 })
+    const notes = process.env.AIDESK_RELEASE_NOTES?.trim()
+    if (notes && notes.length > 1000) throw Error('更新说明最多 1000 个字符')
+    const payload = JSON.stringify({
+      product: name,
+      version,
+      file,
+      size: bytes.length,
+      sha256,
+      notes
+    })
+    if (Buffer.byteLength(JSON.stringify({ payload })) > 16000) throw Error('更新清单过大')
     const signature = sign(null, Buffer.from(payload), key).toString('base64')
     writeFileSync(join(dir, 'latest-' + target + '.json'), JSON.stringify({ payload, signature }))
     console.log('Installer:', join(dir, file))

@@ -97,6 +97,28 @@ function Slider({
     </label>
   )
 }
+function SoftwareUpdate() {
+  const [status, setStatus] = useState<import('../../../../../shared/api').UpdateStatus>()
+  useEffect(() => {
+    const refresh = () => void window.desk.softwareUpdate!('status').then(setStatus)
+    refresh()
+    const timer = setInterval(refresh, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <Row title={status ? '当前版本 ' + status.version : '读取版本中…'} hint={status?.detail}>
+      <div className="segments">
+        <button
+          disabled={!status || status.busy}
+          onClick={() => void window.desk.softwareUpdate!('click').then(setStatus)}
+        >
+          {status?.label ?? '检查更新'}
+        </button>
+      </div>
+    </Row>
+  )
+}
+
 function WindowsService() {
   const [status, setStatus] = useState({ installed: false, message: '正在查询…' })
   const [busy, setBusy] = useState(true)
@@ -363,6 +385,16 @@ export function TerminalSettings({ close }: { close: () => void }) {
         </>
       )
     },
+    ...(window.desk.softwareUpdate
+      ? [
+          {
+            title: '软件更新',
+            hint: '自动下载新版本，确认后重启安装。',
+            keywords: '检查更新 版本 下载',
+            body: <SoftwareUpdate />
+          }
+        ]
+      : []),
     ...(window.desk.windowsService
       ? [
           {

@@ -84,3 +84,21 @@
   width: 13px;
   height: 13px;
 }
+.local-device-code {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+  color: #666;
+}
+.local-device-code code {
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  cursor: text;
+}
+.local-device-code svg {
+  width: 14px;
+  height: 14px;
+}

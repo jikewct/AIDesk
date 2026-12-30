@@ -23,7 +23,7 @@ Windows 需要保留整个免安装目录及其相对路径。Mac 只需复制�
 
 Apple Silicon 产物在 `dist/mac-arm64/`，Intel 在 `dist/mac-x64/`。每个包仅支持对应架构。打开 DMG，把应用拖到「应用程序」，推出映像后从安装位置启动。应用内置 `Contents/Resources/runtime/aidesk-runtime`，无需启动脚本或终端窗口。若使用旧版启动脚本，先退出旧版再启动新应用。
 
-安装版启动 15 秒后及每 6 小时检查 GitHub Releases。按目标架构后台下载 DMG，用户确认后校验摘要、只读挂载、复制到应用所在卷，检查代码签名、应用标识、版本与更新公钥。校验通过后退出旧程序并替换、重启。更新需要对应用所在目录有写权限。若当前目录只读，可把应用移到 `~/Applications` 后重试。
+安装版启动 15～30 秒后检查阿里云 ECS 和 GitHub Releases，没有更新时每 6 小时再检查。按目标架构后台下载 DMG，用户确认后校验摘要、只读挂载、复制到应用所在卷，检查代码签名、应用标识、版本与更新公钥。校验通过后退出旧程序并替换、重启。更新需要对应用所在目录有写权限。若当前目录只读，可把应用移到 `~/Applications` 后重试。
 
 ### 签名与公证
 
@@ -52,14 +52,102 @@ Apple 代码签名和公证用于系统安全检查，更新清单另用 Ed25519
 
 ### 旧版清理
 
-切换启动入口后，安装器只尝试清理上次登记的安装目录，包括早期的 `%LOCALAPPDATA%\Programs\AIDesk`。旧版仍在运行时跳过清理。遇到占用或权限限制，安装器会提示未清理完的路径，托盘更新则由新版启动后提示。新版安装仍然成功，不会回滚或安排重启删除。旧目录可能只剩部分文件。请勿运行其中的旧卸载程序。
+切换启动入口后，安装器只尝试清理上次登记的安装目录，包括早期的 `%LOCALAPPDATA%\Programs\AIDesk`。旧版仍在运行时跳过清理。遇到占用或权限限制时静默保留，不弹窗或通知。新版安装仍然成功，不会回滚或安排重启删除。旧目录可能只剩部分文件。请勿运行其中的旧卸载程序。
 
-## 使用 GitHub Releases 更新
+### Windows 在线更新及恢复
+
+确认后通过 `/S /UPDATE` 启动安装器。安装器在新目录解压完成才请求旧程序退出，跳过 Service 和 Helper。新程序以 `--update-trial` 启动，逐项验证随包文件 SHA-256，连接本地 Host，等待 React 主界面挂载后写入新目录的 `.update-ready`。不要求账号服务器在线。60 秒内未收到确认则尝试退出试运行程序并重开旧版，保留原来的启动入口。
+
+试运行成功后安装器在 HKCU 的 `Software\AIDesk\PendingUpdate` 记录上一次安装位置、版本、桌面快捷方式和自启动状态，临时登记 RunOnce 恢复命令。切换失败时恢复旧入口并重开旧版。如果切换中断，下次登录由缓存的原安装包执行 `/S /RECOVER` 恢复入口，恢复前不要删除下载缓存。切换完成后清除恢复记录，再尝试清理旧目录。回滚仅恢复程序和入口，不还原用户数据，数据格式变更要保证向后兼容。手动安装仍使用普通向导。
+
+## 双源更新
 
 1. Windows 本地第一次构建安装版会在 `%USERPROFILE%\.aidesk-build\AIDesk-release.pem` 生成 Ed25519 发布私钥。妥善离线备份，严禁提交或随包分发。换机或在 CI 发布时通过 `AIDESK_UPDATE_KEY` 指向同一私钥文件。更换密钥后，旧客户端只接受由旧密钥签名的更新，需手动重新安装才能改信新密钥。
-2. 提升 `aidesk-desktop/package.json` 的三段数字版本并同步锁文件，运行 `npm run package:installer`。在 `jikewct/AIDesk` 创建标签为 `v<版本>` 的稳定版 Release，将相同版本的各平台产物上传到同一个 Release，设为 Latest。Windows 上传 Setup EXE 和 `latest-win-x64.json`，Mac 上传各自的 DMG 和 `latest-mac-arm64.json` 或 `latest-mac-x64.json`。每个平台和架构必须沿用其旧版信任的密钥。不要改名或修改 EXE。构建命令不会自动发布。
-3. Windows 安装版启动 15 秒后以及每 6 小时检查一次稳定版。客户端验证清单签名、产品、版本、文件名、大小及 SHA-256，下载到用户配置目录的 `updates`，托盘提示后由用户确认重启。也可从托盘手动检查。更新不自动改变 Helper。清单签名不替代 Windows Authenticode，首次安装仍应确认来源。
-4. Windows 隔离测试设置 `AIDESK_INSTALLER_TEST=1` 和独立的 `AIDESK_DIST_DIR`，生成 AIDeskTest 安装包，使用单独的密钥、安装目录和用户配置，禁用自启与服务变更。测试源 `AIDESK_TEST_FEED=http://127.0.0.1:<端口>/` 需提供 `latest/download/latest-win-x64.json` 和 `download/v<版本>/<文件名>`。正式版忽略测试源。
+2. 提升 `aidesk-desktop/package.json` 的三段数字版本并同步锁文件，运行 `npm run package:installer`。仅使用 ECS 时直接按下文“仅发布到 ECS”操作。若也要手动发布到 GitHub，在 `jikewct/AIDesk` 创建标签为 `v<版本>` 的稳定版 Release，将相同版本的各平台产物上传到同一个 Release，设为 Latest。Windows 上传 Setup EXE 和 `latest-win-x64.json`，Mac 上传各自的 DMG 和 `latest-mac-arm64.json` 或 `latest-mac-x64.json`。每个平台和架构必须沿用其旧版信任的密钥。不要改名或修改 EXE。构建命令不会自动发布。
+3. 构建前可设置 `AIDESK_RELEASE_NOTES`（最多 1000 字符），说明随清单签名。将同一批产物放到 ECS 的 `~/aidesk-deploy/updates/releases/`。先上传 `download/v<版本>/<安装包>`，核对摘要，再用同目录临时文件重命名的方式发布 `latest/download/latest-<目标>.json`。不要覆盖历史安装包。仅支持 GitHub 的旧客户端无法发现 ECS 更新，需要手动安装一次支持 ECS 的版本。
+4. 客户端启动后 15～30 秒并行获取两份清单，分别验签后选择最高版本。同版本摘要冲突时停止下载。优先从 ECS 下载，失败或校验不通过则从 GitHub 重新下载。清单超时 8 秒，下载连续 30 秒无数据时切换。无更新时每 6 小时检查，失败时 30 分钟后重试。托盘和设置可查看进度。下载完成后弹窗一次，选择稍后可从托盘或设置直接安装。缓存存放在用户配置目录的 `updates`，重启后重新验签并校验本地安装包。清单签名不替代 Windows Authenticode。
+5. Windows 隔离测试设置 `AIDESK_INSTALLER_TEST=1` 和独立的 `AIDESK_DIST_DIR`，生成 AIDeskTest 安装包，使用单独的密钥、安装目录和用户配置，禁用自启与服务变更。测试源 `AIDESK_TEST_FEED=http://127.0.0.1:<端口>/` 需提供 `latest/download/latest-win-x64.json` 和 `download/v<版本>/<文件名>`。多个回环源以英文逗号分隔。正式版忽略测试源。
+
+### 仅发布到 ECS
+
+在 Windows x64 或 Mac 构建机上配置好 SSH 别名 `ali_66` 和 scp，使用原有发布密钥。从仓库根目录执行 `npm run release -- patch`，自动更新桌面版本和根锁文件，构建正式安装包并仅发布当前平台到 ECS。不创建 Git 提交或标签。
+
+| 参数（任选一个） | 当前版本 0.1.0 时的结果 |
+| --- | --- |
+| `patch` | 0.1.1 |
+| `minor` | 0.2.0 |
+| `major` | 1.0.0 |
+| `0.1.5` | 0.1.5，指定版本须高于当前版本 |
+
+构建失败会恢复版本文件。若发布失败，保留版本和原安装包，解决问题后只运行 `npm run release:ecs` 重试。其他平台要发同一个版本时，同步版本文件后在目标机器上执行以下两条命令，无需再次升版。
+
+```sh
+npm run package:installer
+npm run release:ecs
+```
+
+第二条命令只上传本机平台已经构建的正式安装包和签名清单，不访问 GitHub，不要求 Git 登录或提交，也不修改其他平台。默认读取 `dist/<平台>/`，可用 `AIDESK_DIST_DIR` 指定产物根目录。跨机发布时可用 `AIDESK_UPDATE_PUBLIC_KEY` 指定对应公钥 PEM，无需复制签名私钥。
+
+可显式选择 `npm run release:ecs -- win-x64`、`npm run release:ecs -- mac-arm64` 或 `npm run release:ecs -- mac-x64`。三端产物齐全时可用 `npm run release:ecs -- all`。仅检查不上传用 `npm run release:check -- win-x64` 等。
+
+脚本在本地验签，上传后在 ECS 校验完整摘要并验证公网安装包地址，再切换对应清单并回读验证。失败时可用原文件重试，已发布内容改变时需升版本。客户端仍按双源规则检查更新。
+
+### 一键发布
+
+以下双源发布使用同一提交生成的 Windows x64、macOS arm64 和 macOS x64 安装包及签名清单。先更新 `aidesk-desktop/package.json` 和根锁文件中的版本号，推送到 `main`。GitHub 仓库的 Release 附件需可匿名下载。不要将签名私钥、P12 或 SSH 私钥放入仓库、产物或日志。
+
+**GitHub Actions** 打开 `Desktop release`，填写与 main 一致的版本和可选更新说明。默认仅执行验收、正式构建和验签。勾选发布后才会写入 GitHub Releases 和 ECS。配置 GitHub CLI 后，也可以从仓库根目录运行 `npm run release:ci` 直接触发正式流程，使用远程 main 的代码和本机 package.json 的版本号，可用 `AIDESK_RELEASE_NOTES` 传入说明。命令提交后在 Actions 查看结果。建议限制以下两个环境仅允许 main 部署。
+
+| GitHub 配置位置 | 配置项 | 用途 |
+| --- | --- | --- |
+| 仓库 Variables | `AIDESK_UPDATE_PUBLIC_KEY` | 已安装版本信任的 Ed25519 公钥 PEM，保留换行 |
+| 仓库 Variables | `AIDESK_WINDOWS_UPDATE_PUBLIC_KEY` | Windows 使用独立密钥时填写对应公钥 |
+| 环境 `desktop-signing` Secrets | `AIDESK_UPDATE_KEY` | Ed25519 私钥 PEM 内容，工作流写入临时文件，传给构建程序的是路径 |
+| 环境 `desktop-signing` Secrets | `AIDESK_WINDOWS_UPDATE_KEY` | Windows 使用独立密钥时填写对应私钥 PEM |
+| 环境 `desktop-signing` Secrets | `AIDESK_MAC_P12_BASE64`、`AIDESK_MAC_P12_PASSWORD` | 固定 Mac 签名身份（含私钥）的加密 P12 Base64 和密码 |
+| 环境 `desktop-signing` Variables | `AIDESK_MAC_IDENTITY` | Developer ID 签名身份。使用原有 AIDesk Local Code Signing 时留空，CI 不自动生成新身份 |
+| 环境 `desktop-production` Secrets | `AIDESK_ECS_SSH_KEY`、`AIDESK_ECS_KNOWN_HOSTS` | 专用 SSH 私钥和已核验的 47.122.109.66 主机公钥记录（known_hosts 格式） |
+
+工作流仅给最终发布任务授予仓库写权限。若使用已有 Mac 自签名证书，仍仅适用于内部验证。该工作流不会自动取得 Apple 公证凭据，需公证时按上文在配置好 notarytool 的机器上构建后走本地发布。构建产物在 Actions 保留 7 天。
+
+### 一键发布到ECS：
+
+```bash
+npm run release -- patch
+```
+
+自动完成升级版本号、打包、验签、发布到 ECS。
+
+| 命令 | 版本变化 |
+|---|---|
+| `npm run release -- patch` | 0.1.0 → 0.1.1 |
+| `npm run release -- minor` | 0.1.0 → 0.2.0 |
+| `npm run release -- major` | 0.1.0 → 1.0.0 |
+| `npm run release -- 0.1.5` | 指定为 0.1.5 |
+
+- 打包失败自动恢复版本号。
+- 上传失败保留安装包，执行 `npm run release:ecs` 即可重试。
+- 仅发布当前平台，不涉及 GitHub。
+
+全仓测试及隔离发版演练均通过。当前版本仍为 `0.1.0`，未实际发布。
+
+**本地发布** 需要 GitHub CLI 登录、SSH 别名 `ali_66`、scp 和三个平台的正式产物。分别放在 `dist/win-x64/`、`dist/mac-arm64/` 和 `dist/mac-x64/`，也可用 `AIDESK_DIST_DIR` 替换 dist。默认从本机发布私钥推导验签公钥，可改用环境变量 `AIDESK_UPDATE_PUBLIC_KEY` 或按平台指定 `AIDESK_UPDATE_PUBLIC_KEY_WIN_X64`、`AIDESK_UPDATE_PUBLIC_KEY_MAC_ARM64` 和 `AIDESK_UPDATE_PUBLIC_KEY_MAC_X64`。在对应的已推送提交上运行以下命令。
+
+```sh
+npm run release:check -- mac-arm64
+npm run release:check
+npm run release:publish
+```
+
+前两条仅离线校验。最后一条先查 GitHub 提交、标签和版本，再将文件上传到 ECS 临时目录，由发布脚本通过 SSH 在 ECS 校验完整摘要并保存版本文件。公网探测成功后创建或复用 GitHub 草稿，校验全部附件摘要并发布为 Latest。确认 GitHub 匿名下载和清单可用后，才在 ECS 逐项原子替换清单并回读验证。两端无法同时原子切换，失败时保留已完成的步骤。在 Actions 重跑失败任务，或用**同一提交和原始文件**重跑本地发布。已上传的版本文件不可覆盖，若内容变化需升级版本号。不要删除已上线版本来重试。
+
+**验收** 在根目录运行 `npm run test:publish`，使用 Python 3.9+ 和临时目录测试双源发布保护。Windows CI 先以 `AIDESK_INSTALLER_TEST=1` 构建，再运行 `node --import tsx tests/aidesk-desktop/update-win-smoke.mjs`。该脚本要求没有既有 AIDeskTest 数据或快捷方式，测试旧版安装、回环签名源升级、Host 就绪、快捷方式切换、旧目录文件占用、拒绝降级、无效程序回滚、登录恢复和用户数据保留。Mac 的独立验收命令见下文。
+
+### ECS 下载服务
+
+`ali_66` 使用独立 Compose 项目 `aidesk-updates`。将 `deploy/aidesk-desktop/updates/` 下的配置复制到 `~/aidesk-deploy/updates/`，保留线上证书和发布文件。开放 TCP 80（仅 ACME 验证）和 443。首次部署在该目录创建 Python 虚拟环境 `certbot` 并安装 `certbot==5.12.1`，执行 `./certificate.sh` 申请 IP 证书、校验配置并重载 Nginx。线上由 `/etc/cron.d/aidesk-updates` 每日 01:17 和 13:17 以部署用户再次运行，日志见 `logs/renew.log`。证书有效期短，需关注续签结果。
+
+公网健康检查 `curl -I https://47.122.109.66/health` 应返回 204。仅允许读取指定名称的清单和安装包，禁止目录浏览。安装包支持 Range，默认最多同时 3 个下载，每连接 128 KiB/s，可按 ECS 实际出口带宽调整 `releases.conf`。检查已发布的清单可用 `curl -f https://47.122.109.66/releases/latest/download/latest-win-x64.json`。未发布时返回 404。
 
 ## 进程与数据
 

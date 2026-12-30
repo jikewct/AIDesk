@@ -37,7 +37,7 @@ export async function prepareMacApp(app, version, installer) {
     )
   }
   const { sign } = await import('@electron/osx-sign')
-  const signingIdentity = identity || localSigningIdentity()
+  const signingIdentity = identity || localSigningIdentity(installer)
   if (!identity) console.warn('使用本机固定自签名，未进行 Apple 公证', signingIdentity)
   await sign({
     app,

@@ -32,6 +32,7 @@ export function App() {
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
   useEffect(() => {
+    void window.desk.softwareUpdate?.('mounted')
     void refresh(true)
     const timer = setInterval(() => void refresh(false, true), 15000)
     return () => clearInterval(timer)

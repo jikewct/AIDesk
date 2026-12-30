@@ -21,9 +21,11 @@ function lookup() {
   return fingerprint
 }
 
-export function localSigningIdentity() {
+export function localSigningIdentity(installer) {
   const existing = lookup()
   if (existing) return existing
+  if (installer && process.env.CI && process.env.AIDESK_INSTALLER_TEST !== '1')
+    throw Error('正式发布需导入固定的 Mac 签名身份')
   const keychain = security('default-keychain', '-d', 'user').trim().replace(/^"|"$/g, '')
   const dir = mkdtempSync(join(tmpdir(), 'aidesk-sign-'))
   try {

@@ -19,7 +19,7 @@ Electron、TypeScript 和 React 实现的远程终端工作台。首版在 macOS
 
 Windows 和 macOS 的新版托盘会在 Runtime 数据目录登记实例，即使 Host 暂时离线也能接收退出请求。开发会话结束后不会重新打开托盘，Windows SYSTEM Helper 保持运行。旧版托盘未登记实例，首次接管前请从托盘菜单选择“退出 AIDesk”。仅关闭主窗口会保留托盘。
 
-正式版见[桌面端部署](deployment.md)。Windows 可运行单文件安装程序，选择是否安装 Helper，并从 GitHub Releases 获取更新。免安装版双击包根目录的 `AIDesk.exe`，关闭窗口后由系统托盘管理后台 Host。macOS 直接打开独立的 `AIDesk.app`，或从 DMG 拖入「应用程序」。关闭窗口后可从菜单栏恢复。
+正式版见[桌面端部署](deployment.md)。Windows 可运行单文件安装程序，选择是否安装 Helper，并从阿里云 ECS 和 GitHub Releases 获取更新。免安装版双击包根目录的 `AIDesk.exe`，关闭窗口后由系统托盘管理后台 Host。macOS 直接打开独立的 `AIDesk.app`，或从 DMG 拖入「应用程序」。关闭窗口后可从菜单栏恢复。
 
 Windows 锁屏远控可安装可选的[桌面系统服务](../aidesk-runtime/desktop-service-windows.md)：正式包双击 `Install-Service.cmd`，通过 UAC 授权后保持用户 Host 运行；卸载使用 `Uninstall-Service.cmd`。该服务只承接特权桌面操作，不提升文件、终端和 AI 的权限。
 

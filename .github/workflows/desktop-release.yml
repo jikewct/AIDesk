@@ -1,0 +1,157 @@
+name: Desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '与 aidesk-desktop/package.json 一致的版本号，例 0.2.0'
+        required: true
+        type: string
+      notes:
+        description: '更新说明（最多 1000 字符）'
+        type: string
+        required: false
+      publish:
+        description: '正式发布到 GitHub 和 ECS（关闭时仅构建和验签）'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && github.repository == 'jikewct/AIDesk'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node -e "if (require('./aidesk-desktop/package.json').version !== process.env.VERSION) throw Error('版本号不一致')"
+  acceptance:
+    needs: validate
+    uses: ./.github/workflows/desktop-package.yml
+  build:
+    needs: acceptance
+    environment: desktop-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win-x64 }
+          - { os: macos-15, target: mac-arm64 }
+          - { os: macos-15-intel, target: mac-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Import stable macOS identity
+        if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.AIDESK_MAC_P12_BASE64 }}
+          PASSWORD: ${{ secrets.AIDESK_MAC_P12_PASSWORD }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 24)
+          echo "::add-mask::$pass"
+          security create-keychain -p "$pass" "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 6000 "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          trap 'rm -f "$RUNNER_TEMP/sign.p12"' EXIT
+          printf '%s' "$P12" | base64 -D > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain"
+      - name: Prepare release signing key
+        env:
+          PEM: ${{ runner.os == 'Windows' && secrets.AIDESK_WINDOWS_UPDATE_KEY || secrets.AIDESK_UPDATE_KEY }}
+        run: node -e "require('fs').writeFileSync(require('path').join(process.env.RUNNER_TEMP,'release.pem'), process.env.PEM, {mode:0o600,flag:'wx'})"
+      - name: Build signed installer
+        env:
+          AIDESK_UPDATE_KEY: ${{ runner.temp }}/release.pem
+          AIDESK_MAC_IDENTITY: ${{ vars.AIDESK_MAC_IDENTITY }}
+          AIDESK_RELEASE_NOTES: ${{ inputs.notes }}
+        run: npm run package:installer
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/release.pem"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/${{ matrix.target }}/latest-*.json
+            dist/${{ matrix.target }}/*.dmg
+            dist/${{ matrix.target }}/*.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      AIDESK_UPDATE_PUBLIC_KEY: ${{ vars.AIDESK_UPDATE_PUBLIC_KEY }}
+      AIDESK_UPDATE_PUBLIC_KEY_WIN_X64: ${{ vars.AIDESK_WINDOWS_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - run: node scripts/publish-desktop.mjs --check
+  publish:
+    needs: verify
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    environment: desktop-production
+    permissions:
+      contents: write
+    env:
+      AIDESK_UPDATE_PUBLIC_KEY: ${{ vars.AIDESK_UPDATE_PUBLIC_KEY }}
+      AIDESK_UPDATE_PUBLIC_KEY_WIN_X64: ${{ vars.AIDESK_WINDOWS_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Configure pinned ECS host
+        env:
+          SSH_KEY: ${{ secrets.AIDESK_ECS_SSH_KEY }}
+          HOST_KEY: ${{ secrets.AIDESK_ECS_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/aidesk
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'CONFIG'
+          Host ali_66
+            HostName 47.122.109.66
+            User wangchangtao
+            IdentityFile ~/.ssh/aidesk
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          CONFIG
+      - name: Publish verified artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-desktop.mjs
+      - if: always()
+        run: rm -f ~/.ssh/aidesk

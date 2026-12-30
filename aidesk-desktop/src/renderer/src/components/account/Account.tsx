@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  Check,
   CircleUserRound,
+  CircleAlert,
   Copy,
   Laptop,
   LogOut,
@@ -56,6 +58,39 @@ export function Modal({
   )
 }
 
+function LocalDeviceCode({ code }: { code: string }) {
+  const [result, setResult] = useState<'copied' | 'failed'>()
+  useEffect(() => {
+    if (!result) return
+    const timer = setTimeout(() => setResult(undefined), 1800)
+    return () => clearTimeout(timer)
+  }, [result])
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(code)
+      setResult('copied')
+    } catch {
+      setResult('failed')
+    }
+  }
+
+  const label =
+    result === 'copied'
+      ? '已复制本机设备码'
+      : result === 'failed'
+        ? '复制失败，请手动复制'
+        : '复制本机设备码'
+  return (
+    <div className="local-device-code">
+      <code title="本机设备码">{code}</code>
+      <button title={label} aria-label={label} onClick={copyCode}>
+        {result === 'copied' ? <Check /> : result === 'failed' ? <CircleAlert /> : <Copy />}
+      </button>
+    </div>
+  )
+}
+
 export function AccountButton() {
   const { account, machines, select, mutate, busy, tabs } = useDesk()
   const [mode, setMode] = useState<
@@ -76,6 +111,7 @@ export function AccountButton() {
   const register = mode === 'register'
   const title = register ? '注册账号' : '登录 AIDesk'
   const user = account?.user
+  const localCode = machines.find((machine) => machine.id === 'local')?.deviceCode
   useEffect(() => {
     if (!user && mode && mode !== 'login' && mode !== 'register') close()
   }, [user?.id, mode])
@@ -115,6 +151,7 @@ export function AccountButton() {
         <CircleUserRound />
         <strong>{user?.username ?? '登录'}</strong>
       </button>
+      {localCode && <LocalDeviceCode key={localCode} code={localCode} />}
       {mode === 'menu' && user && (
         <FloatingPopup
           anchor={anchor.current}

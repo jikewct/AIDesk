@@ -88,3 +88,57 @@ test('release assets must match the OS and CPU architecture', () => {
       if (other !== target) assert.throws(() => readManifest(current, manifest({ file }), other))
   }
 })
+
+test('双源验签、最高版本、摘要冲突、损坏回退和下载进度', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'aidesk-sources-'))
+  const newer = manifest({
+    version: '0.2.0',
+    file: file.replace('0.1.10', '0.2.0'),
+    notes: '新版说明'
+  })
+  const manifests = [manifest(), newer]
+  const attempts: string[] = []
+  const feeds: string[] = []
+  for (const index of [0, 1]) {
+    const server = createServer((req, res) => {
+      if (req.url?.startsWith('/latest/')) {
+        const data = Buffer.from(manifests[index])
+        const split = data.indexOf('新版') + 1
+        res.write(data.subarray(0, split))
+        return res.end(data.subarray(split))
+      }
+      attempts.push(index + ':' + req.url)
+      res.end(index ? bytes : Buffer.alloc(bytes.length))
+    }).listen(0, '127.0.0.1')
+    t.after(() => {
+      server.close()
+    })
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    feeds.push('http://127.0.0.1:' + address.port + '/')
+  }
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const progress: number[] = []
+  const check = () =>
+    downloadUpdate(current, directory, feeds.join(','), (_, n) => progress.push(n))
+  const update = await check()
+  assert.equal(update?.version, '0.2.0')
+  assert.equal(update?.notes, '新版说明')
+  assert.deepEqual(
+    attempts,
+    [0, 1].map((i) => i + ':/download/v0.2.0/' + file.replace('0.1.10', '0.2.0'))
+  )
+  assert.equal(progress.at(-1), bytes.length)
+  manifests[0] = 'bad'
+  assert.deepEqual(await check(), update)
+  manifests[1] = 'bad'
+  await assert.rejects(check(), /没有可用/)
+  manifests[0] = manifest()
+  manifests[1] = manifest({ sha256: '0'.repeat(64) })
+  await assert.rejects(check(), /不一致/)
+  await assert.rejects(
+    downloadUpdate(current, directory, feeds[0] + ',https://example.com/'),
+    /本地测试源/
+  )
+})

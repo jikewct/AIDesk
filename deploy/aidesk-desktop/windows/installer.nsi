@@ -36,6 +36,10 @@ Var OldVersion
 Var OldDir
 Var Update
 Var Retained
+Var PreviousLogin
+Var PreviousShortcut
+!define JOURNAL "Software\${PRODUCT}\PendingUpdate"
+!define RUNONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
 ; 只清理注册表指向的上一次安装，不扫描其他版本或跟随目录联接。
 Function FindPreviousInstall
@@ -62,31 +66,31 @@ Function FindPreviousInstall
   done:
 FunctionEnd
 
-!macro StopDesktop Directory
-  IfFileExists "${Directory}\AIDesk.exe" 0 stopped
+!macro StopDesktop Directory Prefix
+  IfFileExists "${Directory}\AIDesk.exe" 0 ${Prefix}stopped
   ClearErrors
   FileOpen $2 "${Directory}\AIDesk.exe" a
-  IfErrors running
+  IfErrors ${Prefix}running
   FileClose $2
-  Goto checkExit
-  running:
+  Goto ${Prefix}checkExit
+  ${Prefix}running:
   ExecWait '"${Directory}\AIDesk.exe" --quit' $0
-  checkExit:
+  ${Prefix}checkExit:
   StrCpy $1 300
-  waitExit:
+  ${Prefix}waitExit:
     ClearErrors
     FileOpen $2 "${Directory}\AIDesk.exe" a
-    IfErrors waiting
+    IfErrors ${Prefix}waiting
     FileClose $2
     ClearErrors
     FileOpen $2 "${Directory}\runtime\aidesk-runtime.exe" a
-    IfErrors waiting
+    IfErrors ${Prefix}waiting
     FileClose $2
-    Goto stopped
-  waiting:
+    Goto ${Prefix}stopped
+  ${Prefix}waiting:
     Sleep 150
     IntOp $1 $1 - 1
-    IntCmp $1 0 0 0 waitExit
+    IntCmp $1 0 0 0 ${Prefix}waitExit
     !ifdef __UNINSTALL__
       MessageBox MB_ICONSTOP "请退出正在使用安装目录的 AIDesk 和 Host 后重试。" /SD IDOK
       SetErrorLevel 2
@@ -94,12 +98,94 @@ FunctionEnd
     !else
       StrCpy $Retained 1
     !endif
-  stopped:
+  ${Prefix}stopped:
 !macroend
+
+!macro RegisterInstall Directory Version
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${Version}"
+  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "${Directory}\AIDesk.exe"
+  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "${Directory}"
+  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"${Directory}\Uninstall.exe"'
+  WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "${Directory}\AIDesk.exe"
+!macroend
+
+Function ClearJournal
+  DeleteRegValue HKCU "${RUNONCE}" "${PRODUCT}Recovery"
+  DeleteRegKey HKCU "${JOURNAL}"
+  ClearErrors
+FunctionEnd
+
+; 试启动通过后才改写入口。切换期间断电时，由下次登录的同一安装器恢复旧入口。
+Function RestorePrevious
+  ReadRegStr $OldDir HKCU "${JOURNAL}" "Directory"
+  ReadRegStr $OldVersion HKCU "${JOURNAL}" "Version"
+  ReadRegStr $PreviousLogin HKCU "${JOURNAL}" "Login"
+  ReadRegStr $PreviousShortcut HKCU "${JOURNAL}" "Shortcut"
+  ClearErrors
+  !insertmacro RegisterInstall "$OldDir" "$OldVersion"
+  ${If} $PreviousShortcut == 1
+    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$OldDir\AIDesk.exe"
+  ${EndIf}
+  !ifndef TEST_BUILD
+    ${If} $PreviousLogin != ""
+      WriteRegStr HKCU "${RUNKEY}" "${PRODUCT}" "$PreviousLogin"
+    ${EndIf}
+  !endif
+  IfErrors +2
+    Call ClearJournal
+FunctionEnd
+
+Function Rollback
+  !insertmacro StopDesktop "$INSTDIR" trial
+  Call RestorePrevious
+  SetOutPath "$OldDir"
+  Exec '"$OldDir\AIDesk.exe" --update-rolled-back'
+  SetErrorLevel 6
+  Abort
+FunctionEnd
+
+Function TrialLaunch
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  Exec '"$INSTDIR\AIDesk.exe" --update-trial'
+  IfErrors failed
+  StrCpy $1 600
+  waitReady:
+    IfFileExists "$INSTDIR\.update-ready" ready
+    Sleep 100
+    IntOp $1 $1 - 1
+    IntCmp $1 0 failed failed waitReady
+  ready:
+    Delete "$INSTDIR\.update-ready"
+    ClearErrors
+    WriteRegStr HKCU "${JOURNAL}" "Directory" "$OldDir"
+    WriteRegStr HKCU "${JOURNAL}" "Version" "$OldVersion"
+    WriteRegStr HKCU "${JOURNAL}" "Login" "$PreviousLogin"
+    WriteRegStr HKCU "${JOURNAL}" "Shortcut" "$PreviousShortcut"
+    WriteRegStr HKCU "${JOURNAL}" "Target" "$INSTDIR"
+    WriteRegStr HKCU "${RUNONCE}" "${PRODUCT}Recovery" '"$EXEPATH" /S /RECOVER'
+    IfErrors failed
+    Return
+  failed:
+    !insertmacro StopDesktop "$INSTDIR" failedTrial
+    Call ClearJournal
+    SetOutPath "$OldDir"
+    Exec '"$OldDir\AIDesk.exe" --update-rolled-back'
+    SetErrorLevel 6
+    Abort
+FunctionEnd
 
 Section "${PRODUCT} 主程序（必选）" Main
   SectionIn RO
   Call FindPreviousInstall
+  ${If} $Update == 1
+  ${AndIf} $OldDir == ""
+    SetErrorLevel 7
+    Abort
+  ${EndIf}
   ; 直接创建独立目录，同版本重装也不覆盖已有文件。
   CreateDirectory "$LOCALAPPDATA\Programs"
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCT}_${VERSION}"
@@ -131,21 +217,22 @@ Section "${PRODUCT} 主程序（必选）" Main
     Abort "新版文件写入失败，未切换启动入口。"
   installed:
   ${If} $OldDir != ""
-    !insertmacro StopDesktop "$OldDir"
+    !insertmacro StopDesktop "$OldDir" old
   ${EndIf}
   SetOutPath "$INSTDIR"
   ClearErrors
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "${PRODUCT}"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\AIDesk.exe"
-  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
-  WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\AIDesk.exe"
-  IfErrors 0 +3
+  ${If} $Update == 1
+    Call TrialLaunch
+  ${EndIf}
+  ClearErrors
+  !insertmacro RegisterInstall "$INSTDIR" "${VERSION}"
+  IfErrors 0 registered
+    ${If} $Update == 1
+      Call Rollback
+    ${EndIf}
     SetErrorLevel 4
     Abort "写入安装信息或开始菜单失败，已保留旧版。"
+  registered:
 SectionEnd
 
 Section "创建桌面快捷方式" Shortcut
@@ -177,13 +264,20 @@ Section -SwitchLaunchers
   !endif
   Goto switched
   switchFailed:
+    ${If} $Update == 1
+      Call Rollback
+    ${EndIf}
     SetErrorLevel 4
     Abort "更新启动入口失败，已保留旧版。"
   switched:
+    ${If} $Update == 1
+      Call ClearJournal
+    ${EndIf}
 SectionEnd
 
 Section /o "安装 Windows 桌面服务（需要管理员权限）" Helper
   !ifndef TEST_BUILD
+    StrCmp $Update 1 done
     ClearErrors
     ExecWait '"$SYSDIR\cmd.exe" /d /c ""$INSTDIR\Install-Service.cmd""' $0
     IfErrors serviceFailed
@@ -205,10 +299,6 @@ Section -CleanupPreviousInstall
       StrCpy $Retained 1
     ${EndIf}
   ${EndIf}
-  ${If} $Retained == 1
-    DetailPrint "旧版目录未完全删除：$OldDir"
-    MessageBox MB_ICONINFORMATION "新版已安装，旧版目录未完全删除：$OldDir" /SD IDOK
-  ${EndIf}
   ClearErrors
   SetErrorLevel 0
 SectionEnd
@@ -228,6 +318,22 @@ Function .onInit
   ReadRegStr $OldVersion HKCU "${UNKEY}" "DisplayVersion"
   ${GetParameters} $0
   ClearErrors
+  ${GetOptions} $0 "/RECOVER" $1
+  IfErrors normal
+    ReadRegStr $2 HKCU "${JOURNAL}" "Directory"
+    ReadRegStr $3 HKCU "${JOURNAL}" "Target"
+    ReadRegStr $4 HKCU "${UNKEY}" "InstallLocation"
+    StrCmp $2 "" finishRecovery
+    StrCmp $4 $3 recover
+    StrCmp $4 $2 0 finishRecovery
+    recover:
+      IfFileExists "$2\AIDesk.exe" 0 finishRecovery
+      Call RestorePrevious
+    finishRecovery:
+      SetErrorLevel 0
+      Quit
+  normal:
+  ClearErrors
   ${GetOptions} $0 "/UPDATE" $1
   IfErrors +2
   StrCpy $Update 1
@@ -240,11 +346,18 @@ Function .onInit
     ${EndIf}
     ${IfNot} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
       !insertmacro UnselectSection ${Shortcut}
+    ${Else}
+      StrCpy $PreviousShortcut 1
     ${EndIf}
   ${EndIf}
   ReadRegStr $0 HKCU "${RUNKEY}" "${PRODUCT}"
   ${If} $0 != ""
+    StrCpy $PreviousLogin $0
     !insertmacro SelectSection ${Login}
+  ${EndIf}
+  ${If} $Update == 1
+    SectionSetFlags ${Helper} ${SF_RO}
+    Return
   ${EndIf}
   !ifdef TEST_BUILD
     SectionSetFlags ${Helper} ${SF_RO}
@@ -264,16 +377,6 @@ Function .onInit
   !endif
 FunctionEnd
 
-Function .onInstSuccess
-  ${If} $Update == 1
-    ${If} $Retained == 1
-      Exec '"$INSTDIR\AIDesk.exe" "--retained-install=$OldDir"'
-    ${Else}
-      Exec '"$INSTDIR\AIDesk.exe"'
-    ${EndIf}
-  ${EndIf}
-FunctionEnd
-
 Section "Uninstall"
   ; 残留版本的卸载器不能移除当前版本的启动入口。
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
@@ -281,7 +384,7 @@ Section "Uninstall"
   Abort "此版本已不是当前安装版本。"
   IfFileExists "$INSTDIR\resources\aidesk-release.json" +2
   Abort
-  !insertmacro StopDesktop "$INSTDIR"
+  !insertmacro StopDesktop "$INSTDIR" uninstall
   SetOutPath "$TEMP"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"

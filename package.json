@@ -18,7 +18,7 @@
     "build:runtime": "node scripts/desktop.mjs build",
     "build:ui": "npm run build -w aidesk",
     "build:sdk": "npm run build -w @aidesk/runtime-sdk",
-    "test": "npm run test:ui && npm run test:runtime",
+    "test": "npm run test:ui && npm run test:publish && npm run test:runtime",
     "test:ui": "npm test -w aidesk && npm run test:unit -w @aidesk/runtime-sdk",
     "test:sdk": "npm test -w @aidesk/runtime-sdk",
     "test:runtime": "node aidesk-runtime/scripts/check-boundaries.mjs && cargo test --locked -p aidesk-runtime -p aidesk-rc -p aidesk-agent -p aidesk-storage -p aidesk-types --features aidesk-runtime/desktop --lib --bin aidesk-runtime --test terminal_cli --test host_lifecycle --test ai_flow --test projects",
@@ -28,7 +28,13 @@
     "build:desktop": "npm run build:ui",
     "build:server": "cargo build --locked -p aidesk-server",
     "build:relay": "cargo build --locked -p aidesk-relay",
-    "build:all": "npm run build && npm run build:server && npm run build:relay"
+    "build:all": "npm run build && npm run build:server && npm run build:relay",
+    "release": "node scripts/release-ecs.mjs",
+    "release:ecs": "node --import tsx scripts/publish-desktop.mjs --ecs",
+    "release:publish": "node --import tsx scripts/publish-desktop.mjs",
+    "release:check": "npm run release:publish -- --check",
+    "test:publish": "node --import tsx --test tests/aidesk-desktop/publish.test.mjs",
+    "release:ci": "node --import tsx scripts/publish-desktop.mjs --ci"
   },
   "workspaces": [
     "aidesk-desktop",
