@@ -74,6 +74,15 @@ function parseOutput(raw: string): ExecResult {
   }
 }
 
+export type TransferStatus = ReturnType<typeof import('./protocol.js').transferStatus>
+export interface StartTransferRequest {
+  taskId: string
+  sourcePath: string
+  targetDeviceCode: string
+  targetEndpointId?: string
+  targetPath: string
+  options?: { excludes?: string[]; maxBytes?: number }
+}
 export class RuntimeDevice {
   private platform?: Promise<RemotePlatform>
   private readonly controller = new AbortController()
@@ -84,7 +93,12 @@ export class RuntimeDevice {
     private readonly ensureHost: () => Promise<void>,
     private readonly spawnPty?: PtyFactory,
     private readonly diagnostic?: Reporter,
-    private readonly endpointId?: string
+    readonly endpointId?: string,
+    private readonly transferRequest?: (
+      method: 'start' | 'get' | 'cancel',
+      params: object,
+      id: string
+    ) => Promise<TransferStatus>
   ) {}
 
   dispose() {
@@ -207,7 +221,32 @@ export class RuntimeDevice {
     )
   }
 
-  // cp 的一端必须是本机。设备解绑或用户取消时停止等待命令。
+  private transfer(method: 'start' | 'get' | 'cancel', taskId: string, params?: object) {
+    if (!this.transferRequest || this.controller.signal.aborted)
+      throw new RuntimeError('cancelled', '设备不可用')
+    return this.transferRequest(
+      method,
+      params ?? { taskId, sourceDeviceCode: this.code, sourceEndpointId: this.endpointId },
+      taskId
+    )
+  }
+  readonly transfers = {
+    start: (request: StartTransferRequest) =>
+      this.transfer('start', request.taskId, {
+        taskId: request.taskId,
+        source: { deviceCode: this.code, endpointId: this.endpointId, path: request.sourcePath },
+        target: {
+          deviceCode: request.targetDeviceCode,
+          endpointId: request.targetEndpointId,
+          path: request.targetPath
+        },
+        options: request.options
+      }),
+    get: (taskId: string) => this.transfer('get', taskId),
+    cancel: (taskId: string) => this.transfer('cancel', taskId)
+  }
+
+  // 单远端上传下载沿用 CLI。设备解绑或用户取消时停止等待命令。
   async copyPath(local: string, remote: string, upload: boolean, signal: AbortSignal) {
     validRemotePath(remote, await this.detect())
     if (local.indexOf(':') > 1) throw Error('本机路径包含不支持的冒号')

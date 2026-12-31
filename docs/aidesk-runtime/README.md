@@ -618,7 +618,9 @@ adrt cp '0123456789:Documents/report.pdf' ./report-copy.pdf
 adrt cp ./report.pdf '0123456789:D:\Documents\report.pdf'
 ```
 
-一次复制必须恰有一端是远端。设备码、登录、本地 host 和被控端授权要求与 `exec` 相同。
+两台不同远端可直接复制，例如 `adrt cp '0123456789:D:\Documents' '0123456787:E:\Backup'`。双远端要求同账号在线，路径使用各自平台的绝对路径，不支持 `--admin`。控制端和源端需要支持 [文件任务协议](../protocols/aidesk-runtime/ipc/README.md#远端文件任务)。Ctrl+C 请求取消，CLI 直接写目标路径，失败或取消可能留下部分文件。Desktop 另有暂存、校验和回滚流程。
+
+设备码、登录、本地 host 和被控端授权要求与 `exec` 相同。
 已有目标目录会接收源文件名或源目录名；不存在的目标路径用作新的名称。
 现有同名文件会覆盖，不执行删除其他文件的镜像同步。`--max-size` 单位为 MiB，
 0 表示无限制，`--exclude` 可重复；上传和下载均沿用 rc 的过滤与大小检查。

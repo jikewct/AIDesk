@@ -11,7 +11,8 @@ fn terminal_commands_report_input_and_missing_host_errors_without_login() -> Res
         (vec!["exec", "0123456789", "true"], "adrt host"),
         (vec!["shell", "0123456789"], "adrt host"),
         (vec!["cp", "local.txt", "other.txt"], "device_code:path"),
-        (vec!["cp", "0123456789:a", "0123456789:b"], "both sides"),
+        (vec!["cp", "0123456789:/a", "0123456789:/b"], "different devices"),
+        (vec!["cp", "0123456789:/a", "0123456787:/b"], "adrt host"),
         (
             vec!["cp", "C:\\local file.txt", "0123456789:D:\\remote file.txt"],
             "adrt host",

@@ -316,8 +316,12 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A[源和目标] --> B{恰好一端远程}
-    B -->|否| C[返回参数错误]
+    A[源和目标] --> B{单远端}
+    B -->|两台不同远端| H1[控制端向源设备提交任务]
+    H1 --> H2[源设备核验控制端及目标端身份]
+    H2 --> H3[源节点通过连接池向目标节点上传]
+    H3 --> H4[控制端查询或取消任务]
+    B -->|其他| C[返回参数错误]
     B -->|是| D[拆出方向 设备码 本地与远端路径]
     D --> E[解析目标并通过 rc 授权]
     E --> F[应用排除规则和大小限制]
@@ -328,11 +332,11 @@ flowchart LR
 | 接口 | 输入 | 输出 |
 | --- | --- | --- |
 | 现有 `cp` | `from, to, exclude[], max_size_mib=0, admin`，远端格式为 `设备码:路径` | 成功退出 0，出错返回失败 |
-| 内部 `parse_copy` | 上述参数 | `{ direction, device_code, local_path, remote_path, excludes, max_bytes, admin }` |
+| `file.transfer.start/get/cancel` | 双远端复制任务，详见[本机 IPC](../protocols/aidesk-runtime/ipc/README.md#远端文件任务) | `TransferStatus` |
 | `remote.upload` | `device_code, local_path, remote_path, options` | `CopyResult { files, bytes, duration_ms }` |
 | `remote.download` | `device_code, remote_path, local_path, options` | 同上，选项含排除规则、大小限制与提权请求 |
 
-CLI 在边界转换 MiB，保留 Windows 盘符。现有复制由调用进程操作本地文件。Rust 接口在调用者的用户上下文操作本地文件。本地传 `AsRef<Path>`，远端传目标平台的绝对路径字符串，不带设备码前缀。`CopyOptions { excludes, max_bytes, admin }` 默认不限大小、无排除项、不提权。失败返回错误，已写入的文件可能保留。若 Host 切换为系统服务，本地文件由用户侧 helper 打开，禁止让高权限服务代读任意路径。文件内容走 rc 数据通道。
+CLI 在边界转换 MiB，保留 Windows 盘符。单远端复制由调用进程操作本地文件。双远端复制由源 Host 以当前用户身份读取文件，复用 rc 的 Put 帧和中继回退。Rust 接口在调用者的用户上下文操作本地文件。本地传 `AsRef<Path>`，远端传目标平台的绝对路径字符串，不带设备码前缀。`CopyOptions { excludes, max_bytes, admin }` 默认不限大小、无排除项、不提权。失败返回错误，已写入的文件可能保留。若 Host 切换为系统服务，本地文件由用户侧 helper 打开，禁止让高权限服务代读任意路径。文件内容走 rc 数据通道。
 
 <a id="desktop"></a>
 ## 10. 窗口、截图与桌面操作

@@ -74,6 +74,14 @@ pub async fn controller_with_target(
     aidesk_device::DeviceService,
     tokio::task::JoinHandle<std::io::Result<()>>,
 )> {
+    service_with_peers(path, target, None).await
+}
+
+pub async fn service_with_peers(
+    path: &std::path::Path,
+    target: &LocalDeviceInfo,
+    other: Option<&LocalDeviceInfo>,
+) -> Result<(aidesk_device::DeviceService, tokio::task::JoinHandle<std::io::Result<()>>)> {
     use aidesk_device::{
         AuthClient, ClientConfig, DeviceService, MemorySessionStore, SessionStore,
     };
@@ -109,10 +117,22 @@ pub async fn controller_with_target(
     local["endpoint_id"] = json!(service.local_device_info().endpoint_id);
     local["device_code"] = json!("0123456788");
     local["id"] = json!("1");
-    let page = json!({"devices":[local,device],"next_cursor":null});
+    let mut page = json!({"devices":[local,device],"next_cursor":null});
+    let mut third = device.clone();
+    if let Some(other) = other {
+        third["id"] = json!("3");
+        third["device_code"] = json!("0123456787");
+        third["endpoint_id"] = json!(other.endpoint_id);
+        page["devices"].as_array_mut().unwrap().push(third.clone());
+    }
     let outage = path.join("directory-unavailable");
+    let enrollment = if other.is_some() {
+        crate::common::enrollment::online_routes(local)
+    } else {
+        crate::common::enrollment::routes(local)
+    };
     let app = Router::new()
-        .merge(crate::common::enrollment::routes(local))
+        .merge(enrollment)
         .route(
             "/api/v1/auth/logout",
             axum::routing::post(|| async { Json(()) }),
@@ -124,6 +144,7 @@ pub async fn controller_with_target(
             }
             Ok(Json(page))
         }))
+        .route("/api/v1/devices/0123456787", get(move || async move { Json(third) }))
         .route(
             "/api/v1/devices/0123456789",
             get(move || async move { Json(device) }),

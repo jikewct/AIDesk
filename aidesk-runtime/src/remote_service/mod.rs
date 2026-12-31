@@ -123,3 +123,4 @@ pub use transfer::CopyResult;
 mod viewer;
 #[cfg(feature = "desktop")]
 pub use viewer::{SessionEvent, SessionHandle, ViewOptions};
+pub(crate) use transfer::windows_absolute;

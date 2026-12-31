@@ -181,3 +181,37 @@ export function arrayOf<T>(decode: (value: unknown) => T) {
     return value.map(decode)
   }
 }
+
+const transferStates = [
+  'queued',
+  'preparing',
+  'connecting',
+  'transferring',
+  'completed',
+  'cancelling',
+  'cancelled',
+  'failed'
+] as const
+export function transferStatus(value: unknown, taskId: string) {
+  const v = object(value)
+  const state = string(v.state) as (typeof transferStates)[number]
+  const connection = string(v.connection) as 'direct' | 'relay' | 'unknown'
+  check(v.taskId === taskId && transferStates.includes(state))
+  check(['direct', 'relay', 'unknown'].includes(connection))
+  const transferredBytes = number(v.transferredBytes)
+  const completedFiles = number(v.completedFiles)
+  check(transferredBytes >= 0 && completedFiles >= 0)
+  return {
+    taskId,
+    state,
+    connection,
+    startedAt: number(v.startedAt),
+    finishedAt: nullable(v.finishedAt, number),
+    totalFiles: nullable(v.totalFiles, number),
+    totalBytes: nullable(v.totalBytes, number),
+    transferredBytes,
+    completedFiles,
+    currentFile: nullable(v.currentFile, string),
+    error: nullable(v.error, string)
+  }
+}

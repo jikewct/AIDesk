@@ -96,6 +96,10 @@ pub(in crate::runtime) async fn handle_remote_project_request(
     let project_api_guard = remote_project_api.read().await;
     let result = async {
         let runtime_api = project_api_guard.as_ref().ok_or_else(network)?;
+        // 文件任务使用独立前缀，报文不含源端路由，禁止收到请求后再次转发。
+        if let Some(bytes) = request_bytes.strip_prefix(super::transfer::PREFIX) {
+            return runtime_api.execute_remote_transfer(&remote_endpoint_id, bytes);
+        }
         let project_operation: Operation =
             serde_json::from_slice(&request_bytes).map_err(|_| invalid())?;
         project_operation

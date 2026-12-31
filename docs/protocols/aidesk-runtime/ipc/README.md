@@ -14,13 +14,13 @@
 
 [dispatch_local_ipc_request](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) 根据首帧选择三个入口。
 
-- 普通 JSON 进入 `RuntimeApi::handle_local_json_request`。项目交给 `route_project_request`，其余交给 `dispatch_runtime_and_device_request`。
+- 普通 JSON 进入 `RuntimeApi::handle_local_json_request`。项目交给 `route_project_request`，文件任务交给 `route_file_transfer`，其余交给 `dispatch_runtime_and_device_request`。
 - `ai.connect` 交给 `handle_local_ai_connection`。成功后连接升级为 AI 双向流。
 - 白名单内的 rc 文本交给 `handle_local_rc_command`，经 `RcService::request_handler` 调用 `Node::request`。
 
 ## 本机和远端 AI 请求
 
-[register_project_and_ai_handlers](../../../../aidesk-runtime/crates/aidesk-rc/src/project.rs) 复用节点的 QUIC 端点。连接协商到 `aidesk/project/1` 时，`handle_application_quic_connection` 读取流的首字节。零表示 AI 双向流，其他值作为项目 JSON 的首字节保留。项目回调在读锁内执行，关闭时等待在途操作结束。AI 回调通过弱引用取得 RuntimeApi。
+[register_project_and_ai_handlers](../../../../aidesk-runtime/crates/aidesk-rc/src/project.rs) 复用节点的 QUIC 端点。连接协商到 `aidesk/project/1` 时，`handle_application_quic_connection` 读取流的首字节。零表示 AI 双向流，其他值保留给文件任务前缀或项目 JSON。项目回调在读锁内执行，关闭时等待在途操作结束。AI 回调通过弱引用取得 RuntimeApi。
 
 以 `ai.provider.list` 为例，[AI 传输层](../../../../aidesk-runtime/src/runtime/transport/ai_stream.rs) 根据目标设备选择路径。连接握手成功后，客户端才发送查询帧。
 
@@ -229,3 +229,16 @@ def call(data_dir, expected_endpoint, method, params=None):
 # call("/path/to/.aidesk", expected_endpoint, "runtime.info")
 # call("/path/to/.aidesk", expected_endpoint, "device.list")
 ```
+## 远端文件任务
+
+控制端用本机 IPC 向同账号设备提交任务，见 [v1 请求与响应样例](v1.json) 的 `transfers`。三种方法都返回任务快照。
+
+| 方法 | 参数 | 行为 |
+| --- | --- | --- |
+| `file.transfer.start` | `taskId` 为 UUID，`source` 和 `target` 各含十位 `deviceCode`、绝对 `path` 和可选 `endpointId`，可选 `options.excludes/maxBytes` | 固定两端身份。默认不排除文件，大小上限 0 表示不限。重复 ID 和相同参数返回已有状态，参数不同返回 conflict |
+| `file.transfer.get` | `taskId`、`sourceDeviceCode`、可选 `sourceEndpointId` | 只查询本控制端创建的任务，创建超时后先用原 ID 查询 |
+| `file.transfer.cancel` | 同 get | 请求停止单条流，已结束则返回终态。等待 cancelled 或其他终态再清理暂存目录 |
+
+控制请求复用 `aidesk/project/1`，前缀为 ASCII `file.transfer/1` 和换行，后接 Start、Get 或 Cancel 的 JSON。源端由连接确定，不接收二次源端路由。控制端和源端均从已验证账号目录解析设备，任务所有者取自 QUIC 连接。源端用独立的 `rc/term/1` Put 流向目标发送数据，沿用连接池直连和中继回退。账号撤权终止传输。
+
+状态依次为 queued、preparing、connecting、transferring、completed，取消经历 cancelling、cancelled，失败为 failed。统计完成前 totalBytes 和 totalFiles 为空，transferredBytes 与 completedFiles 按发送帧累计，完成时用接收端回执确认。startedAt 和 finishedAt 使用 Unix 毫秒时间。connection 取 direct、relay 或 unknown。终态仅保存在源 Host 内存，下次启动任务时清理超过一小时的记录。源端重启后任务丢失，重试应换新 UUID。Desktop 完成目标校验与提交后才对用户报告成功。

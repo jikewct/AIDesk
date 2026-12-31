@@ -10,6 +10,9 @@
       "device.identity",
       "project.open",
       "project.get",
+      "file.transfer.start",
+      "file.transfer.get",
+      "file.transfer.cancel",
       "ai.connect"
     ],
     "mac_permissions": { "screen": true, "input": false },
@@ -18,6 +21,102 @@
       "device_code": null,
       "last_success_at": null,
       "error": null
+    }
+  },
+  "transfers": {
+    "start": {
+      "request": {
+        "version": 1,
+        "id": "start",
+        "method": "file.transfer.start",
+        "params": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "source": {
+            "deviceCode": "0123456789",
+            "path": "/source/data"
+          },
+          "target": {
+            "deviceCode": "0123456787",
+            "path": "D:\\Backup\\payload"
+          },
+          "options": {
+            "maxBytes": 4096
+          }
+        }
+      },
+      "response": {
+        "version": 1,
+        "id": "start",
+        "result": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "state": "queued",
+          "startedAt": 1798682400000,
+          "finishedAt": null,
+          "totalFiles": 1,
+          "totalBytes": 2048,
+          "transferredBytes": 0,
+          "completedFiles": 0,
+          "currentFile": null,
+          "connection": "unknown",
+          "error": null
+        }
+      }
+    },
+    "get": {
+      "request": {
+        "version": 1,
+        "id": "get",
+        "method": "file.transfer.get",
+        "params": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "sourceDeviceCode": "0123456789"
+        }
+      },
+      "response": {
+        "version": 1,
+        "id": "get",
+        "result": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "state": "transferring",
+          "startedAt": 1798682400000,
+          "finishedAt": null,
+          "totalFiles": 1,
+          "totalBytes": 2048,
+          "transferredBytes": 1024,
+          "completedFiles": 0,
+          "currentFile": "data",
+          "connection": "direct",
+          "error": null
+        }
+      }
+    },
+    "cancel": {
+      "request": {
+        "version": 1,
+        "id": "cancel",
+        "method": "file.transfer.cancel",
+        "params": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "sourceDeviceCode": "0123456789"
+        }
+      },
+      "response": {
+        "version": 1,
+        "id": "cancel",
+        "result": {
+          "taskId": "c45c38e9-8d34-4a73-9637-85b572246451",
+          "state": "cancelling",
+          "startedAt": 1798682400000,
+          "finishedAt": null,
+          "totalFiles": 1,
+          "totalBytes": 2048,
+          "transferredBytes": 1024,
+          "completedFiles": 0,
+          "currentFile": "data",
+          "connection": "direct",
+          "error": null
+        }
+      }
     }
   },
   "config": {

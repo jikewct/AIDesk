@@ -21,6 +21,7 @@ pub(crate) struct RuntimeApi {
     pub ai_service: Arc<crate::ai_service::AIService>,
     pub device_manager: Arc<Devices>,
     pub permission_service: Arc<PermissionService>,
+    pub file_transfers: crate::file_transfer_service::FileTransferService,
     pub project_service: Arc<ProjectService>,
 }
 impl RuntimeApi {
@@ -68,6 +69,7 @@ impl RuntimeApi {
                     }
                 },
             )),
+            file_transfers: Default::default(),
             cursors: Default::default(),
             weak_rc_service,
             shutdown_notification: Default::default(),
@@ -147,6 +149,9 @@ impl RuntimeApi {
             }
             self.permission_service
                 .require(PermissionRequest::new(&Subject::Local, action))?;
+            if request.method.starts_with("file.transfer.") {
+                return self.route_file_transfer(&request.method, request.params).await;
+            }
             self.dispatch_runtime_and_device_request(&request.method, request.params)
                 .await
         }

@@ -36,6 +36,14 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
           assert.deepEqual(params, cases.config.request.params)
           response.result = cases.config.response.result
           break
+        case 'file.transfer.start':
+        case 'file.transfer.get':
+        case 'file.transfer.cancel': {
+          const sample = cases.transfers[method.split('.').at(-1)]
+          assert.deepEqual(params, sample.request.params)
+          response.result = sample.response.result
+          break
+        }
         case 'project.open':
         case 'project.get': {
           const sample = method === 'project.open' ? cases.open : cases.missing
@@ -95,6 +103,20 @@ test('IPC v1 framing, identity checks, structured errors and interrupted writes'
   assert.deepEqual(calls, ['runtime.info', 'device.identity'])
   assert.deepEqual((await client.runtime.info()).macPermissions, { screen: true, input: false })
   assert.deepEqual(await client.runtime.config(), cases.config.response.result)
+  const { taskId, source, target, options } = cases.transfers.start.request.params
+  const transfers = client.device(source.deviceCode).transfers
+  assert.deepEqual(
+    await transfers.start({
+      taskId,
+      sourcePath: source.path,
+      targetDeviceCode: target.deviceCode,
+      targetPath: target.path,
+      options
+    }),
+    cases.transfers.start.response.result
+  )
+  assert.deepEqual(await transfers.get(taskId), cases.transfers.get.response.result)
+  assert.deepEqual(await transfers.cancel(taskId), cases.transfers.cancel.response.result)
   const projects = client.projects()
   const project = await projects.open(cases.open.request.params.path)
   assert.deepEqual(project, { id: 'p1', name: 'demo', path: '/example/demo', lastOpenedAt: 123 })

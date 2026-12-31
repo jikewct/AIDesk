@@ -17,6 +17,8 @@ pub(crate) fn log_id(value: &str) -> String {
     )
 }
 mod device_service;
+mod file_transfer_service;
+pub use file_transfer_service::{Options as TransferOptions,TransferStatus};
 mod permission_service;
 mod project_service;
 mod remote_service;

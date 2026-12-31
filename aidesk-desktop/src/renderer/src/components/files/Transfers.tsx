@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowDownUp, ChevronUp, File, Folder, ArrowRight, CircleX } from 'lucide-react'
 import { useDesk } from '../../store/workspace'
-import { supported, type Item, type Location, type Transfer } from '../../../../shared/browser'
+import { type Item, type Location, type Transfer } from '../../../../shared/browser'
 import { invalidateDirectories } from './directory-cache'
 import './files.css'
 let dragged: Item[] = []
@@ -87,7 +87,19 @@ function CurrentTransfer({
       ? job.target.path.split(/[\\/]/).filter(Boolean).at(-1) || job.target.path
       : name(target)
   const direction =
-    source === target ? (job.move ? '移动' : '复制') : source === 'local' ? '上传' : '下载'
+    source === target
+      ? job.move
+        ? '移动'
+        : '复制'
+      : source === 'local'
+        ? '上传'
+        : target === 'local'
+          ? '下载'
+          : job.connection === 'direct'
+            ? '直连'
+            : job.connection === 'relay'
+              ? '中继'
+              : '互传'
   const percent = job.total ? Math.min(100, Math.floor((job.bytes * 100) / job.total)) : undefined
   return (
     <div className="transfer-current">
@@ -173,7 +185,7 @@ export function Transfers() {
       e.preventDefault()
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-copy-to]')
       const target: Location | undefined = el && JSON.parse(el.dataset.copyTo!)
-      const valid = target && dragged.every((item) => supported(item.machineId, target.machineId))
+      const valid = !!target
       e.dataTransfer.dropEffect = valid ? 'copy' : 'none'
       if (last !== el) {
         last?.classList.remove('copy-over')
@@ -184,13 +196,7 @@ export function Transfers() {
           if (el.dataset.folderTab) timer = window.setTimeout(() => el.click(), 480)
         }
       }
-      show(
-        !target
-          ? '目标不可用'
-          : valid
-            ? '复制到 ' + label(target)
-            : '暂不支持两台远端设备之间的传输'
-      )
+      show(target ? '复制到 ' + label(target) : '目标不可用')
       if (e.type === 'drop') {
         if (target && valid)
           void window.desk

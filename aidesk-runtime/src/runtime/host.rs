@@ -156,6 +156,7 @@ impl HostServices {
         self.runtime_api.ai_service.request_shutdown();
         // 写锁会等待已经取得读锁的项目请求完成，撤下入口后新请求无法继续。
         self.remote_project_api.write().await.take();
+        self.runtime_api.file_transfers.shutdown().await;
         self.runtime_api.ai_service.shutdown_and_wait_for_completion().await;
     }
 

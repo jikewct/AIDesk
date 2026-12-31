@@ -17,6 +17,9 @@ macro_rules! declare_methods {
 
 declare_methods!(IPC_METHODS, ipc_permission, {
     "ai.connect" => AiHistory,
+    "file.transfer.start" => FileWrite,
+    "file.transfer.get" => FileRead,
+    "file.transfer.cancel" => FileWrite,
     "project.open" => ProjectCreate,
     "project.list" => ProjectRead,
     "project.get" => ProjectRead,

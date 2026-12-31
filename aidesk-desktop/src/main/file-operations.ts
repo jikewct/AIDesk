@@ -5,7 +5,12 @@ import { pipeline } from 'node:stream/promises'
 import { join, posix, win32 } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { validateProjectEntryName, type RuntimeDevice } from '@aidesk/runtime-sdk'
+import {
+  RuntimeError,
+  type TransferStatus,
+  validateProjectEntryName,
+  type RuntimeDevice
+} from '@aidesk/runtime-sdk'
 import { supported, type Location, type Listing, type Transfer } from '../shared/browser'
 
 export type RemoteFor = (machineId: string) => RuntimeDevice | undefined
@@ -104,6 +109,80 @@ async function localCopy(
     await pipeline(input, createWriteStream(to, { flags: 'wx', mode: info.mode }), { signal })
   } else throw Error('不支持复制链接或特殊文件')
 }
+export class UnconfirmedTransfer extends Error {}
+
+// 任务创建响应丢失时只查询原 ID。源端确认停止之前，目标暂存目录仍可能在写入。
+async function remoteCopy(
+  src: RuntimeDevice,
+  dst: RuntimeDevice,
+  from: string,
+  temp: string,
+  job: Transfer,
+  signal: AbortSignal,
+  notify: () => void
+) {
+  const taskId = randomUUID()
+  let status: TransferStatus | undefined
+  let pendingSince = 0
+  let cancelling = false
+  const transient = (e: unknown) =>
+    e instanceof RuntimeError &&
+    ['timeout', 'network_error', 'host_unavailable', 'disconnected', 'busy', 'forbidden'].includes(
+      e.code
+    )
+  try {
+    status = await src.transfers.start({
+      taskId,
+      sourcePath: from,
+      targetDeviceCode: dst.code,
+      targetEndpointId: dst.endpointId,
+      targetPath: temp
+    })
+  } catch (e) {
+    if (!transient(e) || (e instanceof RuntimeError && ['busy', 'forbidden'].includes(e.code)))
+      throw e
+    pendingSince = Date.now()
+  }
+  while (true) {
+    if (status) {
+      job.bytes = status.transferredBytes
+      job.connection = status.connection
+      if (job.folder && status.currentFile)
+        job.currentFile = status.currentFile.split('/').slice(1).join('/')
+      if (status.state === 'completed') return
+      if (status.state === 'failed') throw Error(status.error || '远端传输失败')
+      if (status.state === 'cancelled') throw Error('远端传输已取消')
+      job.phase = signal.aborted
+        ? '正在取消'
+        : status.state === 'preparing'
+          ? '正在统计文件'
+          : '正在传输'
+      notify()
+    }
+    if (!signal.aborted) await delay(800, undefined, { signal }).catch(() => {})
+    else if (cancelling || pendingSince) await delay(250)
+    try {
+      if (signal.aborted && !cancelling) {
+        job.phase = '正在取消'
+        notify()
+        status = await src.transfers.cancel(taskId)
+        cancelling = true
+      } else status = await src.transfers.get(taskId)
+      pendingSince = 0
+    } catch (e) {
+      pendingSince ||= Date.now()
+      status = undefined
+      job.phase = signal.aborted ? '正在取消' : '等待设备恢复'
+      notify()
+      if (
+        (!transient(e) && !(e instanceof RuntimeError && e.code === 'not_found')) ||
+        Date.now() - pendingSince > 30000
+      )
+        throw new UnconfirmedTransfer('无法确认源端已停止，已保留目标暂存文件 ' + temp)
+    }
+  }
+}
+
 export type Conflict = 'skip' | 'both' | 'replace'
 export async function transfer(
   job: Transfer,
@@ -113,7 +192,8 @@ export async function transfer(
   notify: () => void
 ) {
   const { source, target } = job
-  if (!supported(source.machineId, target.machineId)) throw Error('暂不支持两台远端设备之间的传输')
+  if (!supported(source.machineId, target.machineId, job.move))
+    throw Error('两台远端设备之间仅支持复制，请使用复制后粘贴')
   const src = device(source, remoteFor),
     dst = device(target, remoteFor)
   const from = src.child(source.name)
@@ -171,7 +251,7 @@ export async function transfer(
       notify()
       job.total = before.bytes
       signal.throwIfAborted()
-      // Runtime cp 只返回最终结果。传输期间抽样暂存目录，避免把待发送字节计入进度。
+      // 双远端任务直接报告进度。单远端及设备内复制仍采样暂存目录。
       let polling = false
       let samples = new Map<string, number>()
       async function scan(path: string): Promise<{ name: string; size: number }[]> {
@@ -183,47 +263,54 @@ export async function transfer(
         }
         return files
       }
-      const timer =
-        src.remote || dst.remote
-          ? setInterval(async () => {
-              if (polling || signal.aborted) return
-              polling = true
+      const sampleTarget = (src.remote || dst.remote) && (same || !src.remote || !dst.remote)
+      const timer = sampleTarget
+        ? setInterval(async () => {
+            if (polling || signal.aborted) return
+            polling = true
+            try {
+              const progress = await measure(temp, signal, dst.remote)
               try {
-                const progress = await measure(temp, signal, dst.remote)
-                try {
-                  if (job.folder) {
-                    const files = dst.remote
-                      ? await dst.remote.files.progress(temp)
-                      : await scan(temp)
-                    if (signal.aborted || job.phase !== '正在传输' || job.state !== '传输中') return
-                    const latest = files.filter((f) => samples.get(f.name) !== f.size).at(-1)
-                    if (latest)
-                      job.currentFile = dst.remote
-                        ? latest.name
-                        : dst.paths.relative(temp, latest.name)
-                    samples = new Map(files.map((f) => [f.name, f.size]))
-                  }
-                } catch {
-                  /* 文件名采样超限或目录变化时仍更新总体字节数 */
-                }
-                if (
-                  job.state === '传输中' &&
-                  job.phase === '正在传输' &&
-                  progress.bytes >= job.bytes
-                ) {
-                  job.bytes = progress.bytes
-                  notify()
+                if (job.folder) {
+                  const files = dst.remote
+                    ? await dst.remote.files.progress(temp)
+                    : await scan(temp)
+                  if (signal.aborted || job.phase !== '正在传输' || job.state !== '传输中') return
+                  const latest = files.filter((f) => samples.get(f.name) !== f.size).at(-1)
+                  if (latest)
+                    job.currentFile = dst.remote
+                      ? latest.name
+                      : dst.paths.relative(temp, latest.name)
+                  samples = new Map(files.map((f) => [f.name, f.size]))
                 }
               } catch {
-                /* 目标可能尚未创建或已经提交 */
-              } finally {
-                polling = false
+                /* 文件名采样超限或目录变化时仍更新总体字节数 */
               }
-            }, 1200)
-          : undefined
+              if (
+                job.state === '传输中' &&
+                job.phase === '正在传输' &&
+                progress.bytes >= job.bytes
+              ) {
+                job.bytes = progress.bytes
+                notify()
+              }
+            } catch {
+              /* 目标可能尚未创建或已经提交 */
+            } finally {
+              polling = false
+            }
+          }, 1200)
+        : undefined
       try {
         if (same && src.remote) await src.remote.files.entry('copy', from, temp)
-        else if (src.remote) await src.remote.copyPath(temp, from, false, signal)
+        else if (src.remote && dst.remote) {
+          try {
+            await remoteCopy(src.remote, dst.remote, from, temp, job, signal, notify)
+          } catch (e) {
+            if (e instanceof UnconfirmedTransfer) preserve = true
+            throw e
+          }
+        } else if (src.remote) await src.remote.copyPath(temp, from, false, signal)
         else if (dst.remote) await dst.remote.copyPath(from, temp, true, signal)
         else
           await localCopy(from, temp, signal, (n, file) => {

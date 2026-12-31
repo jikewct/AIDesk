@@ -10,7 +10,7 @@ pub struct CopyResult {
     pub duration_ms: u64,
 }
 
-fn windows_absolute(path: &str) -> bool {
+pub(crate) fn windows_absolute(path: &str) -> bool {
     let b = path.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
         || path.strip_prefix(r"\\").is_some_and(|rest| {

@@ -30,6 +30,7 @@ CLI 和 Lobby 通过 RuntimeClient 连接已有 Host。Viewer 窗口由桌面侧
 | [Devices](../../aidesk-runtime/src/device_service/mod.rs) | 串行协调账号操作、在线状态和成员快照，底层 DeviceService 负责凭据和设备 HTTP 调用 |
 | [ProjectService](../../aidesk-runtime/src/project_service/mod.rs) | 管理项目与会话索引、占用状态。通过 [ProjectSessions](../../aidesk-runtime/src/runtime/sessions.rs) 向 AI 提供会话上下文和租约 |
 | [AIService](../../aidesk-runtime/src/ai_service/mod.rs) | 校验会话状态，受理轮次并调用提供方。[Task](../../aidesk-runtime/src/ai_service/turn.rs) 记录输出并发布终态 |
+| [FileTransferService](../../aidesk-runtime/src/file_transfer_service/mod.rs) | 源 Host 管理远端复制任务、进度、取消和终态。关闭时先撤下任务入口，再取消任务并等待退出 |
 | [RemoteService](../../aidesk-runtime/src/remote_service/mod.rs) | 客户端侧的设备解析和远控接口。CLI 解析目标后调用同步的 RuntimeClient 命令适配器 |
 
 ## 2. 总体架构与进程边界
@@ -77,7 +78,7 @@ flowchart TD
 | 注册、登录、退出、当前账号 | [account](../../aidesk-runtime/src/cli/account.rs) 的 `execute_command` 分派到 `execute_register`、`execute_login`、`execute_logout`、`execute_me` |
 | `identity`、设备管理和心跳 | [device](../../aidesk-runtime/src/cli/device.rs) 的 `execute_identity` 离线运行，其余命令由 `device::execute_command` 分派并复用传入的客户端 |
 | `project`、`project session`、`ai` | [project](../../aidesk-runtime/src/cli/project.rs) 和 [ai](../../aidesk-runtime/src/cli/ai.rs) 各自从 `execute_command` 分派到具体子命令 |
-| `exec`、`shell`、`cp`、`desktop`、`view` | [remote::execute_command](../../aidesk-runtime/src/cli/remote.rs) 负责分派和退出码。各处理函数通过 `RemoteContext::resolve` 解析目标并释放 CLI 运行时 |
+| `exec`、`shell`、`cp`、`desktop`、`view` | [remote::execute_command](../../aidesk-runtime/src/cli/remote.rs) 负责分派和退出码。双远端 `cp` 使用文件任务接口，其他处理函数通过 `RemoteContext::resolve` 解析目标并释放 CLI 运行时 |
 
 桌面与无桌面构建在同一个函数内通过 `#[cfg(...)]` 选择实现。从调用点跳转到以下函数即可对照两种分支。
 
@@ -126,7 +127,7 @@ Host::start_runtime_host
 | 请求来源 | 接收与分派 | 业务处理 |
 | --- | --- | --- |
 | [本机 IPC](../../aidesk-runtime/src/runtime/transport/ipc.rs) | `listen_for_local_ipc_connections` → `handle_local_ipc_connection` → `read_authenticated_ipc_request` → `dispatch_local_ipc_request` | JSON 调用 `handle_local_json_request`，AI 握手调用 `handle_local_ai_connection`，rc 文本调用 `handle_local_rc_command` |
-| [跨设备项目与 AI](../../aidesk-runtime/crates/aidesk-rc/src/project.rs) | rc 的 `accept_loop` 协商到 `aidesk/project/1` 后进入 `handle_application_quic_connection` | 首字节为零进入 `handle_remote_ai_stream`，否则还原 JSON 后进入 `handle_remote_project_request` |
+| [跨设备项目与 AI](../../aidesk-runtime/crates/aidesk-rc/src/project.rs) | rc 的 `accept_loop` 协商到 `aidesk/project/1` 后进入 `handle_application_quic_connection` | 首字节为零进入 `handle_remote_ai_stream`，其余进入 `handle_remote_project_request`，按文件任务前缀或项目 JSON 分发 |
 | [本机远控数据代理](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) | 首次收到 `term-proxy` 时才调用 `ensure_term_proxy` 创建监听器 | `term_proxy_loop` → `handle_term_proxy_conn` |
 
 **AI 订阅**　`AiSubscription::subscribe_to_session` 调用 `attach_to_session_stream`。同一目标优先复用连接。新建连接时，`Connection::connect_to_ai_stream` 先通过 `load_connection_info_from_descriptor` 读取本机 IPC 描述文件，再调用 `connect_authenticated_stream` 连接并发送令牌，最后发起 `ai.connect` 握手。断线重连时通过同一个订阅入口恢复游标。
@@ -222,6 +223,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 | `heartbeat` | `device.heartbeat` → `heartbeat` | 心跳挑战 → 签名 → 心跳提交；Host 每 30 秒另行自动上报 |
 | `exec <code> …` | 先 `device.get`，后 `RuntimeClient::exec` | `embedded::exec` → `rc/term/1`，优先 Node 连接池 |
 | `shell <code>` | 先 `device.get`，后 `RuntimeClient::shell` | `embedded::shell` → 独立 QUIC `rc/term/1` → 远端 PTY |
+| `cp <源设备码:绝对路径> <目标设备码:绝对路径>` | `file.transfer.start/get/cancel` → [任务路由](../../aidesk-runtime/src/runtime/routing/transfer.rs) | 源 Host 调用 `Node::upload_with_progress`，复用池化 QUIC 的 Put 流 |
 | `cp <本地路径> <code:path>` 或反向 | 先 `device.get`，后 `RuntimeClient::copy` | `embedded::copy` → `rc/term/1` 的 Put/Get，优先连接池 |
 | `desktop windows <code>` | 先 `device.get`，后 `RuntimeClient::windows` | Gui 请求，经 `rc/term/1`，优先连接池 |
 | `desktop shot <code>` | 先 `device.get`，后 `RuntimeClient::shot` | Gui 截图请求，经 `rc/term/1`，优先连接池 |

@@ -14,11 +14,23 @@ pub(super) struct AccountPeers {
 
 struct Member {
     code: String,
+    windows: bool,
     verified: bool,
     revoked: CancellationToken,
 }
 
 impl Devices {
+    // 高频进度查询只使用当前已核验的完整目录，避免每秒请求账号服务器。
+    pub(crate) fn verified_endpoint(&self, code: &str) -> Option<String> {
+        self.account_peers.read().unwrap().members.iter()
+            .find(|(_, member)| member.verified && member.code == code)
+            .map(|(endpoint, _)| endpoint.clone())
+    }
+
+    pub(crate) fn verified_windows_platform(&self, endpoint: &str) -> Option<bool> {
+        self.account_peers.read().unwrap().members.get(endpoint).filter(|m| m.verified).map(|m| m.windows)
+    }
+
     pub(crate) fn is_account_peer(&self, peer: &str) -> bool {
         self.account_peers.read().unwrap().members.get(peer).is_some_and(|m| m.verified)
     }
@@ -83,9 +95,16 @@ impl Devices {
                 let verified = local.account_online() && device.account_online();
                 let mut member = match previous.remove(&device.endpoint_id) {
                     Some(member) => member,
-                    None if verified => Member { code: device.device_code.clone(), verified, revoked: CancellationToken::new() },
+                    None if verified => Member {
+                        code: device.device_code.clone(),
+                        windows: device.platform.eq_ignore_ascii_case("windows"),
+                        verified,
+                        revoked: CancellationToken::new(),
+                    },
                     None => continue,
                 };
+                member.code.clone_from(&device.device_code);
+                member.windows = device.platform.eq_ignore_ascii_case("windows");
                 member.verified = verified;
                 state.members.insert(device.endpoint_id.clone(), member);
             }

@@ -16,7 +16,8 @@ test('跨平台路径和传输范围', () => {
     crumbs('/Users/a').map((c) => c.path),
     ['/', '/Users', '/Users/a']
   )
-  assert(!supported('a', 'b'))
+  assert(supported('a', 'b'))
+  assert(!supported('a', 'b', true))
   assert(supported('a', 'local') && supported('local', 'b') && supported('a', 'a'))
 })
 test('目录递归复制、同名选择、取消、移动和路径保护', async (t) => {
@@ -50,7 +51,12 @@ test('目录递归复制、同名选择、取消、移动和路径保护', async
   await assert.rejects(run({ ...job, target: { ...target, path } }), /自身/)
   await assert.rejects(run({ ...job, target: { ...target, path: join(path, 'src') } }), /自身/)
   await assert.rejects(
-    run({ ...job, source: { ...source, machineId: 'a' }, target: { ...target, machineId: 'b' } }),
+    run({
+      ...job,
+      move: true,
+      source: { ...source, machineId: 'a' },
+      target: { ...target, machineId: 'b' }
+    }),
     /远端/
   )
   await assert.rejects(run(job, 'replace', AbortSignal.abort()))
@@ -108,4 +114,91 @@ test('本机和远端按方向调用 Runtime，出错不覆盖', async (t) => {
   assert.equal(await readFile(join(dest, 'file'), 'utf8'), 'abc')
   assert.deepEqual(await readdir(dest), ['file'])
   assert.deepEqual(calls, [true, false, true])
+})
+
+test('远端互传在源端启动，校验后提交，失败及取消保护原件，重试生成新任务', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'remote-copy-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'target')
+  await mkdir(dir)
+  await writeFile(join(root, 'data'), 'new')
+  await writeFile(join(dir, 'data'), 'old')
+  const job: Transfer = {
+    id: 'job',
+    state: '传输中',
+    move: false,
+    bytes: 0,
+    source: { machineId: 'a', path: root, name: 'data' },
+    target: { machineId: 'b', path: dir }
+  }
+  const ids = new Set<string>()
+  let mode = 'fail'
+  let controller = new AbortController()
+  const local = device({ machineId: 'local', path: dir }, () => undefined)
+  const files = {
+    measure: async (path: string) => ({ bytes: (await stat(path)).size, count: 1 }),
+    entry: async (action: string, a: string, b: string) => {
+      if (action === 'mkdir') return mkdir(a)
+      if (action === 'rename') return local.rename(a, b)
+      if (action === 'remove') return local.remove(a)
+      return local.exists(a)
+    }
+  }
+  const source = {
+    files,
+    code: '0123456789',
+    transfers: {
+      start: async ({
+        taskId,
+        sourcePath,
+        targetDeviceCode,
+        targetPath
+      }: Record<string, string>) => {
+        assert(!ids.has(taskId))
+        ids.add(taskId)
+        assert.equal(sourcePath, join(root, 'data'))
+        assert.equal(targetDeviceCode, '0123456787')
+        assert.equal(targetPath.split(/[\\/]/).at(-1), 'payload')
+        await cp(sourcePath, targetPath)
+        if (mode === 'cancel') controller.abort()
+        if (mode === 'bad') await writeFile(targetPath, 'x')
+        return {
+          state: mode === 'fail' ? 'failed' : mode === 'cancel' ? 'transferring' : 'completed',
+          error: '传输中断',
+          transferredBytes: 3,
+          connection: 'direct'
+        }
+      },
+      cancel: async (id: string) => {
+        assert(ids.has(id))
+        return { state: 'cancelled', transferredBytes: 1 }
+      }
+    }
+  } as unknown as RuntimeDevice
+  const target = { files, code: '0123456787' } as unknown as RuntimeDevice
+  const run = (choice: Conflict) =>
+    transfer(
+      { ...job },
+      (id) => (id === 'a' ? source : target),
+      controller.signal,
+      async () => choice,
+      () => {}
+    )
+  await run('skip')
+  assert.equal(ids.size, 0)
+  await assert.rejects(run('replace'), /传输中断/)
+  mode = 'bad'
+  await assert.rejects(run('replace'), /文件数量/)
+  mode = 'cancel'
+  await assert.rejects(run('replace'), /取消/)
+  assert.deepEqual(await readdir(dir), ['data'])
+  assert.equal(await readFile(join(dir, 'data'), 'utf8'), 'old')
+  controller = new AbortController()
+  mode = 'ok'
+  await run('both')
+  assert.equal(await readFile(join(dir, 'data (2)'), 'utf8'), 'new')
+  await run('replace')
+  assert.equal(await readFile(join(dir, 'data'), 'utf8'), 'new')
+  assert.equal(await readFile(join(root, 'data'), 'utf8'), 'new')
+  assert.equal(ids.size, 5)
 })

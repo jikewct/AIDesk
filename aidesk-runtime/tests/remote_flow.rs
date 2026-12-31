@@ -570,3 +570,136 @@ async fn shell_restores_terminal_after_exit_and_disconnect() -> Result<()> {
 
 #[path = "remote_flow/file_sessions.rs"]
 mod file_sessions;
+
+// 三个独立节点仅模拟账号目录，控制流和文件流均走真实 QUIC 连接。
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn remote_to_remote_copy() -> Result<()> {
+    let _pair = PAIR_TEST.lock().await;
+    let root = tempfile::tempdir()?;
+    let [c, a, b] = ["controller", "source", "target"].map(|name| root.path().join(name));
+    let aid = common::service(&a).await?.local_device_info();
+    let bid = common::service(&b).await?.local_device_info();
+    let (controller, http) = pairing::service_with_peers(&c, &aid, Some(&bid)).await?;
+    let cid = controller.local_device_info();
+    let (source, source_http) = pairing::service_with_peers(&a, &cid, Some(&bid)).await?;
+    let (target, target_http) = pairing::service_with_peers(&b, &aid, Some(&cid)).await?;
+    let mut hosts = Vec::new();
+    for service in [controller, source, target] {
+        let id = service.local_device_info();
+        hosts.push(Host::start_runtime_host(service, HostStartupOptions::load_defaults()?).await?);
+        let client = RuntimeClient::connect_to_local_host(id.key_path.parent()).await?;
+        assert_eq!(client.list_devices().await?.len(), 3);
+    }
+    pair(&cid, &aid).await?;
+    pair(&aid, &bid).await?;
+    let client = RuntimeClient::connect_to_local_host(Some(&c)).await?;
+    let src = a.join("资料");
+    fs::create_dir_all(src.join("子目录"))?;
+    fs::write(src.join("子目录/data"), [42; 65536])?;
+    fs::write(src.join("skip.log"), "exclude")?;
+    let dst = b.join("payload");
+    let id = uuid::Uuid::new_v4();
+    let start = || {
+        client.start_transfer(
+            id,
+            CODE,
+            src.to_str().unwrap(),
+            "0123456787",
+            dst.to_str().unwrap(),
+            aidesk_runtime::TransferOptions { excludes: vec!["*.log".into()], max_bytes: 65536 },
+        )
+    };
+    start().await?;
+    start().await?;
+    let status = timeout(Duration::from_secs(30), async {
+        loop {
+            let status = client.get_transfer(CODE, id).await?;
+            if matches!(status.state.as_str(), "completed" | "failed" | "cancelled") {
+                return Ok::<_, anyhow::Error>(status);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    assert_eq!(status.state, "completed", "{status:?}");
+    assert_eq!((status.transferred_bytes, status.completed_files), (65536, 1));
+    assert_eq!(fs::read(dst.join("子目录/data"))?, [42; 65536]);
+    assert!(!dst.join("skip.log").exists());
+    assert_eq!(client.cancel_transfer(CODE, id).await?, status);
+    assert!(client.start_transfer(id, CODE, src.to_str().unwrap(), "0123456787", "/other", Default::default()).await.is_err());
+    assert_eq!(status.connection, "direct");
+    assert_eq!((status.total_files, status.total_bytes), (Some(1), Some(65536)));
+    assert!(status.finished_at.is_some());
+    let other = RuntimeClient::connect_to_local_host(Some(&b)).await?;
+    let denied = other.cancel_transfer(CODE, id).await.unwrap_err().downcast::<aidesk_runtime::RemoteError>()?;
+    assert_eq!(denied.code, "not_found");
+    if std::env::var_os("AIDESK_TEST_DESKTOP_TRANSFER").is_some() {
+        pair(&cid, &bid).await?;
+        let target = b.join("desktop");
+        fs::create_dir(&target)?;
+        let result = tokio::process::Command::new("node")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--import", "tsx", "../tests/aidesk-desktop/remote-transfer.ts"])
+            .arg(&c).arg(env!("CARGO_BIN_EXE_aidesk-runtime"))
+            .arg(&a).arg(&target).arg(&aid.endpoint_id).arg(&bid.endpoint_id)
+            .output().await?;
+        ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+    let cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_aidesk-runtime"))
+        .arg("--data-dir")
+        .arg(&c)
+        .arg("cp")
+        .arg(format!("{CODE}:{}", src.join("skip.log").display()))
+        .arg(format!("0123456787:{}", b.join("via-cli").display()))
+        .output()
+        .await?;
+    ensure!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+    assert_eq!(fs::read(b.join("via-cli"))?, b"exclude");
+    let limited = uuid::Uuid::new_v4();
+    let refused = b.join("over-limit");
+    client.start_transfer(limited, CODE, src.to_str().unwrap(), "0123456787", refused.to_str().unwrap(),
+        aidesk_runtime::TransferOptions { excludes: vec![], max_bytes: 1 }).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let status = client.get_transfer(CODE, limited).await?;
+            if status.state == "failed" {
+                assert!(status.error.unwrap().contains("大小限制"));
+                return Ok::<_,anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await??;
+    assert!(!refused.exists());
+    let large = a.join("large");
+    fs::File::create(&large)?.set_len(256 * 1024 * 1024)?;
+    let partial = b.join("partial");
+    let id = uuid::Uuid::new_v4();
+    client.start_transfer(id, CODE, large.to_str().unwrap(), "0123456787", partial.to_str().unwrap(), Default::default()).await?;
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let status = client.get_transfer(CODE, id).await?;
+            ensure!(!matches!(status.state.as_str(), "failed" | "completed"), "{status:?}");
+            if status.transferred_bytes > 0 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(client.cancel_transfer(CODE, id).await?.state, "cancelling");
+        while client.get_transfer(CODE, id).await?.state != "cancelled" {
+            sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let size = fs::metadata(&partial)?.len();
+    assert!(size < 256 * 1024 * 1024);
+    sleep(Duration::from_millis(150)).await;
+    assert_eq!(fs::metadata(&partial)?.len(), size);
+    for host in hosts {
+        host.shutdown_runtime_host().await?;
+    }
+    for task in [http, source_http, target_http] {
+        task.abort();
+    }
+    Ok(())
+}

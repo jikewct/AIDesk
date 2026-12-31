@@ -7,6 +7,8 @@ import { AIConnection } from './stream.js'
 import { RuntimeDevice, type PtyFactory } from './remote.js'
 export {
   type RuntimeDevice,
+  type TransferStatus,
+  type StartTransferRequest,
   type ExecOptions,
   type ExecResult,
   type PtyFactory,
@@ -270,7 +272,14 @@ export class AIDeskClient {
       },
       this.#options.spawnPty,
       this.#options.onDiagnostic,
-      endpointId
+      endpointId,
+      (method, params, id) =>
+        this.#call(
+          'file.transfer.' + method,
+          (value) => protocol.transferStatus(value, id),
+          params,
+          method === 'get'
+        )
     )
   }
   readonly runtime = {

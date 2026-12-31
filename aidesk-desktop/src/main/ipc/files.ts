@@ -4,7 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, readFile, lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { device, transfer, type RemoteFor, type Conflict } from '../file-operations'
+import {
+  device,
+  transfer,
+  UnconfirmedTransfer,
+  type RemoteFor,
+  type Conflict
+} from '../file-operations'
 import { supported, type Transfer, type FileCommand, type FileResult } from '../../shared/browser'
 
 export function bindFiles(win: BrowserWindow, remoteFor: RemoteFor) {
@@ -52,7 +58,8 @@ export function bindFiles(win: BrowserWindow, remoteFor: RemoteFor) {
           })
           if (job.state === '传输中') job.state = '完成'
         } catch (e) {
-          job.state = controller.signal.aborted ? '取消' : '失败'
+          job.state =
+            controller.signal.aborted && !(e instanceof UnconfirmedTransfer) ? '取消' : '失败'
           if (job.state === '失败') job.error = (e as Error).message
         } finally {
           job.finished = Date.now()
@@ -119,8 +126,8 @@ export function bindFiles(win: BrowserWindow, remoteFor: RemoteFor) {
         return { changed: true }
       }
       case 'transfer': {
-        if (c.items.some((i) => !supported(i.machineId, c.target.machineId)))
-          throw Error('暂不支持两台远端设备之间的传输')
+        if (c.items.some((i) => !supported(i.machineId, c.target.machineId, c.move)))
+          throw Error('两台远端设备之间仅支持复制，请使用复制后粘贴')
         enqueue(
           c.items.map((source) => ({
             source,
@@ -150,6 +157,7 @@ export function bindFiles(win: BrowserWindow, remoteFor: RemoteFor) {
           enqueue([
             {
               ...job,
+              connection: undefined,
               state: '等待',
               error: undefined,
               bytes: 0,

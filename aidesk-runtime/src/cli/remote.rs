@@ -11,7 +11,7 @@ pub(super) enum Command {
     Exec(terminal::ExecArgs),
     /// Open an interactive remote shell in this terminal.
     Shell { device_code: String },
-    /// Copy between a local path and device_code:path.
+    /// Copy between devices using device_code:absolute_path, or between a device and this machine.
     Cp(copy::CopyArgs),
     #[command(subcommand)]
     Desktop(desktop::DesktopCommand),
@@ -21,8 +21,8 @@ pub(super) enum Command {
 
 /// 远控命令独占 CLI 运行时。解析一次目标后消费上下文，防止在 rc 内嵌套运行时。
 pub(super) struct RemoteContext<'a> {
-    runtime: Runtime,
-    data_dir: Option<&'a Path>,
+    pub(super) runtime: Runtime,
+    pub(super) data_dir: Option<&'a Path>,
 }
 
 impl RemoteContext<'_> {

@@ -29,7 +29,9 @@ export type Transfer = {
   finished?: number
   folder?: boolean
   currentFile?: string
-  phase?: '准备中' | '正在统计文件' | '正在传输' | '正在校验' | '正在完成'
+  connection?: 'direct' | 'relay' | 'unknown'
+  phase?:
+    '正在取消' | '等待设备恢复' | '准备中' | '正在统计文件' | '正在传输' | '正在校验' | '正在完成'
   error?: string
 }
 export type FileCommand =
@@ -65,6 +67,6 @@ export function crumbs(path: string) {
       .map((name) => ({ name, path: (current = childPath(current, name)) }))
   ]
 }
-export function supported(source: string, target: string) {
-  return source === target || source === 'local' || target === 'local'
+export function supported(source: string, target: string, move = false) {
+  return !move || source === target || source === 'local' || target === 'local'
 }
