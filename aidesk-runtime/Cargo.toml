@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-desktop = ["aidesk-rc/desktop"]
+desktop = ["aidesk-rc/desktop", "dep:dispatch2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [dependencies]
 rc-relay.workspace = true
@@ -41,6 +41,12 @@ harness = false
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["stdio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "0.3", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

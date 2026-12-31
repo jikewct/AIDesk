@@ -4,12 +4,17 @@ use anyhow::Result;
 use std::path::Path;
 use tokio::runtime::Runtime;
 
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod dock_icon;
+
 /// 创建 Tokio 运行时前处理桌面内部命令，或提前拒绝当前构建不支持的 Viewer。
 pub(super) fn prepare_command_environment(command: &Command) -> Result<()> {
     #[cfg(feature = "desktop")]
     {
         if requires_desktop_bridge(command) {
             super::desktop_bridge::install()?;
+            #[cfg(target_os = "macos")]
+            dock_icon::schedule_install();
         }
         if let Some(result) = view::execute_internal_command(command) {
             super::exit_with_remote_command_result(result);
