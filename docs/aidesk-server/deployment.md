@@ -43,7 +43,9 @@ AIDESK_HOST_BIND=0.0.0.0 AIDESK_HTTP_PORT=8080 ./deploy/aidesk-server/up.sh
 | `AIDESK_HOST_BIND` | `127.0.0.1` | 宿主机监听地址 |
 | `AIDESK_HTTP_PORT` | `8080` | 宿主机 HTTP 端口 |
 | `AIDESK_ADMIN_USERNAME` | `operator` | 初始化管理员名 |
-| `AIDESK_SESSION_TTL_SECONDS` | `86400` | 账号会话有效期，不影响设备心跳 |
+| `AIDESK_SESSION_TTL_SECONDS` | `2592000` | 设备账号会话有效期，默认 30 天，允许 60～2592000 秒 |
+| `AIDESK_ADMIN_SESSION_TTL_SECONDS` | `604800` | 管理后台登录有效期，默认 7 天，允许 60～2592000 秒 |
+| `AIDESK_SESSION_RENEW_INTERVAL_SECONDS` | `86400` | 两类会话的续期间隔，正整数，实际取配置值与各自有效期一半的较小值 |
 | `AIDESK_SECRETS_DIR` | `.deploy/secrets` | 密码与数据库 URL 文件目录 |
 | `RUST_LOG` | `info` | 服务端日志过滤 |
 
@@ -72,7 +74,7 @@ COMPOSE_FILE=deploy/aidesk-server/compose.yaml:deploy/aidesk-server/compose.aliy
 
 ```bash
 docker compose --project-directory . -f deploy/aidesk-server/compose.yaml ps
-docker compose --project-directory . -f deploy/aidesk-server/compose.yaml logs --tail=100 server admin-init
+docker compose --project-directory . logs --tail=100 server admin-init
 docker compose --project-directory . -f deploy/aidesk-server/compose.yaml stop
 docker compose --project-directory . -f deploy/aidesk-server/compose.yaml start
 # 停止并移除容器，保留数据库 volume 和主机 secrets
@@ -99,8 +101,9 @@ cargo run -p aidesk-runtime --locked -- heartbeat
 
 默认路径和 `--data-dir` 见 [Runtime 说明](../aidesk-runtime/README.md)。
 Host 自动每 30 秒发送心跳，`heartbeat` 用于手动上报一次。
-网络错误、429 和服务端 5xx 自动重试，设备心跳只使用设备密钥，不依赖账号会话或绑定。
-账号登录用于绑定和管理设备，默认账号会话 24 小时到期后需要重新登录，但不影响设备心跳。
+网络错误、429 和服务端 5xx 自动重试。设备独立报到，已登录且绑定匹配时随心跳续期，默认每天最多一次。
+升级时检查部署环境是否显式设置了旧的 86400 秒有效期。已有会话仍需在到期前收到有效心跳，过期后须重新登录。
+网页管理后台依赖 Secure Cookie，公网需先配置同源 HTTPS，或使用 SSH 端口转发后通过 localhost 访问。
 在线表示设备进程最近报到，不保证已取得远控路由或控制授权。
 心跳协议与在线判定见 [设备接口](../protocols/aidesk-server/http/devices.md)。
 
@@ -138,20 +141,24 @@ CI 工作流尚未触发执行。
 | --- | --- |
 | SSH | `ali_66`（47.122.109.66） |
 | 部署目录 | `/home/wangchangtao/aidesk-deploy/app` |
-| 后台地址 | `http://47.122.109.66:8080/admin/`，当前为临时 HTTP |
+| 后台地址 | [HTTPS 管理后台](https://47.122.109.66/admin/) |
 | 管理员 | `operator` |
 | 密码位置 | 部署目录内 `.deploy/secrets/admin_password` |
 | 数据卷 | `aidesk_mysql_data`，数据库端口不对公网发布 |
 | Compose 配置 | `.env` 保存 HTTP 监听地址与 COMPOSE_FILE 镜像覆盖选择 |
+
+2026-12-31 已部署支持滑动续期的服务端，使用 `https://47.122.109.66`。账号 API、后台和 `/ready` 由更新服务的 Nginx 代理，`/health` 保留为 Nginx 的 204 检查。80 端口保留 ACME 验证，其余请求跳转 HTTPS。公网 8080 已关闭，`.env` 中 `AIDESK_HOST_BIND=127.0.0.1` 仅供本机检查。旧客户端须升级或将账号服务地址改为 `https://47.122.109.66`。账号凭证按服务地址隔离，切换到 HTTPS 后首次使用需重新登录。
+
+阿里云覆盖配置依赖已有的 `aidesk-updates_default` 网络，只有 server 服务额外接入该网络。先按[证书和更新服务说明](../aidesk-desktop/deployment.md)启动 Nginx，再部署账号服务。更新代理时同时同步 `updates/releases.conf` 和 `updates/conf/releases.conf`，避免定时续签覆盖。当前回滚备份位于 `~/aidesk-deploy/backups/lease-20261231`，原镜像标签为 `aidesk-server:before-lease-20261231`。
 
 维护命令：
 
 ```bash
 ssh ali_66
 cd ~/aidesk-deploy/app
-docker compose --project-directory . -f deploy/aidesk-server/compose.yaml ps -a
+docker compose --project-directory . ps -a
 python3 tests/aidesk-server/smoke.py
-docker compose --project-directory . -f deploy/aidesk-server/compose.yaml logs --tail=100 server
+docker compose --project-directory . logs --tail=100 server
 # 查看初始化密码
 cat .deploy/secrets/admin_password
 ```

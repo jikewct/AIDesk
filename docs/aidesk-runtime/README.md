@@ -32,7 +32,7 @@ cargo build -p aidesk-runtime --locked
 下面的别名将 `adrt` 指向该二进制，并固定使用当前阿里云服务和直连方式：
 
 ```bash
-alias adrt="$PWD/target/debug/aidesk-runtime --server http://47.122.109.66:8080 --no-proxy"
+alias adrt="$PWD/target/debug/aidesk-runtime --server https://47.122.109.66 --no-proxy"
 adrt --help
 ```
 
@@ -40,7 +40,7 @@ adrt --help
 如果希望新终端也能使用，可将下面这行加入 `~/.zshrc`，再执行 `source ~/.zshrc`：
 
 ```bash
-alias adrt='"$HOME/Home/Repos/AIDesk/target/debug/aidesk-runtime" --server http://47.122.109.66:8080 --no-proxy'
+alias adrt='"$HOME/Home/Repos/AIDesk/target/debug/aidesk-runtime" --server https://47.122.109.66 --no-proxy'
 ```
 
 仓库位置变化时需相应修改路径。需要 release 版本时执行
@@ -121,7 +121,7 @@ Windows PowerShell 示例
 | 配置 | 输入和默认行为 |
 | --- | --- |
 | 数据目录 | `--data-dir`、`AIDESK_DATA_DIR`、`~/.aidesk/aidesk`。命令显示 `host.data_dir.value`，日志通过 `host.data_dir_id.value` 对照 Desktop |
-| 账号服务 | `--server`、`AIDESK_SERVER_URL`、`http://127.0.0.1:8080`。HTTP 超时 15 秒，`--no-proxy` 禁用环境代理 |
+| 账号服务 | `--server`、`AIDESK_SERVER_URL`、`https://47.122.109.66`。HTTP 超时 15 秒，`--no-proxy` 禁用环境代理 |
 | 网络 | `--relay`、`AIDESK_RELAY_URL`、已有中继、内置中继。公共回退及首选策略见下文。Host 关闭局域网发现 |
 | 日志 | `RUST_LOG` 默认 `info`。出口由 `AIDESK_LOG_STDERR` 控制，默认 `0`，开发脚本设为 `1`。轮转上限 25 MiB，保留 7 天、最多 7 个归档 |
 | 会话存储和授权 | `--session-store` 默认 `file`，可选 `keyring`。目标 Host 按[当前授权规则](permission-service.md)校验同账号成员。 |
@@ -202,7 +202,7 @@ Windows 使用 [PowerShell 脚本](../../aidesk-runtime/scripts/runtime.ps1)。
 .\aidesk-runtime\scripts\runtime.ps1 "$HOME\.aidesk-test" stop
 ```
 
-脚本沿用仓库 `adrt` 的直连配置，默认账号服务为 `http://47.122.109.66:8080`（明文 HTTP）。启动新 Host 前可用环境变量 `AIDESK_SERVER_URL` 指定其他地址。已运行的 Host 保持原配置。
+脚本沿用仓库 `adrt` 的直连配置，默认账号服务为 `https://47.122.109.66`。启动新 Host 前可用环境变量 `AIDESK_SERVER_URL` 指定其他地址。已运行的 Host 保持原配置。
 
 停止脚本会先请求退出由新版脚本启动的同目录大厅，再通过已认证的本机 IPC 停止该目录的 Host，包括启动时复用的 Host。停止会断开相关会话，保留密钥和配置。若大厅由旧脚本或其他命令启动，请从托盘退出。仅关闭大厅不会停止 Host。
 
@@ -797,7 +797,7 @@ AIDESK_TEST_SERVER_URL=http://127.0.0.1:8080 cargo test --locked -p aidesk-runti
 
 ```bash
 ./target/debug/aidesk-runtime \
-  --server http://47.122.109.66:8080 \
+  --server https://47.122.109.66 \
   --no-proxy \
   login --username jikewct
 ```
@@ -805,11 +805,11 @@ AIDESK_TEST_SERVER_URL=http://127.0.0.1:8080 cargo test --locked -p aidesk-runti
 或者使用环境变量配置地址：
 
 ```bash
-export AIDESK_SERVER_URL='http://47.122.109.66:8080'
+export AIDESK_SERVER_URL='https://47.122.109.66'
 ./target/debug/aidesk-runtime --no-proxy login --username jikewct
 ```
 
-`--server` 优先于环境变量；两者均未设置时，默认访问 `http://127.0.0.1:8080`。
+`--server` 优先于环境变量；两者均未设置时，默认访问 `https://47.122.109.66`。
 `--server` 应放在子命令前。环境变量只对当前终端及其子进程生效，新窗口需要重新设置。
 不传 `--no-proxy` 时会使用 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 等环境代理设置。
 切换 adrt 的目标服务时，需要修改别名中固定的地址。

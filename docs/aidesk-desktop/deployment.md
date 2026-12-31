@@ -124,9 +124,9 @@ npm run release:publish
 
 ### ECS 下载服务
 
-`ali_66` 使用独立 Compose 项目 `aidesk-updates`。将 `deploy/aidesk-desktop/updates/` 下的配置复制到 `~/aidesk-deploy/updates/`，保留线上证书和发布文件。开放 TCP 80（仅 ACME 验证）和 443。首次部署在该目录创建 Python 虚拟环境 `certbot` 并安装 `certbot==5.12.1`，执行 `./certificate.sh` 申请 IP 证书、校验配置并重载 Nginx。线上由 `/etc/cron.d/aidesk-updates` 每日 01:17 和 13:17 以部署用户再次运行，日志见 `logs/renew.log`。证书有效期短，需关注续签结果。
+`ali_66` 使用独立 Compose 项目 `aidesk-updates`。将 `deploy/aidesk-desktop/updates/` 下的配置复制到 `~/aidesk-deploy/updates/`，保留线上证书和发布文件。开放 TCP 80（ACME 验证及 HTTPS 跳转）和 443。首次部署在该目录创建 Python 虚拟环境 `certbot` 并安装 `certbot==5.12.1`，执行 `./certificate.sh` 申请 IP 证书、校验配置并重载 Nginx。线上由 `/etc/cron.d/aidesk-updates` 每日 01:17 和 13:17 以部署用户再次运行，日志见 `logs/renew.log`。证书有效期短，需关注续签结果。
 
-公网健康检查 `curl -I https://47.122.109.66/health` 应返回 204。仅允许读取指定名称的清单和安装包，禁止目录浏览。安装包支持 Range，默认最多同时 3 个下载，每连接 10 MiB/s，可按 ECS 实际出口带宽调整 `releases.conf`。检查已发布的清单可用 `curl -f https://47.122.109.66/releases/latest/download/latest-win-x64.json`。未发布时返回 404。
+公网健康检查 `curl -I https://47.122.109.66/health` 应返回 204。账号服务通过同一站点的 `/admin/`、`/api/v1/` 和 `/ready` 提供服务。下载目录仅允许读取指定名称的清单和安装包，禁止目录浏览。安装包支持 Range，默认最多同时 3 个下载，每连接 10 MiB/s，可按 ECS 实际出口带宽调整 `releases.conf`。检查已发布的清单可用 `curl -f https://47.122.109.66/releases/latest/download/latest-win-x64.json`。未发布时返回 404。
 
 ## 进程与数据
 

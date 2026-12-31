@@ -60,7 +60,7 @@ async fn detail(app: &Router, token: &str) -> Result<Value> {
 }
 async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     migrate(&pool).await?;
-    let state = AppState::new(pool.clone(), 3600).await?;
+    let state = AppState::new(pool.clone(), common::session_policy()).await?;
     let admin = state
         .bootstrap_admin("operator".into(), PASSWORD.into())
         .await?;
@@ -142,7 +142,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     );
     ensure!(beat(&app, alice, body).await?.0 == StatusCode::BAD_REQUEST);
     // Presence survives server reconstruction because its source is MySQL.
-    let restarted = router(AppState::new(pool.clone(), 3600).await?);
+    let restarted = router(AppState::new(pool.clone(), common::session_policy()).await?);
     ensure!(detail(&restarted, alice).await?["extends"]["device_online"] == true);
     sqlx::query("UPDATE user_devices SET last_seen_at=TIMESTAMPADD(SECOND,-91,UTC_TIMESTAMP(6)) WHERE device_id=?").bind(id).execute(&pool).await?;
     ensure!(detail(&app, alice).await?["extends"]["device_online"] == false);

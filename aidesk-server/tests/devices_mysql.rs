@@ -80,7 +80,7 @@ async fn register(app: &Router, token: &str, body: Value) -> Result<(StatusCode,
 
 async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     migrate(&pool).await?;
-    let app = router(AppState::new(pool.clone(), 3600).await?);
+    let app = router(AppState::new(pool.clone(), common::session_policy()).await?);
     let (alice, alice_id) = account(&app, "alice").await?;
     let (bob, _) = account(&app, "bob").await?;
     let key = SecretKey::from_bytes(&[1; 32]);

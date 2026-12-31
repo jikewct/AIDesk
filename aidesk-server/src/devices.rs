@@ -489,12 +489,20 @@ struct HeartbeatRequest {
     signature: String,
 }
 
+#[derive(Serialize)]
+struct HeartbeatResponse {
+    #[serde(flatten)]
+    device: Device,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_expires_in: Option<u32>,
+}
+
 async fn heartbeat(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(device_code): Path<String>,
     body: Result<Json<HeartbeatRequest>, JsonRejection>,
-) -> Result<Json<Device>, ApiError> {
+) -> Result<Json<HeartbeatResponse>, ApiError> {
     let request = json(body)?;
     if request.account_presence || !headers.contains_key(axum::http::header::AUTHORIZATION) {
         // 只允许 v2 设备签名更新独立心跳。可选会话必须匹配当前绑定，不创建绑定。
@@ -535,7 +543,7 @@ async fn heartbeat(
         .await?;
     let device = owned_device(&mut transaction, id, user.id).await?;
     transaction.commit().await?;
-    Ok(Json(device))
+    Ok(Json(HeartbeatResponse { device, session_expires_in: None }))
 }
 
 async fn cleanup_challenges(state: &AppState) {
@@ -585,7 +593,7 @@ async fn presence(
     device_code: String,
     request: HeartbeatRequest,
     session: Option<(u64, Vec<u8>)>,
-) -> Result<Json<Device>, ApiError> {
+) -> Result<Json<HeartbeatResponse>, ApiError> {
     code(&device_code)?;
     let challenge_id = parse_hex::<32>(&request.challenge_id)?;
     let signature = Signature::from_bytes(&parse_hex::<64>(&request.signature)?);
@@ -607,13 +615,15 @@ async fn presence(
         .verify(message.as_bytes(), &signature)
         .map_err(|_| ApiError::invalid_proof())?;
     // 匿名报到（含旧版 v2）不能延续先前会话的权限。v2 只使用设备心跳时间。
-    if let Some((user, hash)) = session {
+    let session_expires_in = if let Some((user, hash)) = session {
         sqlx::query("UPDATE user_devices SET last_seen_at=NULL, heartbeat_session_hash=IF(user_id=?, ?, NULL) WHERE device_id=?")
-            .bind(user).bind(hash).bind(id).execute(&mut *transaction).await?;
+            .bind(user).bind(&hash).bind(id).execute(&mut *transaction).await?;
+        state.sessions.renew(&mut transaction, &hash, Some(id)).await?
     } else {
         sqlx::query("UPDATE user_devices SET last_seen_at=NULL, heartbeat_session_hash=NULL WHERE device_id=?")
             .bind(id).execute(&mut *transaction).await?;
-    }
+        None
+    };
     sqlx::query("UPDATE devices SET last_seen_at=UTC_TIMESTAMP(6) WHERE id=?")
         .bind(id)
         .execute(&mut *transaction)
@@ -624,7 +634,7 @@ async fn presence(
         .await?;
     let device = local_device(&mut transaction, id).await?;
     transaction.commit().await?;
-    Ok(Json(device))
+    Ok(Json(HeartbeatResponse { device, session_expires_in }))
 }
 
 #[cfg(test)]

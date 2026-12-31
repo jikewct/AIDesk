@@ -1,3 +1,4 @@
+mod common;
 use aidesk_server::{AppState, router};
 use anyhow::{Result, ensure};
 use axum::{
@@ -11,7 +12,7 @@ use tower::ServiceExt;
 async fn admin_assets_are_self_contained_and_queries_require_authentication() -> Result<()> {
     // No database connection: public assets and missing-auth rejection need none.
     let pool = MySqlPoolOptions::new().connect_lazy("mysql://unused:unused@127.0.0.1/unused")?;
-    let app = router(AppState::new(pool, 3600).await?);
+    let app = router(AppState::new(pool, common::session_policy()).await?);
     let redirect = app
         .clone()
         .oneshot(Request::builder().uri("/admin").body(Body::empty())?)
@@ -50,6 +51,16 @@ async fn admin_assets_are_self_contained_and_queries_require_authentication() ->
             .oneshot(Request::builder().uri(path).body(Body::empty())?)
             .await?;
         ensure!(response.status() == StatusCode::UNAUTHORIZED);
+    }
+    for path in ["/api/v1/admin/session/login", "/api/v1/admin/session", "/api/v1/admin/session/logout"] {
+        for cross_site in [false, true] {
+            let mut req = Request::post(path);
+            if cross_site {
+                req = req.header("x-aidesk-admin", "1").header("sec-fetch-site", "same-site");
+            }
+            let response = app.clone().oneshot(req.body(Body::empty())?).await?;
+            ensure!(response.status() == StatusCode::BAD_REQUEST);
+        }
     }
     Ok(())
 }

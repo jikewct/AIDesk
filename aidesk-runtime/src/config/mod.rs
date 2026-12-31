@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const DEFAULT_SERVER: &str = "http://47.122.109.66:8080";
+pub const DEFAULT_SERVER: &str = "https://47.122.109.66";
 pub const SEGMENT: u64 = 25 * 1024 * 1024;
 pub const ARCHIVES: usize = 7;
 pub const RETENTION_DAYS: i64 = 7;

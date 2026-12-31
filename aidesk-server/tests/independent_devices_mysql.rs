@@ -46,7 +46,7 @@ fn metadata(mut proof: Value) -> Value {
 
 async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     migrate(&pool).await?;
-    let app = router(AppState::new(pool.clone(), 3600).await?);
+    let app = router(AppState::new(pool.clone(), common::session_policy()).await?);
     let key = SecretKey::from_bytes(&[31; 32]);
     let wrong = SecretKey::from_bytes(&[32; 32]);
     let challenge = registration(&app, &key).await?;
@@ -75,7 +75,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         .await?;
     ensure!(bindings == 0);
     // Re-enrollment keeps the same code, including after a server restart.
-    let restarted = router(AppState::new(pool.clone(), 3600).await?);
+    let restarted = router(AppState::new(pool.clone(), common::session_policy()).await?);
     let again = registration(&restarted, &key).await?;
     let (_, repeated) = post(
         &restarted,
@@ -206,6 +206,7 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         beat["account_presence"] = json!(true);
         let (status, reply) = request(&app, Method::POST, &heartbeat_path, Some(beat), session).await?;
         ensure!(status == StatusCode::OK && reply["extends"] == json!({"device_online":true}));
+        ensure!(reply.get("session_expires_in").is_some() == session.is_some());
         let (_, current) = request(&app, Method::GET, &path, None, Some(token)).await?;
         ensure!(current["extends"]["device_online"] == true && current["extends"]["account_logged_in"] == session.is_some());
         sqlx::query("UPDATE devices SET last_seen_at=TIMESTAMPADD(SECOND,-91,UTC_TIMESTAMP(6)) WHERE device_code=?")

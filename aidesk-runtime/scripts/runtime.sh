@@ -55,7 +55,7 @@ if [[ $action == stop ]]; then
     exec "$bin" host-stop
 fi
 
-export AIDESK_SERVER_URL="${AIDESK_SERVER_URL:-http://47.122.109.66:8080}"
+export AIDESK_SERVER_URL="${AIDESK_SERVER_URL:-https://47.122.109.66}"
 
 ready() { "$bin" host-info &>/dev/null; }
 if ready; then

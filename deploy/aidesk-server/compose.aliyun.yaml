@@ -18,3 +18,12 @@ services:
   server:
     build:
       args: *build-args
+    networks:
+      default: {}
+      updates:
+        aliases: [aidesk-account]
+
+networks:
+  updates:
+    external: true
+    name: aidesk-updates_default

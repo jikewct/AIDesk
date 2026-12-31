@@ -2,6 +2,8 @@ mod admin;
 mod devices;
 mod error;
 mod password;
+mod session;
+pub use session::SessionPolicy;
 
 use std::{sync::Arc, time::Duration};
 
@@ -26,7 +28,7 @@ const USER_COLUMNS: &str = "id, username, password_hash, role, status, DATE_FORM
 #[derive(Clone)]
 pub struct AppState {
     pool: MySqlPool,
-    session_ttl_seconds: u32,
+    sessions: SessionPolicy,
     dummy_hash: Arc<str>,
     password_slots: Arc<Semaphore>,
 }
@@ -102,18 +104,15 @@ pub async fn migrate(pool: &MySqlPool) -> Result<()> {
 }
 
 impl AppState {
-    pub async fn new(pool: MySqlPool, session_ttl_seconds: u32) -> Result<Self> {
-        ensure!(
-            (60..=2_592_000).contains(&session_ttl_seconds),
-            "session lifetime must be 60-2592000 seconds"
-        );
+    pub async fn new(pool: MySqlPool, sessions: SessionPolicy) -> Result<Self> {
+        sessions.validate()?;
         let dummy_hash =
             tokio::task::spawn_blocking(|| password::hash("dummy-password-for-timing-only"))
                 .await
                 .context("password worker failed")??;
         Ok(Self {
             pool,
-            session_ttl_seconds,
+            sessions,
             dummy_hash: dummy_hash.into(),
             password_slots: Arc::new(Semaphore::new(4)),
         })
@@ -283,13 +282,19 @@ async fn login(
     State(state): State<AppState>,
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, ApiError> {
-    login_for_role(state, body, false).await
+    login_for_role(state, body, LoginKind::Account).await
+}
+
+enum LoginKind {
+    Account,
+    AdminApi,
+    AdminWeb,
 }
 
 async fn login_for_role(
     state: AppState,
     body: Result<Json<Credentials>, JsonRejection>,
-    admin_only: bool,
+    kind: LoginKind,
 ) -> Result<Json<LoginResponse>, ApiError> {
     let body = credentials(body)?;
     let username =
@@ -309,19 +314,26 @@ async fn login_for_role(
     let row = row
         .filter(|row| valid && row.status == "active")
         .ok_or_else(ApiError::unauthorized)?;
-    if admin_only && row.role != "admin" {
+    if !matches!(kind, LoginKind::Account) && row.role != "admin" {
         return Err(ApiError::forbidden());
     }
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let hash = token_hash(&token);
+    let ttl = match kind {
+        LoginKind::Account => state.sessions.session_ttl_seconds,
+        _ => state.sessions.admin_session_ttl_seconds,
+    };
+    let hash = match kind {
+        LoginKind::AdminWeb => admin::cookie_hash(&token),
+        _ => token_hash(&token),
+    };
     sqlx::query("INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(6)))")
-        .bind(row.id).bind(hash).bind(state.session_ttl_seconds).execute(&state.pool).await?;
+        .bind(row.id).bind(hash).bind(ttl).execute(&state.pool).await?;
     Ok(Json(LoginResponse {
         access_token: token,
         token_type: "Bearer",
-        expires_in: state.session_ttl_seconds,
+        expires_in: ttl,
         user: row.into(),
     }))
 }
@@ -355,7 +367,12 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Us
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, ApiError> {
     let hash = bearer(&headers)?;
     authenticated_user(&state, &hash).await?;
+    revoke_session(&state, &hash).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn revoke_session(state: &AppState, hash: &[u8]) -> Result<(), ApiError> {
     sqlx::query("UPDATE sessions SET revoked_at = UTC_TIMESTAMP(6) WHERE token_hash = ? AND revoked_at IS NULL")
         .bind(hash).execute(&state.pool).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

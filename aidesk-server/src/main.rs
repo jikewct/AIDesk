@@ -14,8 +14,8 @@ struct Cli {
     database_url_file: Option<PathBuf>,
     #[arg(long, env = "AIDESK_BIND", default_value = "127.0.0.1:8080")]
     bind: SocketAddr,
-    #[arg(long, env = "AIDESK_SESSION_TTL_SECONDS", default_value_t = 86400)]
-    session_ttl_seconds: u32,
+    #[command(flatten)]
+    sessions: aidesk_server::SessionPolicy,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
             password_stdin,
         } => {
             let password = admin_password(password_stdin)?;
-            let state = AppState::new(pool.clone(), cli.session_ttl_seconds).await?;
+            let state = AppState::new(pool.clone(), cli.sessions).await?;
             let user = state.create_admin(username, password).await?;
             println!("Created administrator {} (id {})", user.username, user.id);
         }
@@ -94,14 +94,14 @@ async fn main() -> Result<()> {
             username,
             password_file,
         } => {
-            let state = AppState::new(pool.clone(), cli.session_ttl_seconds).await?;
+            let state = AppState::new(pool.clone(), cli.sessions).await?;
             let user = state
                 .bootstrap_admin(username, read_secret(password_file)?)
                 .await?;
             println!("Administrator {} is ready (id {})", user.username, user.id);
         }
         Command::Serve => {
-            let state = AppState::new(pool.clone(), cli.session_ttl_seconds).await?;
+            let state = AppState::new(pool.clone(), cli.sessions).await?;
             let listener = tokio::net::TcpListener::bind(cli.bind)
                 .await
                 .context("bind HTTP listener")?;

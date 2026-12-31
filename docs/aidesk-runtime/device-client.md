@@ -44,7 +44,7 @@ cargo run -p aidesk-runtime --locked -- logout
 
 注册账号不会自动登录。密码在终端隐藏输入；CLI 不输出 token。
 注册密码要求 12～128 个字符，最多 512 字节；客户端会在请求前检查用户名和密码格式，直接提示不符合的要求。
-启动 host／大厅时，`--server` 可以覆盖环境变量，默认 `http://127.0.0.1:8080`。
+启动 host／大厅时，`--server` 可以覆盖环境变量，默认 `https://47.122.109.66`。
 账号设备 CLI 与远控设备码查询均走同一数据目录下的 Host API，使用 Host 的地址、代理和凭据，
 不再创建独立 DeviceService。Host 未启动时直接报错；`identity` 仍可独立离线运行。
 服务地址必须是 HTTP(S) origin，不支持路径前缀、URL 内嵌凭据或查询参数。
@@ -52,7 +52,7 @@ cargo run -p aidesk-runtime --locked -- logout
 登录和注册前会显示实际服务地址；若需绕过本机代理，使用 `--no-proxy`，例如：
 
 ```bash
-./target/debug/aidesk-runtime --server http://47.122.109.66:8080 --no-proxy host
+./target/debug/aidesk-runtime --server https://47.122.109.66 --no-proxy host
 # 另一个终端
 ./target/debug/aidesk-runtime login --username alice
 ```

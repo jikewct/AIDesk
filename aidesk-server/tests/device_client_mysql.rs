@@ -28,7 +28,7 @@ impl SessionStore for UnavailableStore {
 
 async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     migrate(&pool).await?;
-    let app = router(AppState::new(pool.clone(), 3600).await?);
+    let app = router(AppState::new(pool.clone(), common::session_policy()).await?);
     // Verify the fixture is initialized and create a separate account through
     // the server API. Alice below uses the client over a real TCP listener.
     ensure!(
@@ -105,7 +105,22 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(alice.bind_device().await?.name == "远程改名");
         ensure!(alice.local_device().context("missing local device")?.name == "远程改名");
         ensure!(second.device(&registered.device_code).await?.name == "远程改名");
+        // 模拟即将到期的登录，确认服务端和本地一起续期。
+        let mut stale = alice_store.load(&scope)?.unwrap();
+        stale.expires_at -= 3400;
+        alice_store.save(&scope, &stale)?;
+        sqlx::query("UPDATE sessions SET expires_at=TIMESTAMPADD(SECOND,200,UTC_TIMESTAMP(6))")
+            .execute(&pool).await?;
         let online = alice.heartbeat().await?;
+        let renewed = alice_store.load(&scope)?.unwrap();
+        ensure!(renewed.expires_at >= stale.expires_at + 3398);
+        let expiry = || sqlx::query_scalar::<_, String>("SELECT CAST(expires_at AS CHAR) FROM sessions").fetch_one(&pool);
+        let after = expiry().await?;
+        // 模拟上次响应丢失。下一次心跳补回本地有效期，服务端不重复写入。
+        alice_store.save(&scope, &stale)?;
+        alice.heartbeat().await?;
+        ensure!(alice_store.load(&scope)?.unwrap().expires_at.abs_diff(renewed.expires_at) <= 2);
+        ensure!(expiry().await? == after);
         ensure!(online.extends.device_online && online.last_seen_at.is_some() && online.extends.account_logged_in.is_none());
         ensure!(second.device(&registered.device_code).await?.account_online());
         ensure!(alice.list_devices().await?.iter().find(|d| d.device_code == registered.device_code).context("missing device")?.extends.device_online);
@@ -134,12 +149,17 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
         ensure!(matches!(bob.device(&registered.device_code).await, Err(Error::Api { status:404,.. })));
         ensure!(bob.current_user().is_some(), "ordinary API error cleared a valid session");
         bob.get_device_code().await?;
+        sqlx::query("UPDATE sessions SET expires_at=TIMESTAMPADD(SECOND,200,UTC_TIMESTAMP(6)) WHERE revoked_at IS NULL")
+            .execute(&pool).await?;
         ensure!(bob.heartbeat().await?.extends.device_online);
         let other_account = alice.device(&registered.device_code).await?;
         ensure!(other_account.extends.device_online && !other_account.account_online());
         alice.unbind_device(&registered.device_code).await?;
         ensure!(alice.heartbeat().await?.extends.device_online);
         ensure!(alice.list_devices().await?.len() == 1);
+        let renewed_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL AND expires_at>TIMESTAMPADD(SECOND,300,UTC_TIMESTAMP(6))")
+            .fetch_one(&pool).await?;
+        ensure!(renewed_count == 0, "unbound or mismatched device renewed a session");
         let rebound = bob.bind_device().await?;
         ensure!(rebound.id == registered.id && rebound.device_code == registered.device_code);
         sqlx::query("UPDATE users SET status='disabled' WHERE id=?").bind(bob_user.id.parse::<u64>()?).execute(&pool).await?;

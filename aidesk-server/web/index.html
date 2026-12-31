@@ -13,7 +13,7 @@
     <div id="account" hidden><span id="admin-name"></span><button id="logout" class="quiet">退出登录</button></div>
   </header>
   <main>
-    <section id="login-panel" class="login-card">
+    <section id="login-panel" class="login-card" hidden>
       <p class="eyebrow">AIDESK CONSOLE</p>
       <h1>管理你的设备网络</h1>
       <p class="muted">使用管理员账号查看注册用户与设备。</p>
@@ -24,7 +24,7 @@
         <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
         <button id="login-button" type="submit">登录后台</button>
       </form>
-      <p class="hint">会话仅保存在当前页面，刷新后需重新登录。</p>
+      <p class="hint">此浏览器会保留登录状态，使用公共电脑后请退出登录。</p>
     </section>
     <section id="console" hidden>
       <div class="page-title"><div><p class="eyebrow">WORKSPACE OVERVIEW</p><h1>用户与设备</h1><p class="muted">查看账号资料、设备身份及当前绑定关系。</p></div><span class="readonly">只读管理</span></div>

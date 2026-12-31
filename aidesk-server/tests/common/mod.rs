@@ -102,3 +102,11 @@ where
     cleanup?;
     Ok(())
 }
+
+pub fn session_policy() -> aidesk_server::SessionPolicy {
+    aidesk_server::SessionPolicy {
+        session_ttl_seconds: 3600,
+        admin_session_ttl_seconds: 600,
+        session_renew_interval_seconds: 120,
+    }
+}

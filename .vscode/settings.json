@@ -3,6 +3,9 @@
     "[rust]": {
         "editor.defaultFormatter": "rust-lang.rust-analyzer",
         "editor.formatOnSave": true,
-        "editor.formatOnSaveMode": "file"
-    }
+        "editor.formatOnSaveMode": "file",
+        
+    },
+    "rust-analyzer.cargo.features": ["aidesk-runtime/desktop"],
+    "editor.showUnused": false
 }

@@ -37,7 +37,9 @@ serve 和 create-admin 都会先自动应用 migration。省略子命令时默�
 | `DATABASE_URL` | 必填 | MySQL 连接串，密码中的特殊字符需要 URL 编码 |
 | `DATABASE_URL_FILE` | 可选 | 从文件读取连接串，与 DATABASE_URL 二选一；用于 Compose secret |
 | `AIDESK_BIND` | `127.0.0.1:8080` | HTTP 监听地址 |
-| `AIDESK_SESSION_TTL_SECONDS` | `86400` | 会话有效期，允许 60～2592000 秒 |
+| `AIDESK_SESSION_TTL_SECONDS` | `2592000` | 设备账号会话有效期，默认 30 天，允许 60～2592000 秒 |
+| `AIDESK_ADMIN_SESSION_TTL_SECONDS` | `604800` | 管理后台登录有效期，默认 7 天，允许 60～2592000 秒 |
+| `AIDESK_SESSION_RENEW_INTERVAL_SECONDS` | `86400` | 两类会话的续期间隔，正整数，实际取配置值与各自有效期一半的较小值 |
 | `RUST_LOG` | `info` | 日志过滤 |
 
 [.env.example](../../aidesk-server/.env.example) 提供配置示例，程序本身不自动加载 .env 文件。

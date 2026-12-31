@@ -11,7 +11,7 @@ const PASSWORD: &str = "admin-integration-password";
 
 async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
     migrate(&pool).await?;
-    let state = AppState::new(pool.clone(), 3600).await?;
+    let state = AppState::new(pool.clone(), common::session_policy()).await?;
     let admin = state
         .create_admin("operator".into(), PASSWORD.into())
         .await?;
@@ -237,4 +237,59 @@ async fn exercise(pool: MySqlPool, _: String) -> Result<()> {
 #[ignore = "requires AIDESK_TEST_DATABASE_URL with CREATE/DROP DATABASE permissions"]
 async fn admin_lists_enforce_roles_and_paginate_without_exposing_secrets() -> Result<()> {
     common::with_database(exercise).await
+}
+
+async fn web_session_flow(pool: MySqlPool, _: String) -> Result<()> {
+    use axum::{body::{Body, to_bytes}, http::Request};
+    use tower::ServiceExt;
+    migrate(&pool).await?;
+    let state = AppState::new(pool.clone(), common::session_policy()).await?;
+    state.create_admin("operator".into(), PASSWORD.into()).await?;
+    let app = router(state);
+    let session = "/api/v1/admin/session";
+    let web = |path: &str, cookie: &str| {
+        let req = Request::builder()
+            .method(if path.starts_with(session) { "POST" } else { "GET" })
+            .uri(path)
+            .header("x-aidesk-admin", "1")
+            .header("cookie", cookie);
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let login = Request::post("/api/v1/admin/session/login")
+        .header("content-type", "application/json")
+        .header("x-aidesk-admin", "1")
+        .body(Body::from(json!({"username":"operator","password":PASSWORD}).to_string()))?;
+    let response = app.clone().oneshot(login).await?;
+    ensure!(response.status() == StatusCode::OK);
+    let set_cookie = response.headers()["set-cookie"].to_str()?.to_owned();
+    for attr in ["__Host-aidesk-admin=", "HttpOnly", "Secure", "SameSite=Strict", "Path=/", "Max-Age=600"] {
+        ensure!(set_cookie.contains(attr));
+    }
+    let cookie = set_cookie.split(';').next().unwrap();
+    let token = cookie.split_once('=').unwrap().1;
+    let body = String::from_utf8(to_bytes(response.into_body(), 4096).await?.to_vec())?;
+    ensure!(body.contains("operator") && !body.contains(token) && !body.contains("access_token"));
+    ensure!(request(&app, Method::GET, "/api/v1/auth/me", None, Some(token)).await?.0 == StatusCode::UNAUTHORIZED);
+    ensure!(web(session, cookie).await?.status() == StatusCode::OK);
+    sqlx::query("UPDATE sessions SET expires_at=TIMESTAMPADD(SECOND, 90, UTC_TIMESTAMP(6))").execute(&pool).await?;
+    let expiry = || sqlx::query_scalar::<_, String>("SELECT CAST(expires_at AS CHAR) FROM sessions").fetch_one(&pool);
+    let before = expiry().await?;
+    let poll = web("/api/v1/admin/devices", cookie).await?;
+    ensure!(poll.status() == StatusCode::OK && !poll.headers().contains_key("set-cookie"));
+    ensure!(expiry().await? == before);
+    let renewed = web(session, cookie).await?;
+    ensure!(renewed.headers()["set-cookie"].to_str()?.contains("Max-Age=600"));
+    let after = expiry().await?;
+    ensure!(after > before);
+    ensure!(web(session, cookie).await?.status() == StatusCode::OK && expiry().await? == after);
+    let logout = web("/api/v1/admin/session/logout", cookie).await?;
+    ensure!(logout.status() == StatusCode::NO_CONTENT && logout.headers()["set-cookie"].to_str()?.contains("Max-Age=0"));
+    ensure!(web(session, cookie).await?.status() == StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires AIDESK_TEST_DATABASE_URL with CREATE/DROP DATABASE permissions"]
+async fn admin_cookie_restores_renews_only_on_activity_and_revokes() -> Result<()> {
+    common::with_database(web_session_flow).await
 }

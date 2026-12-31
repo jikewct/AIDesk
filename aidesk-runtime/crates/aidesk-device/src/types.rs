@@ -88,6 +88,13 @@ pub(crate) struct LoginResponse {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct HeartbeatResponse {
+    #[serde(flatten)]
+    pub device: Device,
+    pub session_expires_in: Option<u32>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Challenge {
     #[serde(default)]
     pub account_presence: bool,

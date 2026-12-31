@@ -59,7 +59,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Host shutdown failed." }
         return
     }
-    if (!$env:AIDESK_SERVER_URL) { $env:AIDESK_SERVER_URL = 'http://47.122.109.66:8080' }
+    if (!$env:AIDESK_SERVER_URL) { $env:AIDESK_SERVER_URL = 'https://47.122.109.66' }
     if (Test-AIDeskHost) {
         Write-Host "Reusing Host: $env:AIDESK_DATA_DIR"
     } else {

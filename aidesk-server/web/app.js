@@ -1,7 +1,7 @@
 "use strict";
 
 const el = id => document.getElementById(id);
-let token = null;
+let signedIn = false;
 let view = "users";
 let userFilter = null;
 let cursor = null;
@@ -14,7 +14,7 @@ function message(text = "") { el("status").textContent = text; }
 
 function reset() {
   generation += 1;
-  token = null;
+  signedIn = false;
   busy = false;
   userFilter = null;
   cursor = nextCursor = null;
@@ -28,18 +28,19 @@ function reset() {
   el("admin-name").textContent = "";
 }
 
-async function api(path, { method = "GET", body, credential = token } = {}) {
-  const headers = { Accept: "application/json" };
-  if (credential) headers.Authorization = `Bearer ${credential}`;
+async function api(path, { method = "GET", body, restoring = false } = {}) {
+  const requestGeneration = generation;
+  const headers = { Accept: "application/json", "X-AIDesk-Admin": "1" };
   if (body) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method, headers, body: body ? JSON.stringify(body) : undefined,
-    credentials: "omit", cache: "no-store", redirect: "error",
+    credentials: "same-origin", cache: "no-store", redirect: "error",
     signal: AbortSignal.timeout(15000)
   });
   if (response.status === 401 || response.status === 403) {
     // An old request must not clear a newer login.
-    if (credential === token) reset();
+    if (requestGeneration === generation) reset();
+    if (restoring && response.status === 401) return null;
     throw new Error(response.status === 403 ? "此账号没有管理员权限。" : "账号密码错误或会话已失效，请重新登录。");
   }
   if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}），请稍后重试。`);
@@ -136,8 +137,8 @@ function controls() {
   el("table-wrap").setAttribute("aria-busy", String(busy));
 }
 
-async function load() {
-  if (busy || !token) return;
+async function load(active = true) {
+  if (busy || !signedIn) return;
   busy = true;
   controls();
   message();
@@ -146,6 +147,12 @@ async function load() {
   if (cursor) query.set("after_id", cursor);
   if (view === "devices" && userFilter) query.set("user_id", userFilter.id);
   try {
+    // 只有用户主动查询才检查续期，设备列表的定时轮询只读数据。
+    if (active) {
+      const user = await api("/api/v1/admin/session", { method: "POST" });
+      if (generation !== requestGeneration) return;
+      el("admin-name").textContent = user.username;
+    }
     const data = await api(`/api/v1/admin/${view}?${query}`);
     if (requestGeneration === generation) render(data);
   } catch (error) {
@@ -156,13 +163,13 @@ async function load() {
       el("page-info").textContent = "加载失败，可刷新重试";
       nextCursor = null;
       message(error.message);
-    } else if (!token) message(error.message);
+    } else if (!signedIn) message(error.message);
   } finally {
     if (requestGeneration === generation) { busy = false; controls(); }
   }
 }
 
-function selectView(nextView, filter = null) {
+function selectView(nextView, filter = null, active = true) {
   if (busy) return;
   view = nextView;
   userFilter = filter;
@@ -175,7 +182,31 @@ function selectView(nextView, filter = null) {
     el(`${name}-tab`).classList.toggle("active", view === name);
     el(`${name}-tab`).setAttribute("aria-pressed", String(view === name));
   }
-  void load();
+  void load(active);
+}
+
+function showConsole(user) {
+  generation += 1;
+  signedIn = true;
+  el("admin-name").textContent = user.username;
+  el("login-panel").hidden = true;
+  el("console").hidden = false;
+  el("account").hidden = false;
+  selectView("users", null, false);
+}
+
+async function restore() {
+  reset();
+  el("login-panel").hidden = true;
+  message();
+  const current = generation;
+  try {
+    const user = await api("/api/v1/admin/session", { method: "POST", restoring: true });
+    if (user && generation === current) showConsole(user);
+  } catch (error) {
+    el("login-panel").hidden = false;
+    message(error.message);
+  }
 }
 
 el("login-form").addEventListener("submit", async event => {
@@ -185,27 +216,22 @@ el("login-form").addEventListener("submit", async event => {
   const password = el("password").value;
   el("password").value = "";
   try {
-    const session = await api("/api/v1/admin/login", {
-      method: "POST", credential: null,
-      body: { username: el("username").value, password }
+    const user = await api("/api/v1/admin/session/login", {
+      method: "POST", body: { username: el("username").value, password }
     });
-    generation += 1;
-    token = session.access_token;
-    el("admin-name").textContent = session.user.username;
-    el("login-panel").hidden = true;
-    el("console").hidden = false;
-    el("account").hidden = false;
-    selectView("users");
+    showConsole(user);
   } catch (error) { message(error.message); }
   finally { el("login-button").disabled = false; }
 });
 
 el("logout").addEventListener("click", async () => {
-  const credential = token;
-  reset();
-  message();
-  try { await api("/api/v1/auth/logout", { method: "POST", credential }); }
-  catch (error) { message(`本页已退出；服务端撤销未确认：${error.message}`); }
+  el("logout").disabled = true;
+  try {
+    await api("/api/v1/admin/session/logout", { method: "POST" });
+    reset();
+    message();
+  } catch (error) { message(`退出未确认，请重试：${error.message}`); }
+  finally { el("logout").disabled = false; }
 });
 el("users-tab").addEventListener("click", () => selectView("users"));
 el("devices-tab").addEventListener("click", () => selectView("devices"));
@@ -219,9 +245,12 @@ el("next").addEventListener("click", () => {
   if (busy || !nextCursor) return;
   cursor = nextCursor; pageNumber += 1; void load();
 });
-// A page restored from the browser back/forward cache must require a fresh login.
-window.addEventListener("pageshow", event => { if (event.persisted) reset(); });
-// Poll only a visible device view; no background requests after logout.
+if (window.isSecureContext) {
+  window.addEventListener("pageshow", event => { if (event.persisted) void restore(); });
+  void restore();
+} else {
+  message("管理后台需要安全连接，请使用 HTTPS 或通过本机 localhost 访问。");
+}
 setInterval(() => {
-  if (token && view === "devices" && !document.hidden && !busy) void load();
+  if (signedIn && view === "devices" && !document.hidden && !busy) void load(false);
 }, 30000);

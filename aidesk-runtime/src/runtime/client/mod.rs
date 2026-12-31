@@ -95,44 +95,22 @@ impl RuntimeClient {
     /// 在阻塞线程中从数据目录发现并核验已有 Host，连接失败不会启动新实例。
     pub async fn connect_to_local_host(data_dir: Option<&Path>) -> Result<Self> {
         let data_dir = aidesk_device::resolve_data_dir(data_dir)?;
-        tokio::task::spawn_blocking(move || {
-            Self::connect_using_device_key_path(data_dir.join("device.key"))
-        })
-        .await?
+        tokio::task::spawn_blocking(move || Self::connect_using_device_key_path(data_dir.join("device.key"))).await?
     }
 
     /// 对照 IPC 描述文件、运行信息和设备身份，确认端点及密钥路径属于同一实例。
     pub fn connect_using_device_key_path(device_key_path: PathBuf) -> Result<Self> {
         let device_key_path = std::path::absolute(device_key_path)?;
         let ipc_client = ipc::Client::load_connection_info_from_descriptor(&device_key_path)?;
-        let runtime_info: RuntimeInfo = serde_json::from_value(send_ipc_request_and_validate_response(
-            &ipc_client,
-            "runtime.info",
-            json!({}),
-        )?)?;
-        ensure!(
-            runtime_info.endpoint_id == ipc_client.endpoint_id(),
-            "Runtime identity mismatch"
-        );
-        let device_identity: LocalDeviceInfo = serde_json::from_value(
-            send_ipc_request_and_validate_response(&ipc_client, "device.identity", json!({}))?,
-        )?;
-        ensure!(
-            device_identity.endpoint_id == ipc_client.endpoint_id(),
-            "Runtime identity mismatch"
-        );
+        let runtime_info: RuntimeInfo = serde_json::from_value(send_ipc_request_and_validate_response(&ipc_client, "runtime.info", json!({}))?)?;
+        ensure!(runtime_info.endpoint_id == ipc_client.endpoint_id(), "Runtime identity mismatch");
+        let device_identity: LocalDeviceInfo =
+            serde_json::from_value(send_ipc_request_and_validate_response(&ipc_client, "device.identity", json!({}))?)?;
+        ensure!(device_identity.endpoint_id == ipc_client.endpoint_id(), "Runtime identity mismatch");
         // 比较规范路径即可验证目录，无需读取密钥内容。
-        ensure!(
-            std::fs::canonicalize(&device_identity.key_path)? == std::fs::canonicalize(&device_key_path)?,
-            "Runtime data directory mismatch"
-        );
-        let origin = runtime_info.server_origin;
-        Ok(Self {
-            ipc_client,
-            connections: Default::default(),
-            identity: device_identity,
-            origin,
-        })
+        ensure!(std::fs::canonicalize(&device_identity.key_path)? == std::fs::canonicalize(&device_key_path)?, "Runtime data directory mismatch");
+        let origin: String = runtime_info.server_origin;
+        Ok(Self { ipc_client, connections: Default::default(), identity: device_identity, origin })
     }
 
     pub fn identity(&self) -> &LocalDeviceInfo {
@@ -169,41 +147,21 @@ impl RuntimeClient {
     }
 
     /// 执行一次普通 JSON 请求并解码业务结果。AI 长连接另由 subscription 管理。
-    pub(crate) async fn send_json_request<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<T> {
+    pub(crate) async fn send_json_request<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
         let ipc_client = self.ipc_client.clone();
         let method = method.to_owned();
         // 连接中断时写操作可能已提交，不能自动重发。
-        let value = tokio::task::spawn_blocking(move || {
-            send_ipc_request_and_validate_response(&ipc_client, &method, params)
-        })
-        .await??;
+        let value = tokio::task::spawn_blocking(move || send_ipc_request_and_validate_response(&ipc_client, &method, params)).await??;
         Ok(serde_json::from_value(value)?)
     }
 }
 
 /// 生成请求 ID 并核对响应版本和 ID，确保只接受结果或错误中的一种。
-fn send_ipc_request_and_validate_response(
-    ipc_client: &ipc::Client,
-    method: &str,
-    params: Value,
-) -> Result<Value> {
-    let id = format!(
-        "cli-{}-{}",
-        std::process::id(),
-        REQUEST_ID.fetch_add(1, Ordering::Relaxed)
-    );
-    let response =
-        ipc_client.request(&json!({"version":1,"id":id,"method":method,"params":params}).to_string())?;
-    let response: Value =
-        serde_json::from_str(&response).context("invalid Runtime API response")?;
-    ensure!(
-        response["version"] == 1 && response["id"] == id,
-        "Runtime API version or request ID mismatch"
-    );
+fn send_ipc_request_and_validate_response(ipc_client: &ipc::Client, method: &str, params: Value) -> Result<Value> {
+    let id = format!("cli-{}-{}", std::process::id(), REQUEST_ID.fetch_add(1, Ordering::Relaxed));
+    let response = ipc_client.request(&json!({"version":1,"id":id,"method":method,"params":params}).to_string())?;
+    let response: Value = serde_json::from_str(&response).context("invalid Runtime API response")?;
+    ensure!(response["version"] == 1 && response["id"] == id, "Runtime API version or request ID mismatch");
     match (response.get("result"), response.get("error")) {
         (Some(result), None) => Ok(result.clone()),
         (None, Some(error)) => Err(serde_json::from_value::<RemoteError>(error.clone())?.into()),

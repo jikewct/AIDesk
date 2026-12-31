@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Device, Session, StorageError, User,
-    types::{Challenge, LoginResponse},
+    types::{Challenge, HeartbeatResponse, LoginResponse},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -292,7 +292,7 @@ impl AuthClient {
         code: &str,
         identity: &DeviceIdentity,
     ) -> Result<Device, Error> {
-        self.report_presence(code, identity, None).await
+        Ok(self.report_presence(code, identity, None).await?.device)
     }
 
     pub(crate) async fn report_presence(
@@ -300,7 +300,7 @@ impl AuthClient {
         code: &str,
         identity: &DeviceIdentity,
         session: Option<&Session>,
-    ) -> Result<Device, Error> {
+    ) -> Result<HeartbeatResponse, Error> {
         validate_code(code)?;
         let challenge: Challenge = self
             .send(
@@ -328,17 +328,22 @@ impl AuthClient {
             None
         };
         let result = self.send(Method::POST, &path, Some(body.clone()), session).await;
-        let device: Device = match result {
+        let mut reply: HeartbeatResponse = match result {
             Err(e) if session.is_some() && e.is_unauthorized() => {
-                self.send(Method::POST, &path, Some(body), None).await?
+                let device = self.send(Method::POST, &path, Some(body), None).await?;
+                HeartbeatResponse { device, session_expires_in: None }
             }
             other => other?,
         };
-        validate_device(&device)?;
+        if session.is_none() {
+            reply.session_expires_in = None;
+        }
+        let device = &reply.device;
+        validate_device(device)?;
         if device.device_code != code || device.endpoint_id != identity.endpoint_id() {
             return Err(Error::Protocol("heartbeat device identity mismatch"));
         }
-        Ok(device)
+        Ok(reply)
     }
 
     /// Read all account devices and reject duplicate or stalled pages.

@@ -38,6 +38,9 @@ pub(crate) fn routes() -> Router<AppState> {
             get(|| async { asset("text/css; charset=utf-8", include_str!("../web/style.css")) }),
         )
         .route("/api/v1/admin/login", post(login))
+        .route("/api/v1/admin/session/login", post(web_login))
+        .route("/api/v1/admin/session", post(web_session))
+        .route("/api/v1/admin/session/logout", post(web_logout))
         .route("/api/v1/admin/users", get(users))
         .route("/api/v1/admin/devices", get(devices))
 }
@@ -56,14 +59,87 @@ async fn login(
     State(state): State<AppState>,
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, ApiError> {
-    crate::login_for_role(state, body, true).await
+    crate::login_for_role(state, body, crate::LoginKind::AdminApi).await
 }
 
-async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let user = authenticated_user(state, &bearer(headers)?).await?;
+// 专用哈希域使网页 Cookie 无法作为设备 Bearer 凭证使用，反之亦然。
+pub(super) fn cookie_hash(token: &str) -> Vec<u8> {
+    crate::token_hash(&format!("admin-web:{token}"))
+}
+
+const COOKIE: &str = "__Host-aidesk-admin";
+
+fn validate_web_request(headers: &HeaderMap) -> Result<(), ApiError> {
+    // 浏览器跨源请求无法自行附加此头，服务端不开放跨域预检。
+    if !headers.get("x-aidesk-admin").is_some_and(|v| v == "1")
+        || headers.get("sec-fetch-site").is_some_and(|v| v != "same-origin")
+    {
+        return Err(ApiError::bad_request("same-origin admin request required"));
+    }
+    Ok(())
+}
+
+fn cookie_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let token = headers.get_all(header::COOKIE).iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|v| v.trim().split_once('='))
+        .find_map(|(name, value)| (name == COOKIE).then_some(value))
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok(token)
+}
+
+fn session_cookie(token: &str, seconds: u32) -> [(header::HeaderName, String); 1] {
+    [(header::SET_COOKIE, format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; HttpOnly; Secure; SameSite=Strict"))]
+}
+
+async fn web_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Credentials>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    validate_web_request(&headers)?;
+    let Json(session) = crate::login_for_role(state, body, crate::LoginKind::AdminWeb).await?;
+    Ok((session_cookie(&session.access_token, session.expires_in), Json(session.user)).into_response())
+}
+
+async fn web_session(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    validate_web_request(&headers)?;
+    let token = cookie_token(&headers)?;
+    let hash = cookie_hash(token);
+    let user = admin_user(&state, &hash).await?;
+    let mut tx = state.pool.begin().await?;
+    let remaining = state.sessions.renew(&mut tx, &hash, None).await?.ok_or_else(ApiError::unauthorized)?;
+    tx.commit().await?;
+    Ok((session_cookie(token, remaining), Json(crate::User::from(user))).into_response())
+}
+
+async fn web_logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    validate_web_request(&headers)?;
+    if let Ok(token) = cookie_token(&headers) {
+        crate::revoke_session(&state, &cookie_hash(token)).await?;
+    }
+    Ok((axum::http::StatusCode::NO_CONTENT, session_cookie("", 0)).into_response())
+}
+
+async fn admin_user(state: &AppState, hash: &[u8]) -> Result<crate::UserRow, ApiError> {
+    let user = authenticated_user(state, hash).await?;
     if user.role != "admin" {
         return Err(ApiError::forbidden());
     }
+    Ok(user)
+}
+
+async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let hash = if headers.contains_key(header::AUTHORIZATION) {
+        bearer(headers)?
+    } else {
+        let token = cookie_token(headers)?;
+        validate_web_request(headers)?;
+        cookie_hash(token)
+    };
+    admin_user(state, &hash).await?;
     Ok(())
 }
 

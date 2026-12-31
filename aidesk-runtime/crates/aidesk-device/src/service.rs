@@ -143,9 +143,12 @@ impl DeviceService {
             .filter(|s| valid_token(&s.access_token) && now().is_ok_and(|t| t < s.expires_at));
         let mut result = self.auth_client.report_presence(&device.device_code, &self.identity, session.as_ref()).await;
         match &mut result {
-            Ok(device) => {
-                device.is_current = true;
-                self.local_device = Some(device.clone());
+            Ok(reply) => {
+                reply.device.is_current = true;
+                self.local_device = Some(reply.device.clone());
+                if let (Some(stored), Some(seconds)) = (session, reply.session_expires_in) {
+                    self.sync_heartbeat_expiry(stored, seconds).await?;
+                }
             }
             Err(Error::Api { status: 404, .. }) => self.local_device = None,
             _ => {}
@@ -155,7 +158,26 @@ impl DeviceService {
             duration_ms = start.elapsed().as_millis() as u64,
             "device.heartbeat_request"
         );
-        result
+        result.map(|reply| reply.device)
+    }
+
+    async fn sync_heartbeat_expiry(&mut self, mut stored: Session, seconds: u32) -> Result<(), Error> {
+        let expires_at = now()? + u64::from(seconds);
+        // 忽略秒级取整和网络延迟，避免每次心跳重写凭据。
+        if expires_at <= stored.expires_at.saturating_add(2) {
+            return Ok(());
+        }
+        // 心跳期间可能已退出或更换账号。响应丢失时，下次心跳仍会返回剩余有效期。
+        let Some(current) = self.load_stored_session().await? else { return Ok(()) };
+        if current.access_token != stored.access_token || current.expires_at != stored.expires_at {
+            return Ok(());
+        }
+        stored.expires_at = expires_at;
+        self.save_stored_session(stored).await?;
+        if let Some(active) = self.session.as_mut().filter(|s| s.access_token == current.access_token) {
+            active.expires_at = expires_at;
+        }
+        Ok(())
     }
 
     async fn load_stored_session(&self) -> Result<Option<Session>, Error> {

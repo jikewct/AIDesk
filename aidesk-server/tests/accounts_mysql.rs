@@ -16,7 +16,7 @@ const PASSWORD: &str = "integration-test-password";
 async fn exercise(pool: MySqlPool, database_url: &str) -> Result<()> {
     migrate(&pool).await?;
     migrate(&pool).await?; // Repeated startup must not recreate tables.
-    let state = AppState::new(pool.clone(), 3600).await?;
+    let state = AppState::new(pool.clone(), common::session_policy()).await?;
     let app = router(state.clone());
 
     let (status, _) = post(
