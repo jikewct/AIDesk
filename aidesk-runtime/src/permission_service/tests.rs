@@ -29,6 +29,7 @@ fn every_action_uses_live_membership_without_a_grant_cache() {
         SessionCreate,
         SessionUpdate,
         SessionDelete,
+        AiAccountRead,
         AiHistory,
         AiExecute,
         AiCancel,
@@ -64,4 +65,11 @@ fn every_action_uses_live_membership_without_a_grant_cache() {
             }
         }
     }
+}
+#[test]
+fn provider_account_management_is_local_even_for_a_trusted_peer() {
+    let service = PermissionService::new(|_| true);
+    assert!(service.check(PermissionRequest::new(&Subject::Local, Permission::AiAccountManage)));
+    assert!(!service.check(PermissionRequest::new(&Subject::Remote("trusted"), Permission::AiAccountManage)));
+    assert!(service.check(PermissionRequest::new(&Subject::Remote("trusted"), Permission::AiAccountRead)));
 }

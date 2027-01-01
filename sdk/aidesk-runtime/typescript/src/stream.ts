@@ -23,7 +23,10 @@ class Channel {
     onClose: () => void,
     private diagnostic?: Reporter
   ) {
-    const socket = (this.socket = createConnection({ host: host.host, port: host.port }))
+    const socket = (this.socket = createConnection({
+      host: host.host,
+      port: host.port
+    }))
     let last = Date.now()
     const tick = setInterval(() => {
       if (Date.now() - last > 45000) socket.destroy()
@@ -187,7 +190,7 @@ export class AIConnection {
         'ai.connect',
         {
           protocol: 2,
-          features: [...base, 'list_watch'],
+          features: [...base, 'list_watch', 'provider_accounts'],
           ...this.route,
           ...(this.route.device_code && this.endpoint
             ? { expected_endpoint_id: this.endpoint }
@@ -232,7 +235,8 @@ export class AIConnection {
     params: Record<string, unknown>,
     receive: Listener,
     error: (e: Error) => void,
-    list = false
+    list = false,
+    method = list ? 'ai.session.list' : 'ai.session.subscribe'
   ) {
     let generation = 0,
       stopped = false,
@@ -259,69 +263,68 @@ export class AIConnection {
         if (stopped || generation !== epoch) return
         const args = list
           ? { ...params, watch: true }
-          : { ...params, resume_cursor: force ? undefined : cursor, force_reset: force }
-        await channel.rpc(
-          list ? 'ai.session.list' : 'ai.session.subscribe',
-          args,
-          undefined,
-          (initial) => {
-            const id = initial.subscription_id
-            check(typeof id === 'string')
-            if (stopped || generation !== epoch) {
-              void channel.drop(id)
+          : {
+              ...params,
+              resume_cursor: force ? undefined : cursor,
+              force_reset: force
+            }
+        await channel.rpc(method, args, undefined, (initial) => {
+          const id = initial.subscription_id
+          check(typeof id === 'string')
+          if (stopped || generation !== epoch) {
+            void channel.drop(id)
+            return
+          }
+          release()
+          active = { channel, id }
+          if (!list) {
+            check(typeof initial.cursor === 'string')
+            check(
+              initial.mode === 'resume'
+                ? initial.cursor === cursor
+                : initial.snapshot?.sync_cursor === initial.cursor
+            )
+            cursor = initial.cursor
+          }
+          channel.feeds.set(id, (msg) => {
+            if (stopped || generation !== epoch) return
+            if (!msg) {
+              active = undefined
+              timer = setTimeout(() => void attach(), 750)
               return
             }
-            release()
-            active = { channel, id }
-            if (!list) {
-              check(typeof initial.cursor === 'string')
-              check(
-                initial.mode === 'resume'
-                  ? initial.cursor === cursor
-                  : initial.snapshot?.sync_cursor === initial.cursor
-              )
-              cursor = initial.cursor
-            }
-            channel.feeds.set(id, (msg) => {
-              if (stopped || generation !== epoch) return
-              if (!msg) {
-                active = undefined
-                timer = setTimeout(() => void attach(), 750)
-                return
-              }
-              if (msg.kind === 'error' || msg.kind === 'end') {
-                stop()
-                error(
-                  new RuntimeError(
-                    msg.data.code ?? 'disconnected',
-                    msg.data.message ?? 'Subscription ended'
-                  )
+            if (msg.kind === 'error' || msg.kind === 'end') {
+              stop()
+              error(
+                new RuntimeError(
+                  msg.data.code ?? 'disconnected',
+                  msg.data.message ?? 'Subscription ended'
                 )
+              )
+              return
+            }
+            if (msg.kind === 'batch') {
+              if (msg.cursor === cursor) return
+              if (msg.from_cursor !== cursor || !Array.isArray(msg.data?.changes)) {
+                void attach(true)
                 return
               }
-              if (msg.kind === 'batch') {
-                if (msg.cursor === cursor) return
-                if (msg.from_cursor !== cursor || !Array.isArray(msg.data?.changes)) {
-                  void attach(true)
-                  return
-                }
+            }
+            if (!list) {
+              if (
+                typeof msg.cursor !== 'string' ||
+                (msg.kind !== 'batch' &&
+                  (msg.kind !== 'reset' || msg.data?.snapshot?.sync_cursor !== msg.cursor))
+              ) {
+                void attach(true)
+                return
               }
-              if (!list) {
-                if (
-                  typeof msg.cursor !== 'string' ||
-                  (msg.kind !== 'batch' &&
-                    (msg.kind !== 'reset' || msg.data?.snapshot?.sync_cursor !== msg.cursor))
-                ) {
-                  void attach(true)
-                  return
-                }
-                cursor = msg.cursor
-              }
-              receive(msg)
-            })
-            receive(initial)
-          }
-        )
+              cursor = msg.cursor
+            }
+            receive(msg)
+          })
+          receive(initial)
+        })
       } catch (e) {
         if (stopped || epoch !== generation) return
         if (

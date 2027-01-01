@@ -1,6 +1,6 @@
 mod file;
 use crate::Session;
-pub use file::{FileSessionStore, private_temp_file};
+pub use file::{FileSessionStore, prepare_private_directory, private_temp_file};
 use std::{collections::HashMap, sync::Mutex};
 
 fn scope_key(scope: &str) -> String {

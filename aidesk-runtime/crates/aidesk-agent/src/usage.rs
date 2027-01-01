@@ -4,10 +4,10 @@ use std::path::Path;
 
 impl Pool {
     // 与模型探测复用同一个按调用方隔离的进程，不创建会话、不发送提示词。
-    pub async fn usage(&self, kind: Provider, path: &Path, remote: &Peer) -> Result<ProviderUsage> {
+    pub async fn usage(&self, kind: Provider, path: &Path, remote: &Peer, account: &provider::AccountRuntime) -> Result<ProviderUsage> {
         match kind {
             Provider::Codex => {
-                let io = self.get(path, remote, None).await?;
+                let io = self.get(path, remote, None, account).await?;
                 let identity = io.call("account/read", json!({"refreshToken":false})).await?;
                 if identity["account"].is_null() {
                     return Err(error("provider_auth_required"));

@@ -178,7 +178,8 @@
       "id": "hello",
       "method": "ai.connect",
       "params": {
-        "protocol": 2
+        "protocol": 2,
+        "features": ["snapshot", "batch", "reset", "list_watch", "provider_accounts"]
       }
     },
     "response": {
@@ -188,6 +189,17 @@
         "protocol": 2,
         "endpoint_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "methods": [
+          "ai.account.list",
+          "ai.account.get",
+          "ai.account.usage.get",
+          "ai.account.default.set",
+          "ai.account.login.start",
+          "ai.account.login.get",
+          "ai.account.login.cancel",
+          "ai.account.login.confirm",
+          "ai.account.rename",
+          "ai.account.logout",
+          "ai.account.remove",
           "ai.provider.list",
           "ai.provider.get",
           "ai.usage.get",
@@ -209,7 +221,9 @@
         "features": [
           "snapshot",
           "batch",
-          "reset"
+          "reset",
+          "provider_accounts",
+          "list_watch"
         ],
         "limits": {
           "max_request_bytes": 65536,

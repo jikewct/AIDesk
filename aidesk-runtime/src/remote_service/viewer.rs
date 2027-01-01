@@ -21,6 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 #[derive(Default)]
 pub struct ViewOptions {
+    pub viewer_log: Option<tracing::level_filters::LevelFilter>,
     pub view_only: bool,
     pub addr: Vec<SocketAddr>,
     pub no_public: bool,
@@ -45,6 +46,9 @@ impl ViewOptions {
             // 设备码仅用于会话日志，按字符串传递以保留前导零。
             format!("--device-code={device_code}").into(),
         ];
+        if let Some(level) = self.viewer_log {
+            args.push(format!("--viewer-log={level}").into());
+        }
         for addr in self.addr {
             args.extend(["--addr".into(), addr.to_string().into()]);
         }

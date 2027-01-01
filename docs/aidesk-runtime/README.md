@@ -3,6 +3,8 @@
 Host、账号设备、项目、AI 和远控命令的执行路径见[总体架构与命令调用链](runtime-command-architecture.md)。
 以下命令从仓库根目录执行。
 
+远程桌面开发与排障见 [Viewer 连接流程与调试指南](viewer.md)，可从不同入口的流程图跳到对应源码。
+
 后台 Host 日志目录、级别配置和跨端排查步骤见[结构化日志与调用追踪](logging.md)。
 
 供 AIDesk 使用的账号和设备本地接口见 [Runtime IPC 协议](../protocols/aidesk-runtime/ipc/README.md)。

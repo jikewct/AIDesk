@@ -52,6 +52,17 @@ declare_methods!(IPC_METHODS, ipc_permission, {
 });
 
 declare_methods!(AI_METHODS, ai_permission, {
+    "ai.account.list" => AiAccountRead,
+    "ai.account.get" => AiAccountRead,
+    "ai.account.usage.get" => AiAccountRead,
+    "ai.account.default.set" => AiAccountManage,
+    "ai.account.login.start" => AiAccountManage,
+    "ai.account.login.get" => AiAccountManage,
+    "ai.account.login.cancel" => AiAccountManage,
+    "ai.account.login.confirm" => AiAccountManage,
+    "ai.account.rename" => AiAccountManage,
+    "ai.account.logout" => AiAccountManage,
+    "ai.account.remove" => AiAccountManage,
     "ai.provider.list" => AiHistory,
     "ai.provider.get" => AiHistory,
     "ai.usage.get" => AiHistory,

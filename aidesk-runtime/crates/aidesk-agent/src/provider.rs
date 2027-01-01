@@ -14,8 +14,38 @@ use tokio::{
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
+/// 身份只在子进程环境中选择；租约阻止认证变化与执行交错。
+#[derive(Clone, Debug, Default, Hash, Eq, PartialEq)]
+pub struct AccountRuntime {
+    pub home: Option<PathBuf>,
+    pub generation: u64,
+}
+impl AccountRuntime {
+    pub fn configure(&self, cmd: &mut tokio::process::Command) {
+        if let Some(home) = &self.home {
+            cmd.env("CODEX_HOME", home);
+            for key in [
+                "CODEX_ACCESS_TOKEN",
+                "CODEX_API_KEY",
+                "OPENAI_API_KEY",
+                "CODEX_SQLITE_HOME",
+                "OPENAI_FEDERATION_RULE_ID",
+                "OPENAI_IDENTITY_TOKEN_FILE",
+            ] {
+                cmd.env_remove(key);
+            }
+        }
+    }
+}
+pub struct AccountLease {
+    pub selection: aidesk_types::AccountSelection,
+    pub runtime: AccountRuntime,
+    pub guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
+
 pub struct Input {
     pub pool: Arc<codex_pool::Pool>,
+    pub account: AccountRuntime,
     pub remote: Peer,
     pub kind: Provider,
     pub executable: PathBuf,

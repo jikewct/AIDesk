@@ -8,7 +8,7 @@
 | 应用指南 | [桌面端](aidesk-desktop/README.md)、[Runtime](aidesk-runtime/README.md)、[Server](aidesk-server/README.md)、[Relay](aidesk-relay/README.md) |
 | Runtime 开发 | [项目结构优化方案](项目结构优化方案.md)、 [设计说明](aidesk-runtime/runtime-design.md)、[Windows CLI](aidesk-runtime/windows.md)、[TypeScript SDK](aidesk-runtime/typescript-sdk.md)、[设备客户端](aidesk-runtime/device-client.md) |
 | 设备和远控 | [设备服务](aidesk-runtime/device-service.md)、[命令调用链](aidesk-runtime/runtime-command-architecture.md)、[桌面会话桥接](aidesk-runtime/session-bridge.md) |
-| 项目与 AI | [项目服务](aidesk-runtime/project-service.md)、[AI 服务现状](aidesk-runtime/ai-service.md)、[AI 服务 V2 草案](aidesk-runtime/ai-service/README.md) |
+| 项目与 AI | [项目服务](aidesk-runtime/project-service.md)、[AI 服务现状](aidesk-runtime/ai-service.md)、[AI 服务 V2 草案](aidesk-runtime/ai-service/README.md)、[Codex 多账户管理方案](aidesk-runtime/ai-service/multi-account-management.md) |
 | 账号服务 | [网页后台](aidesk-server/admin.md)、[账号 API](protocols/aidesk-server/http/accounts.md)、[设备 API](protocols/aidesk-server/http/devices.md)、[管理 API](protocols/aidesk-server/http/admin.md) |
 | 部署与发布 | [服务端部署](aidesk-server/deployment.md)、[仓库发布脚本](publishing.md) |
 

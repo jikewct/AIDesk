@@ -15,6 +15,7 @@ const session: AISession = {
   session_id: 's',
   project_id: 'p',
   provider: 'codex',
+  account: { kind: 'system' },
   title: '',
   state: 'running',
   last_seq: 1,

@@ -242,3 +242,7 @@ def call(data_dir, expected_endpoint, method, params=None):
 控制请求复用 `aidesk/project/1`，前缀为 ASCII `file.transfer/1` 和换行，后接 Start、Get 或 Cancel 的 JSON。源端由连接确定，不接收二次源端路由。控制端和源端均从已验证账号目录解析设备，任务所有者取自 QUIC 连接。源端用独立的 `rc/term/1` Put 流向目标发送数据，沿用连接池直连和中继回退。账号撤权终止传输。
 
 状态依次为 queued、preparing、connecting、transferring、completed，取消经历 cancelling、cancelled，失败为 failed。统计完成前 totalBytes 和 totalFiles 为空，transferredBytes 与 completedFiles 按发送帧累计，完成时用接收端回执确认。startedAt 和 finishedAt 使用 Unix 毫秒时间。connection 取 direct、relay 或 unknown。终态仅保存在源 Host 内存，下次启动任务时清理超过一小时的记录。源端重启后任务丢失，重试应换新 UUID。Desktop 完成目标校验与提交后才对用户报告成功。
+
+### Codex 提供方账户扩展
+
+AI protocol 2 新增 `provider_accounts` 协商特性及 11 个 `ai.account.*` 方法，详见[账户接口](../../../aidesk-runtime/ai-service/accounts.md)。这些方法只在 AI 流调用；外层 IPC 仍为 version 1。登录任务和账户变更可通过独立快照订阅观察，凭据不通过 IPC 返回。

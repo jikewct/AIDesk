@@ -1,6 +1,7 @@
+import { observeAccounts, refreshAccounts } from '../../store/provider-accounts'
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
-import type { AIProvider, ProviderUsage, UsageWindow } from '@aidesk/runtime-sdk'
+import type { AIProvider, ProviderUsage, UsageWindow, AccountSelection } from '@aidesk/runtime-sdk'
 import { canOpenTerminal, type Machine, type ProjectOwner } from '../../../../shared/api'
 import { useDesk } from '../../store/workspace'
 import { projectError } from '../../store/projects'
@@ -41,15 +42,49 @@ export function countdown(w: UsageWindow, now: number) {
   )
 }
 
-export function useUsage(machine: Machine, provider: AIProvider) {
+export function useUsage(
+  machine: Machine,
+  provider: AIProvider,
+  account?: AccountSelection,
+  accountGeneration?: number,
+  visible = true
+) {
   const scope = useDesk((s) => (machine.id === 'local' ? undefined : s.account?.scope))
   const endpointId = machine.endpointId
   const online = canOpenTerminal(machine) && !!endpointId && (machine.id === 'local' || !!scope)
-  const key = JSON.stringify([scope, machine.id, endpointId, provider])
+  const [defaultAccount, setDefaultAccount] = useState<AccountSelection>()
+  const [defaultGeneration, setDefaultGeneration] = useState<number>()
+  const [resolved, setResolved] = useState(false)
+  const accountKey = JSON.stringify(account)
+  useEffect(() => {
+    setResolved(false)
+    setDefaultAccount(undefined)
+    setDefaultGeneration(undefined)
+    if (account || provider !== 'codex' || !endpointId || !online) {
+      setResolved(true)
+      return
+    }
+    const owner: ProjectOwner = { machineId: machine.id, endpointId, scope }
+    return observeAccounts(owner, (list) => {
+      if (list) {
+        const selected = list.default_account
+        setDefaultAccount(selected)
+        setDefaultGeneration(
+          selected.kind === 'managed'
+            ? list.accounts.find((a) => a.id === selected.account_id)?.auth_generation
+            : undefined
+        )
+      }
+      setResolved(true)
+    })
+  }, [scope, machine.id, endpointId, provider, online, accountKey])
+  const selection = account ?? defaultAccount
+  const generation = account ? accountGeneration : defaultGeneration
+  const key = JSON.stringify([scope, machine.id, endpointId, provider, selection, generation])
   const entry = useCache((s) => s[key])
   const [now, tick] = useState(Date.now)
   async function refresh(force = true) {
-    if (!endpointId || !online) return
+    if (!endpointId || !online || (!account && !resolved)) return
     const last = useCache.getState()[key]
     const time = Date.now()
     if (last?.loading) return
@@ -62,7 +97,7 @@ export function useUsage(machine: Machine, provider: AIProvider) {
     const owner: ProjectOwner = { machineId: machine.id, endpointId, scope }
     let next: Entry
     try {
-      const data = await window.desk.ai.usage(owner, provider)
+      const data = await window.desk.ai.usage(owner, provider, selection)
       next = { data, updated: Date.now() }
     } catch (e) {
       next = { ...last, loading: false, error: projectError(e) }
@@ -71,6 +106,7 @@ export function useUsage(machine: Machine, provider: AIProvider) {
       useCache.setState({ [key]: { ...next, checked: Date.now() } })
   }
   useEffect(() => {
+    if (!visible) return
     const update = () => {
       tick(Date.now())
       void refresh(false)
@@ -78,6 +114,16 @@ export function useUsage(machine: Machine, provider: AIProvider) {
     update()
     const timer = setInterval(update, 15000)
     return () => clearInterval(timer)
-  }, [key, online])
-  return { ...entry, now, online, refresh, error: online ? entry?.error : machine.offlineReason ?? '设备离线' }
+  }, [key, online, resolved, visible])
+  return {
+    ...entry,
+    now,
+    online,
+    refresh,
+    refreshManually() {
+      if (endpointId) refreshAccounts({ machineId: machine.id, endpointId, scope })
+      void refresh()
+    },
+    error: online ? entry?.error : (machine.offlineReason ?? '设备离线')
+  }
 }

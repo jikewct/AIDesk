@@ -14,6 +14,6 @@ pub use service::{DeviceService, HostDeviceCodeError, LoginResult};
 ))]
 pub use storage::KeyringSessionStore;
 pub use storage::{
-    FileSessionStore, MemorySessionStore, SessionStore, StorageError, private_temp_file,
+    FileSessionStore, MemorySessionStore, SessionStore, StorageError, prepare_private_directory, private_temp_file,
 };
 pub use types::{Device, DeviceExtensions, LocalDeviceInfo, Session, User};

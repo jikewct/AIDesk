@@ -69,6 +69,14 @@ async function main() {
       })
       return
     }
+    await page.getByTitle('设置', { exact: true }).click()
+    await page.getByRole('button', { name: 'AI 提供商', exact: true }).click()
+    const accountPane = page.locator('.provider-accounts')
+    await accountPane.getByText('系统默认', { exact: true }).waitFor()
+    await page.waitForFunction(() => !document.querySelector('.provider-accounts button')?.disabled)
+    assert.equal(await accountPane.getByRole('alert').count(), 0)
+    if (process.env.AIDESK_TEST_MANAGED_CODEX === '1') await require('./provider-accounts.cjs')({ page, client })
+    await page.getByTitle('关闭设置').click()
     const { endpointId } = await client.runtime.info()
     const context = { machineId: 'local', endpointId, projectId: first.id }
     await page.evaluate(async (root) => {

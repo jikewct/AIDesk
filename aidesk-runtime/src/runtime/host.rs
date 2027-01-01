@@ -153,10 +153,12 @@ impl HostServices {
     }
 
     async fn drain_requests(&self) {
+        self.runtime_api.provider_accounts.request_shutdown();
         self.runtime_api.ai_service.request_shutdown();
         // 写锁会等待已经取得读锁的项目请求完成，撤下入口后新请求无法继续。
         self.remote_project_api.write().await.take();
         self.runtime_api.file_transfers.shutdown().await;
+        self.runtime_api.provider_accounts.shutdown().await;
         self.runtime_api.ai_service.shutdown_and_wait_for_completion().await;
     }
 
@@ -221,6 +223,7 @@ impl Drop for HostServices {
     fn drop(&mut self) {
         // 启动或关闭 future 被取消时也要断开设备目录 → 节点 → 项目回调 → 设备目录的强引用环。
         // Drop 无法等待在途请求和节点停机，正常退出仍须调用 shutdown_runtime_host。
+        self.runtime_api.provider_accounts.request_shutdown();
         self.runtime_api.ai_service.request_shutdown();
         self.runtime_api.device_manager.set_peer_sync(None);
     }

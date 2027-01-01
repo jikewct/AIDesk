@@ -112,7 +112,7 @@ tokio::spawn(task.run(input).instrument(span));
 
 ### Codex：进程池跨轮复用
 
-Host 使用 `codex app-server` 的 stdin/stdout 交换 JSON-RPC。一轮完成后释放本轮事件路由和内部 tx/rx，池中仍持有进程实例，通常保留进程及管道供后续轮次使用。
+Host 使用 `codex app-server` 的 stdin/stdout 交换 JSON-RPC。实例按账户目录和认证代次隔离；账户通知独立于线程路由，账户使用租约覆盖轮次与模型/额度探测。重登和注销需取得独占租约，停止旧实例并等待退出。登录任务由 Host 持有，视图断线不取消；停机先取消登录和轮次，再等待子进程退出。一轮完成后释放本轮事件路由和内部 tx/rx，池中仍持有进程实例，通常保留进程及管道供后续轮次使用。
 
 以下情况会回收实例，释放管道并清理进程组：
 

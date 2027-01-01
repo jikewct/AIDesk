@@ -9,10 +9,7 @@ mod execution;
 pub(crate) use execution::SessionLease;
 type Result<T> = std::result::Result<T, ServiceError>;
 fn storage_error() -> ServiceError {
-    ServiceError::new(
-        "project_store_error",
-        "Cannot read or write the project index",
-    )
+    ServiceError::new("project_store_error", "Cannot read or write the project index")
 }
 fn invalid() -> ServiceError {
     ServiceError::new("invalid_params", "Invalid project parameters")
@@ -31,10 +28,11 @@ pub(crate) struct ProjectService {
 }
 impl ProjectService {
     pub(crate) fn new(store: ProjectStore) -> Self {
-        Self {
-            active: Default::default(),
-            store: Arc::new(store),
-        }
+        Self { active: Default::default(), store: Arc::new(store) }
+    }
+
+    pub(crate) fn storage(&self) -> Arc<ProjectStore> {
+        self.store.clone()
     }
 
     pub(crate) fn history(&self) -> aidesk_storage::history::Index {
@@ -59,6 +57,7 @@ impl ProjectService {
         title: Option<String>,
         provider: &str,
         config: aidesk_types::AiConfig,
+        account: Option<&aidesk_types::AccountSelection>,
     ) -> Result<AiSession> {
         Ok(self.store.create_configured(
             p,
@@ -66,6 +65,7 @@ impl ProjectService {
             Some(provider),
             config.model,
             config.reasoning_effort,
+            account,
         )?)
     }
     pub(crate) fn update_configured(
@@ -73,10 +73,9 @@ impl ProjectService {
         s: &str,
         title: Option<String>,
         config: &aidesk_types::AiConfig,
+        account: Option<&aidesk_types::AccountSelection>,
     ) -> Result<()> {
-        Ok(self
-            .store
-            .update_configured(s, title.map(label).transpose()?, config)?)
+        Ok(self.store.update_configured(s, title.map(label).transpose()?, config, account)?)
     }
     pub(crate) fn open(&self, path: String) -> Result<Project> {
         Ok(self.store.open(path)?)
@@ -99,11 +98,7 @@ impl ProjectService {
         }
         Ok(self.store.remove(id)?)
     }
-    pub(crate) fn create_session(
-        &self,
-        project: String,
-        title: Option<String>,
-    ) -> Result<AiSession> {
+    pub(crate) fn create_session(&self, project: String, title: Option<String>) -> Result<AiSession> {
         let title = label(title.unwrap_or_else(|| "新会话".into()))?;
         Ok(self.store.create_session(project, title)?)
     }
@@ -113,12 +108,7 @@ impl ProjectService {
     pub(crate) fn get_session(&self, project: String, session: String) -> Result<AiSession> {
         Ok(self.store.get_session(project, session)?)
     }
-    pub(crate) fn rename_session(
-        &self,
-        project: String,
-        session: String,
-        title: String,
-    ) -> Result<AiSession> {
+    pub(crate) fn rename_session(&self, project: String, session: String, title: String) -> Result<AiSession> {
         Ok(self.store.rename_session(project, session, label(title)?)?)
     }
     pub(crate) fn remove_session(&self, project: String, session: String) -> Result<()> {

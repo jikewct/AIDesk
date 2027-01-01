@@ -59,14 +59,25 @@ pub(super) fn connect(path: &Path) -> Result<Connection> {
             )?;
             tx.commit()?;
         }
-        2 => {}
+        2 | 3 => {}
         _ => return Err(storage_error()),
+    }
+    let current: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if current < 3 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE ai_sessions ADD COLUMN account TEXT;
+            UPDATE ai_sessions SET account='{\"kind\":\"system\"}' WHERE provider IS NOT NULL;
+            CREATE TABLE provider_account_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+            PRAGMA user_version=3;",
+        )?;
+        tx.commit()?;
     }
     db.execute_batch(include_str!("history.sql"))?;
     tracing::info!(
         previous_version = version,
-        schema_version = 2,
-        migrated = version < 2,
+        schema_version = 3,
+        migrated = version < 3,
         "storage.opened"
     );
     Ok(db)

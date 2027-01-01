@@ -22,6 +22,8 @@ pub enum Permission {
     SessionCreate,
     SessionUpdate,
     SessionDelete,
+    AiAccountRead,
+    AiAccountManage,
     AiHistory,
     AiExecute,
     AiCancel,
@@ -31,7 +33,19 @@ pub enum Permission {
     PermissionManage,
 }
 
+/// 提供方账户属于执行 Runtime，客户端只传业务引用。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountSelection {
+    #[default]
+    System,
+    Managed {
+        account_id: String,
+    },
+}
+
 pub struct SessionContext {
+    pub account: Option<AccountSelection>,
     pub root: String,
     pub provider: Option<String>,
     pub resume: Option<String>,
@@ -183,6 +197,10 @@ pub enum Activity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_generation: Option<u64>,
     pub v: u8,
     pub seq: u64,
     pub ts: u64,

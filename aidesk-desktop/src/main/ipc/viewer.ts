@@ -1,5 +1,9 @@
 import { log, machine, operation } from '../logging'
-import { ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { levels, type LogLevel } from '../config'
+import type { Register } from './handlers'
+import { ipcMain, shell, type BrowserWindow, type IpcMainEvent } from 'electron'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { startViewer } from '@aidesk/runtime-sdk'
@@ -38,8 +42,37 @@ export function bindViewers(
   win: BrowserWindow,
   executable: string,
   dataDir: string,
-  lookup: (owner: ProjectOwner) => string | undefined
+  register: Register,
+  lookup: (owner: ProjectOwner) => { name: string; code: string } | undefined
 ) {
+  // 只允许打开当前数据目录下的固定目录，不接受渲染进程提供的任意路径。
+  const directory = join(dataDir, 'logs', 'viewer')
+  const settingsPath = join(dataDir, 'desktop-viewer.json')
+  function initialLevel(): LogLevel {
+    try {
+      const saved = JSON.parse(readFileSync(settingsPath, 'utf8')).remoteDesktop?.logLevel
+      if (levels.includes(saved)) return saved
+    } catch {
+      // 首次启动或配置不可读时仍允许连接。
+    }
+    return levels.find((v) => v === process.env.RC_VIEWER_LOG?.toLowerCase()) ?? 'debug'
+  }
+  let logLevel = initialLevel()
+  register('viewer:log-settings', async (level?: LogLevel) => {
+    if (level !== undefined) {
+      if (!levels.includes(level)) throw Error('无效的远程桌面日志级别。')
+      const temp = settingsPath + '.tmp'
+      mkdirSync(dataDir, { recursive: true })
+      writeFileSync(temp, JSON.stringify({ remoteDesktop: { logLevel: level } }), { mode: 0o600 })
+      renameSync(temp, settingsPath)
+      logLevel = level
+    }
+    return { level: logLevel, directory }
+  })
+  register('viewer:open-log-directory', async () => {
+    mkdirSync(directory, { recursive: true })
+    if (await shell.openPath(directory)) throw Error('无法打开日志目录。')
+  })
   const active = new Map<
     string,
     {
@@ -62,12 +95,12 @@ export function bindViewers(
     if (event.senderFrame !== win.webContents.mainFrame || !owner?.endpointId)
       throw Error('无效的窗口请求。')
     const details = operation(machine(owner.machineId, owner.endpointId))
-    const name = lookup(owner)
-    if (!name) log('viewer.failed', { ...details(), error_code: 'unavailable' }, 'WARN')
-    if (!name) throw Error('设备已离线或账号已切换，请刷新设备列表。')
-    return open(owner.endpointId, name, false)
+    const device = lookup(owner)
+    if (!device) log('viewer.failed', { ...details(), error_code: 'unavailable' }, 'WARN')
+    if (!device) throw Error('设备已离线或账号已切换，请刷新设备列表。')
+    return open(owner.endpointId, device.name, false, device.code)
   })
-  async function open(id: string, name: string, temporary: boolean) {
+  async function open(id: string, name: string, temporary: boolean, deviceCode?: string) {
     if (win.isDestroyed()) throw Error('窗口已关闭。')
     const details = operation(machine(id, id))
     const existing = active.get(id)
@@ -98,7 +131,8 @@ export function bindViewers(
         if (state === 'closed' || state === 'failed') active.delete(id)
         publish(entry.update)
       },
-      temporary ? undefined : '1920x1080'
+      temporary ? undefined : '1920x1080',
+      { logLevel, deviceCode }
     )
     const update: ViewerUpdate = { id, state: 'connecting' }
     active.set(id, { viewer, update, details, temporary })

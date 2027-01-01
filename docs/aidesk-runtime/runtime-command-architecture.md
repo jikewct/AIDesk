@@ -234,6 +234,8 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 ### Viewer 连接流程
 
+详见 [Viewer 连接流程与调试指南](viewer.md)，包含入口分流、首拨、握手、重连和退出时的函数链接与断点。
+
 [查看器入口](../../third_party/remote-control/apps/remote-control/src/view/mod.rs)在拨号前准备设备身份、运行时和线路。各入口的资源来源如下。
 
 | 入口 | 身份与线路 | 运行时和端点 |

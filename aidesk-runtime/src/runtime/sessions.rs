@@ -18,18 +18,17 @@ impl Sessions for ProjectSessions {
         s: &str,
         title: Option<String>,
         config: &AiConfig,
+        account: Option<&aidesk_types::AccountSelection>,
     ) -> Result<(), ApiError> {
-        self.0.update_configured(s, title, config)
+        self.0.update_configured(s, title, config, account)
+    }
+    fn bind_account(&self, s: &str, account: &aidesk_types::AccountSelection) -> Result<(), ApiError> {
+        Ok(self.0.storage().set_session_account(s, account)?)
     }
     fn touch_session(&self, s: &str) -> Result<(), ApiError> {
         self.0.touch_session(s)
     }
-    fn acquire_session(
-        &self,
-        p: &str,
-        s: &str,
-        provider: &str,
-    ) -> Result<Arc<dyn SessionBinding>, ApiError> {
+    fn acquire_session(&self, p: &str, s: &str, provider: &str) -> Result<Arc<dyn SessionBinding>, ApiError> {
         Ok(Arc::new(self.0.acquire_session(p, s, provider)?))
     }
 }
@@ -58,9 +57,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ProjectStore::new(dir.path().join("projects.db"));
         let project = store.open(dir.path().to_str().unwrap().to_owned()).unwrap();
-        let session = store
-            .create_session(project.id.clone(), "test".into())
-            .unwrap();
+        let session = store.create_session(project.id.clone(), "test".into()).unwrap();
         let projects = Arc::new(ProjectService::new(store));
         let sessions = ProjectSessions(projects.clone());
         let acquire = || sessions.acquire_session(&project.id, &session.id, "codex");
@@ -75,14 +72,7 @@ mod tests {
         }
         worker.bind("resume-1").unwrap();
         assert_eq!(worker.bind("resume-2").unwrap_err().0, "resume_unavailable");
-        assert_eq!(
-            sessions
-                .context(&project.id, &session.id)
-                .unwrap()
-                .resume
-                .as_deref(),
-            Some("resume-1")
-        );
+        assert_eq!(sessions.context(&project.id, &session.id).unwrap().resume.as_deref(), Some("resume-1"));
         drop(worker);
         remove_session().unwrap();
         assert!(matches!(acquire(), Err(e) if e.code == "not_found"));

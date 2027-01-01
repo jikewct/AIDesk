@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RuntimeError } from './protocol.js'
 
+const viewerLevels = ['off', 'error', 'warn', 'info', 'debug', 'trace'] as const
+export type ViewerLogLevel = (typeof viewerLevels)[number]
 export type ViewerState = 'connecting' | 'connected' | 'paused' | 'closed' | 'failed'
 export type DesktopResolution = '1280x720' | '1600x900' | '1920x1080' | '2560x1440' | '3840x2160'
 
@@ -14,7 +16,8 @@ export function startViewer(
   endpoint: string,
   name: string,
   notify: (state: ViewerState, error?: string) => void,
-  desktopResolution?: DesktopResolution
+  desktopResolution?: DesktopResolution,
+  options: { logLevel?: ViewerLogLevel; deviceCode?: string } = {}
 ) {
   if (!/^[a-f0-9]{64}$/i.test(endpoint))
     throw new RuntimeError('invalid_params', '无效的设备身份。')
@@ -22,6 +25,16 @@ export function startViewer(
     throw new RuntimeError('invalid_params', '无效的桌面分辨率。')
   const args = ['__rc-view', '--managed', endpoint, '--key', join(dataDir, 'device.key'), '--name=' + name]
   if (desktopResolution) args.push('--desktop-resolution', desktopResolution)
+  if (options.logLevel !== undefined) {
+    if (!viewerLevels.includes(options.logLevel))
+      throw new RuntimeError('invalid_params', '无效的远程桌面日志级别。')
+    args.push('--viewer-log', options.logLevel)
+  }
+  if (options.deviceCode !== undefined) {
+    if (!/^[0-9]{10}$/.test(options.deviceCode))
+      throw new RuntimeError('invalid_params', '无效的设备码。')
+    args.push('--device-code', options.deviceCode)
+  }
   const child = spawn(
     executable,
     args,

@@ -3,11 +3,12 @@ mod activity;
 mod claude_code;
 mod codex;
 mod codex_pool;
-mod usage;
+pub mod login;
 mod process;
 pub mod provider;
+mod usage;
 use aidesk_types::{Activity, ModelInfo, Provider, ProviderInfo, SessionContext, TokenUsage};
-pub use codex_pool::Pool;
+pub use codex_pool::{AccountNotice, Pool};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -38,10 +39,11 @@ impl Pool {
         kind: Provider,
         path: &std::path::Path,
         remote: &Peer,
+        account: &provider::AccountRuntime,
     ) -> Result<(Vec<ModelInfo>, &'static str)> {
         match kind {
             Provider::Codex => {
-                let instance = self.get(path, remote, None).await?;
+                let instance = self.get(path, remote, None, account).await?;
                 Ok((codex::models(&instance).await?, "provider"))
             }
             Provider::ClaudeCode => Ok(claude_code::models(path).await),

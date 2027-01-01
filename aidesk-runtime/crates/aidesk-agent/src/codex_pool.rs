@@ -14,19 +14,34 @@ use tokio::{
 #[derive(Hash, Eq, PartialEq, Clone)]
 struct Key {
     executable: PathBuf,
+    account: provider::AccountRuntime,
     peer: Peer,
     remote_root: Option<PathBuf>,
 }
 
 type Entry = Arc<OnceCell<Arc<Instance>>>;
-#[derive(Default)]
+#[derive(Clone, Debug)]
+pub struct AccountNotice {
+    pub account: provider::AccountRuntime,
+    pub method: String,
+    pub params: Value,
+}
 pub struct Pool {
+    account_events: tokio::sync::broadcast::Sender<AccountNotice>,
     entries: Mutex<HashMap<Key, Entry>>,
     tasks: Mutex<tokio::task::JoinSet<()>>,
 }
+impl Default for Pool {
+    fn default() -> Self {
+        Self { account_events: tokio::sync::broadcast::channel(32).0, entries: Default::default(), tasks: Default::default() }
+    }
+}
 impl Pool {
-    pub(crate) async fn get(&self, exe: &Path, remote: &Peer, root: Option<&str>) -> Result<Arc<Instance>> {
-        let key = Key { executable: exe.into(), peer: remote.clone(), remote_root: remote.as_ref().and(root).map(PathBuf::from) };
+    pub fn account_events(&self) -> tokio::sync::broadcast::Receiver<AccountNotice> {
+        self.account_events.subscribe()
+    }
+    pub(crate) async fn get(&self, exe: &Path, remote: &Peer, root: Option<&str>, account: &provider::AccountRuntime) -> Result<Arc<Instance>> {
+        let key = Key { account: account.clone(), executable: exe.into(), peer: remote.clone(), remote_root: remote.as_ref().and(root).map(PathBuf::from) };
         let cell = {
             let mut entries = self.entries.lock().map_err(|_| failed())?;
             entries.retain(|_, cell| cell.get().map_or_else(|| Arc::strong_count(cell) > 1, |i| !i.tx.is_closed() && !i.stop.is_cancelled()));
@@ -48,12 +63,18 @@ impl Pool {
     }
     async fn start(&self, key: &Key) -> Result<Arc<Instance>> {
         let mut cmd = process::command(&key.executable);
+        if let Some(home)=&key.account.home {cmd.current_dir(home);}
         if let Some(root) = &key.remote_root
             && !root.as_os_str().is_empty()
         {
             cmd.current_dir(root);
         }
+        key.account.configure(&mut cmd);
         codex::configure(&mut cmd);
+        if key.account.home.is_some() {
+            // 托管订阅账户不能被项目配置切到其他凭据存储或提供方。
+            cmd.args(["-c", "cli_auth_credentials_store=\"file\"", "-c", "model_provider=\"openai\"", "-c", "forced_login_method=\"chatgpt\""]);
+        }
         let mut child = cmd.spawn().map_err(|_| error("provider_unavailable"))?;
         let group = process::Group::attach(&child)?;
         let mut io = Wire::new(&mut child)?;
@@ -61,14 +82,18 @@ impl Pool {
         let (tx, rx) = mpsc::channel(32);
         let routes = Arc::new(Mutex::new(HashMap::new()));
         let stop = CancellationToken::new();
-        let instance = Arc::new(Instance { tx, stop: stop.clone(), routes: routes.clone(), loaded: Default::default(), last: AtomicU64::new(0) });
+        let exited = CancellationToken::new();
+        let completed = exited.clone();
+        let instance = Arc::new(Instance { exited, tx, stop: stop.clone(), routes: routes.clone(), loaded: Default::default(), last: AtomicU64::new(0) });
         let mut tasks = self.tasks.lock().map_err(|_| failed())?;
         while tasks.try_join_next().is_some() {}
         let weak = Arc::downgrade(&instance);
+        let account = key.account.clone();
+        let events = self.account_events.clone();
         tasks.spawn(async move {
             tokio::select! {
                 _=stop.cancelled()=>{},
-                _=dispatch(io,rx,&routes,weak)=>{},
+                _=dispatch(io,rx,&routes,weak,account,events)=>{},
             }
             stop.cancel();
             if let Ok(mut map) = routes.lock() {
@@ -76,8 +101,26 @@ impl Pool {
             }
             drop(group);
             let _ = child.kill().await;
+        let _ = child.wait().await;
+            completed.cancel();
         });
         Ok(instance)
+    }
+    pub async fn retire_account(&self, home: &Path) -> Result<()> {
+        let instances = {
+            let mut entries = self.entries.lock().map_err(|_| failed())?;
+            let keys: Vec<_> = entries.keys().filter(|k| k.account.home.as_deref() == Some(home)).cloned().collect();
+            keys.into_iter().filter_map(|k| entries.remove(&k).and_then(|c| c.get().cloned())).collect::<Vec<_>>()
+        };
+        for instance in instances {
+            instance.stop.cancel();
+            timeout(Duration::from_secs(10), instance.exited.cancelled()).await.map_err(|_| busy())?;
+        }
+        Ok(())
+    }
+    pub async fn identity(&self, exe: &Path, account: &provider::AccountRuntime) -> Result<Value> {
+        let io = self.get(exe, &None, None, account).await?;
+        io.call("account/read", json!({"refreshToken":false})).await
     }
     pub async fn drain(&self) {
         self.entries.lock().unwrap().clear();
@@ -93,6 +136,7 @@ struct Request {
 }
 pub(super) struct Instance {
     tx: mpsc::Sender<Request>,
+    exited: CancellationToken,
     pub stop: CancellationToken,
     routes: Arc<Routes>,
     pub loaded: Mutex<HashMap<String, Loaded>>,
@@ -144,7 +188,10 @@ impl Instance {
             .map_err(|_| failed())?
     }
 }
-async fn dispatch(mut io: Wire, mut requests: mpsc::Receiver<Request>, routes: &Routes, owner: std::sync::Weak<Instance>) -> Result<()> {
+async fn dispatch(mut io: Wire, mut requests: mpsc::Receiver<Request>, routes: &Routes, owner: std::sync::Weak<Instance>,
+    account: provider::AccountRuntime,
+    events: tokio::sync::broadcast::Sender<AccountNotice>,
+) -> Result<()> {
     let mut pending = HashMap::<u64, Request>::new();
     let mut id = 1u64;
     let idle = Duration::from_secs(15 * 60);
@@ -189,6 +236,11 @@ async fn dispatch(mut io: Wire, mut requests: mpsc::Receiver<Request>, routes: &
                 }
                 if let Some(id)=msg.get("id"){
                     timeout(Duration::from_secs(10),io.write(json!({"id":id,"error":{"code":-32601,"message":"Interactive requests disabled"}}))).await.map_err(|_|failed())??;
+                }
+                if let Some(method)=msg["method"].as_str().filter(|m|matches!(*m,"account/updated"|"account/rateLimits/updated")) {
+                    let params=if method=="account/updated" {json!({"authMode":msg["params"]["authMode"],"planType":msg["params"]["planType"]})}
+                        else {json!({"rateLimits":msg["params"]["rateLimits"]})};
+                    let _=events.send(AccountNotice {account:account.clone(),method:method.into(),params});
                 }
                 if let Some(tid)=msg["params"]["threadId"].as_str().map(str::to_owned){
                     if msg["method"]=="thread/closed" && let Some(instance)=owner.upgrade(){

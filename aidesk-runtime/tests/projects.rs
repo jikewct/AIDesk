@@ -51,6 +51,8 @@ async fn legacy_import_is_atomic_and_runs_once() -> Result<()> {
     db.execute_batch(
         "ALTER TABLE ai_sessions DROP COLUMN model;
         ALTER TABLE ai_sessions DROP COLUMN reasoning_effort;
+        ALTER TABLE ai_sessions DROP COLUMN account;
+        DROP TABLE provider_account_state;
         PRAGMA user_version=1;",
     )?;
     drop(db);

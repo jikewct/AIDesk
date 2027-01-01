@@ -59,6 +59,10 @@ export type ViewerUpdate = {
   state: import('@aidesk/runtime-sdk').ViewerState
   error?: string
 }
+export type ViewerLogSettings = {
+  level: import('@aidesk/runtime-sdk').ViewerLogLevel
+  directory: string
+}
 export type MacControlAccess = { screen: boolean; input: boolean; owned: boolean }
 export interface Desktop {
   macPermissions?(
@@ -73,6 +77,8 @@ export interface Desktop {
   ): Promise<{ installed: boolean; message: string }>
   openWebLink(url: string): Promise<void>
   viewer: {
+    logSettings(level?: ViewerLogSettings['level']): Promise<ViewerLogSettings>
+    openLogDirectory(): Promise<void>
     invite(): Promise<string>
     cancelInvite(): Promise<void>
     assist(code: string): Promise<string>

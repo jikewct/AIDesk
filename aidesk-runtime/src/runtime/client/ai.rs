@@ -52,13 +52,32 @@ impl<'a> AiClient<'a> {
             connection.call(method, params).await?,
         )?)
     }
+    /// 账户管理调用仍经过目标 Host 的能力检查与权限校验。
+    pub async fn account_request(&self, action: &str, params: Value) -> Result<Value> {
+        let allowed =
+            ["list", "get", "default.set", "login.start", "login.get", "login.cancel", "login.confirm", "rename", "logout", "remove", "usage.get"];
+        anyhow::ensure!(allowed.contains(&action), "Unsupported account method");
+        self.call(&format!("ai.account.{action}"), params).await
+    }
+    pub async fn models_for_account(&self, provider: Provider, account: &aidesk_types::AccountSelection, refresh: bool) -> Result<ModelList> {
+        self.call("ai.model.list", json!({"provider":provider,"account":account,"refresh":refresh})).await
+    }
     pub async fn usage(&self, provider: Provider) -> Result<ProviderUsage> {
         self.call("ai.usage.get", json!({"provider":provider})).await
     }
     pub async fn models(&self, provider: Provider, refresh: bool) -> Result<ModelList> {
         self.call(
             "ai.model.list",
-            json!({"provider":provider,"refresh":refresh}),
+            json!({"provider":provider,"refresh":refresh})).await
+    }
+    pub async fn create_session(
+        &self,
+        project: &str,
+        provider: Provider,
+        account: &aidesk_types::AccountSelection,
+        config: &AiConfig,
+    ) -> Result<Value> {
+        self.call("ai.session.create", json!({"project_id":project,"provider":provider,"account":account,"config":config}),
         )
         .await
     }
@@ -83,6 +102,9 @@ impl Chat<'_> {
         params["project_id"] = json!(self.project);
         params["session_id"] = json!(self.session);
         self.ai.call(method, params).await
+    }
+    pub async fn configure_account(&self, account: &aidesk_types::AccountSelection) -> Result<Value> {
+        self.call("ai.session.update", json!({"patch":{"account":account}})).await
     }
     pub async fn configure(&self, patch: ConfigPatch) -> Result<AiConfig> {
         let session: Value = self

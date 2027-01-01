@@ -6,6 +6,9 @@ use std::{net::SocketAddr, path::PathBuf};
 #[derive(Args)]
 pub(crate) struct ViewArgs {
     pub(crate) device_code: String,
+    /// Session log level (off, error, warn, info, debug, trace).
+    #[arg(long)]
+    viewer_log: Option<tracing::level_filters::LevelFilter>,
     /// Watch without sending keyboard or pointer input; use for same-Mac tests.
     #[arg(long)]
     view_only: bool,
@@ -66,6 +69,7 @@ mod viewer {
         /// 用目标名称、端点和本机身份构造 Viewer 参数，保留脚本及日志路径的原始编码。
         pub(super) fn open_viewer(self, runtime_client: RuntimeClient, endpoint_id: &str, name: &str) -> Result<i32> {
             let options = aidesk_runtime::ViewOptions {
+                viewer_log: self.viewer_log,
                 view_only: self.view_only,
                 addr: self.addr,
                 no_public: self.no_public,

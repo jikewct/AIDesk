@@ -98,6 +98,15 @@ async function main() {
     await gpu.hover()
     await gpu.getByTitle('直连（P2P） · 局域网 · 8 ms').waitFor()
     assert.equal(await page.locator('[data-machine=local] .device-viewer').count(), 0)
+    await title('设置').click()
+    await button('远程桌面').click()
+    const level = field('远程桌面日志级别')
+    await level.waitFor()
+    assert.equal(await level.inputValue(), 'debug')
+    await level.selectOption('trace')
+    await page.waitForFunction(() => document.querySelector('[aria-label="远程桌面日志级别"]')?.value === 'trace')
+    await title('关闭设置').click()
+    await gpu.hover()
     await gpu.locator('.device-viewer').click()
     await gpu.locator('.device-viewer.active').waitFor()
     const viewer = JSON.parse(fs.readFileSync(env.AIDESK_TEST_HOST + '.viewer', 'utf8'))
@@ -109,8 +118,20 @@ async function main() {
       path.join(env.AIDESK_DATA_DIR, 'device.key'),
       '--name=GPU-01',
       '--desktop-resolution',
-      '1920x1080'
+      '1920x1080',
+      '--viewer-log',
+      'trace',
+      '--device-code',
+      '0000000002'
     ])
+    await title('设置').click()
+    await button('远程桌面').click()
+    await level.waitFor()
+    assert.equal(await level.inputValue(), 'trace')
+    await button('恢复默认设置').click()
+    await page.waitForFunction(() => document.querySelector('[aria-label="远程桌面日志级别"]')?.value === 'debug')
+    await title('关闭设置').click()
+    process.kill(viewer.pid, 0)
     for (const flag of ['offline', 'heartbeat-timeout']) {
       fs.writeFileSync(path.join(dir, flag), '')
       await title('刷新设备').click()

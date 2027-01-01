@@ -9,6 +9,7 @@ pub(super) struct Task {
     pub(super) id: Uuid,
     pub(super) session: String,
     pub(super) sessions: Arc<dyn Sessions>,
+    pub(super) _account: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     pub(super) _permit: OwnedSemaphorePermit,
 }
 impl Task {

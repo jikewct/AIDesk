@@ -227,6 +227,40 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
             }}
           />
           <div className="chat-composer-actions">
+            {runtime.provider === 'codex' && (runtime.accountList || runtime.view.account) && (
+              <select
+                className="chat-account-select"
+                aria-label="Codex 执行账户"
+                disabled={!!tab.sessionId || working}
+                value={runtime.account?.kind === 'managed' ? runtime.account.account_id : 'system'}
+                onChange={(e) =>
+                  runtime.chooseAccount(
+                    e.target.value === 'system'
+                      ? { kind: 'system' }
+                      : { kind: 'managed', account_id: e.target.value }
+                  )
+                }
+              >
+                <option value="system">系统默认账户</option>
+                {runtime.accountList?.accounts
+                  .filter(
+                    (a) =>
+                      a.state === 'ready' ||
+                      (runtime.account?.kind === 'managed' && runtime.account.account_id === a.id)
+                  )
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.display_name}
+                      {a.state !== 'ready' ? '（不可用）' : ''}
+                    </option>
+                  ))}
+                {runtime.account?.kind === 'managed' &&
+                  !runtime.accountList?.accounts.some(
+                    (a) =>
+                      runtime.account?.kind === 'managed' && a.id === runtime.account.account_id
+                  ) && <option value={runtime.account.account_id}>原账户（不可用）</option>}
+              </select>
+            )}
             <ProviderPicker chat={runtime} disabled={working} />
             {tab.sessionId && (
               <button
@@ -304,6 +338,15 @@ export function ChatPane({ api, params }: IDockviewPanelProps<{ tabId: string }>
             <ChatUsage
               machine={runtime.device}
               provider={runtime.provider}
+              account={runtime.provider === 'codex' ? runtime.account : undefined}
+              accountGeneration={
+                runtime.account?.kind === 'managed'
+                  ? runtime.accountList?.accounts.find(
+                      (a) =>
+                        runtime.account?.kind === 'managed' && a.id === runtime.account.account_id
+                    )?.auth_generation
+                  : undefined
+              }
               model={runtime.selectedModel?.id ?? runtime.model}
               running={session.status === 'running'}
             />

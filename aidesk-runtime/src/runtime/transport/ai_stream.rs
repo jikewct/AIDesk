@@ -69,6 +69,9 @@ fn negotiate_ai_features(params: &Value) -> Result<Vec<&'static str>, ApiError> 
         if !fs.iter().all(Value::is_string) || !result.iter().all(|f| fs.iter().any(|x| x == *f)) {
             return Err(ai_service::error("unsupported_version"));
         }
+        if fs.iter().any(|x| x == "provider_accounts") {
+            result.push("provider_accounts");
+        }
         if fs.iter().any(|x| x == "list_watch") {
             result.push("list_watch")
         }
@@ -360,7 +363,13 @@ async fn serve_ai_session(
                 push(&outbound_tx, build_ai_response(&id, Err(ai_service::error("busy")))).await?;
                 continue;
             }
-            let list = method == "ai.session.list" && params["watch"] == true;
+            let list = matches!(method , "ai.session.list" | "ai.account.list" | "ai.account.login.get") && params["watch"] == true;
+            if (method.starts_with("ai.account.") || params.get("account").is_some() || params["patch"].get("account").is_some())
+                && !agreed.contains(&"provider_accounts")
+            {
+                push(&outbound_tx, build_ai_response(&id, Err(invalid()))).await?;
+                continue;
+            }
             if list && !watch {
                 push(&outbound_tx, build_ai_response(&id, Err(invalid()))).await?;
                 continue;

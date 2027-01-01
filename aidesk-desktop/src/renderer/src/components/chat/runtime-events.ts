@@ -241,6 +241,7 @@ export function render(view: View) {
   return {
     status: sessionStatus(s),
     provider: s?.provider,
+    account: s?.account,
     turnId: s?.active_turn_id,
     model: s?.config.model,
     clockOffset: view.clockOffset,

@@ -1,8 +1,10 @@
 import type { ProjectOwner } from '../../shared/api'
 import { errorCode, log, logId, machine, operation, turnId } from '../logging'
-import type { BrowserWindow } from 'electron'
+import { shell, type BrowserWindow } from 'electron'
 import type {
   AIConfig,
+  AccountAction,
+  AccountSelection,
   AIProvider,
   AISession,
   AIHistoryQuery,
@@ -22,6 +24,51 @@ export function bindAi(
   projectRoute: ProjectRoute,
   win: BrowserWindow
 ) {
+  register(
+    'ai:account',
+    async (owner: ProjectOwner, action: AccountAction, params: Record<string, unknown>) => {
+      const allowed = [
+        'list',
+        'get',
+        'default.set',
+        'login.start',
+        'login.get',
+        'login.cancel',
+        'login.confirm',
+        'rename',
+        'logout',
+        'remove',
+        'usage.get'
+      ]
+      if (!allowed.includes(action)) throw Error('无效的账户操作。')
+      const { route, valid } = projectRoute(owner)
+      try {
+        const result = await client.ai(route).accountRequest(action, params)
+        if (!valid()) throw Error('账号或设备已变化，请刷新。')
+        return result
+      } catch (e) {
+        if (e instanceof RuntimeError) throw Error(aiErrors[e.code] ?? e.message)
+        throw e
+      }
+    }
+  )
+  register('ai:account-open-login', async (owner: ProjectOwner, id: string) => {
+    const { route, valid } = projectRoute(owner)
+    if (route) throw Error('请在执行设备上完成登录。')
+    const task = await client.ai(route).accounts.login.get(id)
+    if (!valid() || task.state !== 'waiting_authorization' || !task.auth_url)
+      throw Error('登录链接已失效。')
+    const url = new URL(task.auth_url)
+    if (
+      url.protocol !== 'https:' ||
+      !['auth.openai.com', 'chatgpt.com'].includes(url.hostname) ||
+      url.username ||
+      url.password ||
+      url.port
+    )
+      throw Error('登录地址无效。')
+    await shell.openExternal(url.href)
+  })
   const pending = new Map<string, { details: ReturnType<typeof operation>; received: boolean }>()
   const events: Record<string, string> = {
     list: 'session.list_loaded',
@@ -41,21 +88,27 @@ export function bindAi(
     }
   }
   // 额度属于设备上的智能体账号，不要求设备已打开项目。
-  register('ai:usage', async (owner: ProjectOwner, provider: AIProvider) => {
-    const { route, valid } = projectRoute(owner)
-    try {
-      const usage = await client.ai(route).usage(provider)
-      if (!valid() || usage.provider !== provider) throw Error('设备或账号已变化。')
-      return usage
-    } catch (error) {
-      if (error instanceof RuntimeError) {
-        if (['unsupported_method', 'method_not_found', 'unsupported_version'].includes(error.code))
-          throw Error('目标设备的 Runtime 版本不支持额度查询。')
-        if (error.code !== 'provider_error' && aiErrors[error.code]) throw Error(aiErrors[error.code])
+  register(
+    'ai:usage',
+    async (owner: ProjectOwner, provider: AIProvider, account?: AccountSelection) => {
+      const { route, valid } = projectRoute(owner)
+      try {
+        const usage = await client.ai(route).usage(provider, account)
+        if (!valid() || usage.provider !== provider) throw Error('设备或账号已变化。')
+        return usage
+      } catch (error) {
+        if (error instanceof RuntimeError) {
+          if (
+            ['unsupported_method', 'method_not_found', 'unsupported_version'].includes(error.code)
+          )
+            throw Error('目标设备的 Runtime 版本不支持额度查询。')
+          if (error.code !== 'provider_error' && aiErrors[error.code])
+            throw Error(aiErrors[error.code])
+        }
+        throw Error('暂时无法获取额度，请稍后刷新。')
       }
-      throw Error('暂时无法获取额度，请稍后刷新。')
     }
-  })
+  )
   register('ai:opened', async (c: ChatContext) => {
     if (c?.endpointId && c.projectId) log('chat.opened', contextFields(c))
   })
@@ -123,8 +176,8 @@ export function bindAi(
   bind('providers', (_, route) => client.ai(route).providers())
   bind(
     'models',
-    async (_, route, provider: AIProvider, refresh: boolean) =>
-      (await client.ai(route).models(provider, refresh)).models
+    async (_, route, provider: AIProvider, refresh: boolean, account?: AccountSelection) =>
+      (await client.ai(route).models(provider, refresh, account)).models
   )
   bind('list', async (c, route) => {
     const result = []
@@ -143,8 +196,9 @@ export function bindAi(
       route,
       title: string,
       provider?: AIProvider,
-      config?: { model?: string; reasoning_effort?: string }
-    ) => summary(await client.ai(route).create(c.projectId, { title, provider, config }))
+      config?: { model?: string; reasoning_effort?: string },
+      account?: AccountSelection
+    ) => summary(await client.ai(route).create(c.projectId, { title, provider, config, account }))
   )
   bind('rename', async (c: ChatContext, route, title: string) =>
     summary(await chat(c, route).update({ title }))

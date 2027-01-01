@@ -22,24 +22,7 @@ impl FileSessionStore {
     }
 
     fn prepare(&self) -> Result<(), StorageError> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&self.directory)?;
-        if !check_path(&self.directory, true)? {
-            return Err(StorageError::Unavailable);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
-        }
-        #[cfg(windows)]
-        restrict_owner(&self.directory)?;
+        prepare_private_directory(&self.directory)?;
         Ok(())
     }
 }
@@ -162,5 +145,27 @@ fn restrict_owner(path: &Path) -> Result<(), StorageError> {
             return Err(StorageError::Unavailable);
         }
     }
+    Ok(())
+}
+/// 创建并保护当前用户专用目录，拒绝符号链接及 Windows 重解析点。
+pub fn prepare_private_directory(directory: &Path) -> Result<(), StorageError> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)?;
+    if !check_path(directory, true)? {
+        return Err(StorageError::Unavailable);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(windows)]
+    restrict_owner(directory)?;
     Ok(())
 }

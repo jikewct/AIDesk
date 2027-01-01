@@ -270,6 +270,8 @@ fn apply(db: &Connection, s: &str, e: &AiEvent, live: bool) -> Result<()> {
         }
     }
     if accepted {
+        turn["account"] = json!(e.account);
+        turn["auth_generation"] = json!(e.auth_generation);
         turn["accepted_at"] = json!(ts);
         turn["activity"] = activity::new_counts();
     }

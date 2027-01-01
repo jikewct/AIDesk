@@ -79,7 +79,7 @@ impl Connection {
             "Runtime identity changed"
         );
         let mut ipc_stream = ipc_client.connect_authenticated_stream().await?;
-        let mut params = json!({"protocol":AI_PROTOCOL_VERSION});
+        let mut params = json!({"protocol":AI_PROTOCOL_VERSION,"features":["snapshot","batch","reset","list_watch","provider_accounts"]});
         if let Some(code) = &target.0 {
             params["device_code"] = json!(code)
         }

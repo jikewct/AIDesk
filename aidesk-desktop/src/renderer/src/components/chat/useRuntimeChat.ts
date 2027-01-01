@@ -1,5 +1,13 @@
+import { observeAccounts } from '../../store/provider-accounts'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AIOutlineQuery, AIProvider, AIProviderInfo, AIModel } from '@aidesk/runtime-sdk'
+import type {
+  AIOutlineQuery,
+  AIProvider,
+  AIProviderInfo,
+  AIModel,
+  AccountSelection,
+  ProviderAccounts
+} from '@aidesk/runtime-sdk'
 
 import { canOpenTerminal } from '../../../../shared/api'
 import { useDesk, type Tab } from '../../store/workspace'
@@ -29,6 +37,8 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
   const [choice, choose] = useState<AIProvider>(tab?.provider ?? 'codex')
   const [model, setModel] = useState(tab?.initialModel ?? '')
   const [effort, setEffort] = useState('')
+  const [accountChoice, setAccountChoice] = useState<AccountSelection>()
+  const [accountList, setAccountList] = useState<ProviderAccounts>()
   const [models, setModels] = useState<AIModel[]>([])
   const [loadingModels, setLoadingModels] = useState(false)
   const [catalogError, setCatalogError] = useState('')
@@ -104,6 +114,16 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
       live = false
     }
   }, [tab?.id, task?.projectId, task?.endpointId, scope, online, probe])
+  const account = id ? (view.account ?? undefined) : (accountChoice ?? accountList?.default_account)
+  const accountKey = JSON.stringify(account)
+  useEffect(() => {
+    setAccountChoice(undefined)
+    setAccountList(undefined)
+    if (!task?.endpointId || !online) return
+    return observeAccounts(aiContext(task, scope), (list) => {
+      if (list) setAccountList((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
+    })
+  }, [task?.endpointId, scope, online])
   useEffect(() => {
     const force = forceRefresh.current
     forceRefresh.current = false
@@ -116,7 +136,7 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
     setLoadingModels(true)
     let live = true
     void window.desk.ai
-      .models(aiContext(task, scope), provider, force)
+      .models(aiContext(task, scope), provider, force, provider === 'codex' ? account : undefined)
       .then((list) => {
         if (live) setModels(list)
       })
@@ -129,7 +149,7 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
     return () => {
       live = false
     }
-  }, [provider, info?.installed, scope, online, task?.endpointId, refresh])
+  }, [provider, info?.installed, scope, online, task?.endpointId, refresh, accountKey])
   useEffect(() => {
     generation.current++
     tail.current = null
@@ -252,7 +272,12 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
       )
       if (epoch !== generation.current) return false
       const live = tail.current ?? cache.current
-      const historyWindow = mergeHistory(target ? transcript() : cache.current, page, !!inside, forward)
+      const historyWindow = mergeHistory(
+        target ? transcript() : cache.current,
+        page,
+        !!inside,
+        forward
+      )
       if (target || tail.current) {
         const joined = joinWindows(historyWindow, live)
         tail.current = joined ? null : live
@@ -319,7 +344,8 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
         owner,
         Array.from(text.trim().replace(/\s+/g, ' ')).slice(0, 42).join(''),
         provider,
-        { model: model || undefined, reasoning_effort: effort || undefined }
+        { model: model || undefined, reasoning_effort: effort || undefined },
+        provider === 'codex' ? account : undefined
       )
       if (!stillCurrent(owner)) return
       bindSession(tab.id, session)
@@ -365,6 +391,14 @@ export function useRuntimeChat(tab: Tab | undefined, visible: boolean) {
           : '')
   return {
     view,
+    account,
+    accountList,
+    chooseAccount: (value: AccountSelection) => {
+      if (id) return
+      setAccountChoice(value)
+      setModel('')
+      setEffort('')
+    },
     loading: online && (loading || (!id && probing)),
     ready: online && !problem && !probeError && !!info?.installed && !probing,
     notice,

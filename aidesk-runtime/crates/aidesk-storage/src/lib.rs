@@ -1,3 +1,4 @@
+mod accounts;
 pub mod history;
 mod storage;
 pub mod transcript;
@@ -51,10 +52,7 @@ impl StorageError {
     }
 }
 fn storage_error() -> StorageError {
-    StorageError::new(
-        "project_store_error",
-        "Cannot read or write the project index",
-    )
+    StorageError::new("project_store_error", "Cannot read or write the project index")
 }
 fn missing() -> StorageError {
     StorageError::new("not_found", "Project or AI session not found")
@@ -69,10 +67,7 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 // 只传递错误类型，实际路径由桌面端从当前项目读取。
 fn directory_error(error: std::io::Error) -> StorageError {
@@ -92,18 +87,11 @@ fn directory(path: &str) -> Result<String> {
     }
     let real = fs::canonicalize(path).map_err(directory_error)?;
     fs::read_dir(&real).map_err(directory_error)?;
-    real.into_os_string()
-        .into_string()
-        .map_err(|_| unavailable())
+    real.into_os_string().into_string().map_err(|_| unavailable())
 }
 
 fn project(row: &Row<'_>) -> rusqlite::Result<Project> {
-    Ok(Project {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        path: row.get(2)?,
-        last_opened_at: row.get(3)?,
-    })
+    Ok(Project { id: row.get(0)?, name: row.get(1)?, path: row.get(2)?, last_opened_at: row.get(3)? })
 }
 fn session(row: &Row<'_>) -> rusqlite::Result<AiSession> {
     Ok(AiSession {
@@ -117,13 +105,7 @@ fn session(row: &Row<'_>) -> rusqlite::Result<AiSession> {
 }
 
 fn get_project(db: &Connection, id: &str) -> Result<Project> {
-    db.query_row(
-        "SELECT id,name,path,last_opened_at FROM projects WHERE id=? AND hidden=0",
-        [id],
-        project,
-    )
-    .optional()?
-    .ok_or_else(missing)
+    db.query_row("SELECT id,name,path,last_opened_at FROM projects WHERE id=? AND hidden=0", [id], project).optional()?.ok_or_else(missing)
 }
 
 pub struct ProjectStore {
@@ -132,10 +114,7 @@ pub struct ProjectStore {
 }
 impl ProjectStore {
     pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            db: Mutex::new(None),
-        }
+        Self { path, db: Mutex::new(None) }
     }
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let started = std::time::Instant::now();
@@ -148,11 +127,7 @@ impl ProjectStore {
         })();
         let duration_ms = started.elapsed().as_millis() as u64;
         if let Err(error) = &result {
-            tracing::warn!(
-                error_code = error.code,
-                duration_ms,
-                "storage.operation_failed"
-            );
+            tracing::warn!(error_code = error.code, duration_ms, "storage.operation_failed");
         } else if duration_ms >= 250 {
             tracing::warn!(duration_ms, "storage.slow_operation");
         }
@@ -161,10 +136,7 @@ impl ProjectStore {
     pub fn open(&self, path: String) -> Result<Project> {
         let path = directory(&path)?;
         self.with_db(|db| {
-            let name = Path::new(&path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&path);
+            let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
             // Preserve the display name and ID on reopen. Order also breaks ties within a second.
             let item = db.query_row(
                 "INSERT INTO projects(id,name,path,last_opened_at,open_order)
@@ -184,9 +156,7 @@ impl ProjectStore {
                 "SELECT id,name,path,last_opened_at FROM projects
                  WHERE hidden=0 ORDER BY open_order DESC",
             )?;
-            Ok(stmt
-                .query_map([], project)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(stmt.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
     pub fn get(&self, project_id: String) -> Result<Project> {
@@ -208,18 +178,14 @@ impl ProjectStore {
     }
     pub fn remove(&self, project_id: String) -> Result<()> {
         self.with_db(|db| {
-            if db.execute(
-                "UPDATE projects SET hidden=1 WHERE id=? AND hidden=0",
-                [project_id],
-            )? == 0
-            {
+            if db.execute("UPDATE projects SET hidden=1 WHERE id=? AND hidden=0", [project_id])? == 0 {
                 return Err(missing());
             }
             Ok(())
         })
     }
     pub fn create_session(&self, project_id: String, title: String) -> Result<AiSession> {
-        self.create_configured(project_id, title, None, None, None)
+        self.create_configured(project_id, title, None, None, None, None)
     }
     pub fn create_configured(
         &self,
@@ -228,28 +194,31 @@ impl ProjectStore {
         provider: Option<&str>,
         model: Option<String>,
         reasoning_effort: Option<String>,
+        account: Option<&aidesk_types::AccountSelection>,
     ) -> Result<AiSession> {
         self.with_db(|db| {
             let p = get_project(db, &project_id)?;
             if directory(&p.path)? != p.path {
                 return Err(unavailable());
             }
-            let item = AiSession {
-                id: id(),
-                project_id,
-                title,
-                updated_at: now(),
-                model,
-                reasoning_effort,
-            };
+            let item = AiSession { id: id(), project_id, title, updated_at: now(), model, reasoning_effort };
             let tx = db.transaction()?;
             tx.execute(
-                "INSERT INTO ai_sessions(id,project_id,title,updated_at,provider,model,reasoning_effort,activity_order)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,(SELECT coalesce(max(activity_order),0)+1
+                "INSERT INTO ai_sessions(id,project_id,title,updated_at,provider,model,reasoning_effort,account,activity_order)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,(SELECT coalesce(max(activity_order),0)+1
                                      FROM ai_sessions WHERE project_id=?2))",
-                params![item.id, item.project_id, item.title, item.updated_at,provider,item.model,item.reasoning_effort],
+                params![
+                    item.id,
+                    item.project_id,
+                    item.title,
+                    item.updated_at,
+                    provider,
+                    item.model,
+                    item.reasoning_effort,
+                    account.map(|a| serde_json::to_string(a)).transpose().map_err(|_| storage_error())?
+                ],
             )?;
-            tx.execute("INSERT INTO ai_created VALUES(?,?)",params![item.id,now()*1000])?;
+            tx.execute("INSERT INTO ai_created VALUES(?,?)", params![item.id, now() * 1000])?;
             let transcript = storage::create_transcript(&p.path, &item.id)?;
             if let Err(e) = tx.commit() {
                 // This file was just created exclusively and has never been handed to a writer.
@@ -268,9 +237,12 @@ impl ProjectStore {
         before: Option<(u64, &str)>,
         limit: u64,
     ) -> Result<Vec<SessionSummary>> {
-        self.with_db(|db|{
-            if let Some(p)=project {get_project(db,p)?;}
-            let mut stmt=db.prepare("SELECT s.id,s.project_id,s.title,s.updated_at,s.model,s.reasoning_effort,
+        self.with_db(|db| {
+            if let Some(p) = project {
+                get_project(db, p)?;
+            }
+            let mut stmt = db.prepare(
+                "SELECT s.id,s.project_id,s.title,s.updated_at,s.model,s.reasoning_effort,
                 s.provider,c.created,coalesce(j.seq,0),t.body
                 FROM ai_sessions s JOIN projects p ON p.id=s.project_id
                 LEFT JOIN ai_created c ON c.sid=s.id
@@ -280,17 +252,17 @@ impl ProjectStore {
                 AND (?2 IS NULL OR instr(s.title,?2)>0)
                 AND (?3 IS NULL OR coalesce(json_extract(t.body,'$.state'),'idle')=?3)
                 AND (?4 IS NULL OR s.updated_at<?4 OR (s.updated_at=?4 AND s.id>?5))
-                ORDER BY s.updated_at DESC,s.id LIMIT ?6")?;
-            let rows = stmt.query_map(
-                params![project, keyword, state, before.map(|x| x.0), before.map(|x| x.1), limit],
-                |row| Ok((session(row)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get::<_,Option<String>>(9)?)),
+                ORDER BY s.updated_at DESC,s.id LIMIT ?6",
             )?;
+            let rows = stmt.query_map(params![project, keyword, state, before.map(|x| x.0), before.map(|x| x.1), limit], |row| {
+                Ok((session(row)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get::<_, Option<String>>(9)?))
+            })?;
             rows.map(|row| {
                 let (session, provider, created, seq, last) = row?;
-                let last = last.map(|body| serde_json::from_str(&body))
-                    .transpose().map_err(|_| storage_error())?.unwrap_or_default();
+                let last = last.map(|body| serde_json::from_str(&body)).transpose().map_err(|_| storage_error())?.unwrap_or_default();
                 Ok(SessionSummary { session, provider, created, seq, last })
-            }).collect()
+            })
+            .collect()
         })
     }
     pub fn lookup(&self, id: &str) -> Result<(AiSession, Option<String>, Option<u64>)> {
@@ -313,12 +285,13 @@ impl ProjectStore {
         id: &str,
         title: Option<String>,
         config: &AiConfig,
+        account: Option<&aidesk_types::AccountSelection>,
     ) -> Result<()> {
         self.with_db(|db|{
             let updated = db.execute(
-                "UPDATE ai_sessions SET title=coalesce(?1,title),model=?2,reasoning_effort=?3,updated_at=?4
-                 WHERE id=?5 AND hidden=0 AND project_id IN (SELECT id FROM projects WHERE hidden=0)",
-                params![title, config.model, config.reasoning_effort, now(), id],
+                "UPDATE ai_sessions SET title=coalesce(?1,title),model=?2,reasoning_effort=?3,updated_at=?4,account=coalesce(?6,account)
+                 WHERE id=?5 AND hidden=0 AND (?6 IS NULL OR resume_id IS NULL OR account=?6) AND project_id IN (SELECT id FROM projects WHERE hidden=0)",
+                params![title, config.model, config.reasoning_effort, now(), id, account.map(|a|serde_json::to_string(a)).transpose().map_err(|_|storage_error())?],
             )?;
             if updated != 1 {return Err(missing())}
             Ok(())
@@ -331,9 +304,7 @@ impl ProjectStore {
                 "SELECT id,project_id,title,updated_at,model,reasoning_effort FROM ai_sessions
                  WHERE project_id=? AND hidden=0 ORDER BY activity_order DESC",
             )?;
-            Ok(stmt
-                .query_map([project_id], session)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(stmt.query_map([project_id], session)?.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
     pub fn get_session(&self, project_id: String, session_id: String) -> Result<AiSession> {
@@ -351,57 +322,57 @@ impl ProjectStore {
             Ok(item)
         })
     }
-    pub fn rename_session(
-        &self,
-        project_id: String,
-        session_id: String,
-        title: String,
-    ) -> Result<AiSession> {
+    pub fn rename_session(&self, project_id: String, session_id: String, title: String) -> Result<AiSession> {
         self.with_db(|db| {
             get_project(db, &project_id)?;
-            let item = db.query_row(
-                "UPDATE ai_sessions SET title=?1,updated_at=?2,
+            let item = db
+                .query_row(
+                    "UPDATE ai_sessions SET title=?1,updated_at=?2,
                  activity_order=(SELECT coalesce(max(activity_order),0)+1
                                  FROM ai_sessions WHERE project_id=?3)
                  WHERE project_id=?3 AND id=?4 AND hidden=0 RETURNING id,project_id,title,updated_at,model,reasoning_effort",
-                params![title, now(), project_id, session_id],
-                session,
-            ).optional()?.ok_or_else(missing)?;
+                    params![title, now(), project_id, session_id],
+                    session,
+                )
+                .optional()?
+                .ok_or_else(missing)?;
             Ok(item)
         })
     }
     pub fn remove_session(&self, project_id: String, session_id: String) -> Result<()> {
         self.with_db(|db| {
             get_project(db, &project_id)?;
-            if db.execute(
-                "UPDATE ai_sessions SET hidden=1 WHERE project_id=? AND id=? AND hidden=0",
-                params![project_id, session_id],
-            )? == 0
-            {
+            if db.execute("UPDATE ai_sessions SET hidden=1 WHERE project_id=? AND id=? AND hidden=0", params![project_id, session_id])? == 0 {
                 return Err(missing());
             }
             Ok(())
         })
     }
     pub fn context(&self, p: &str, s: &str) -> Result<SessionContext> {
-        let ctx =
-            self.with_db(|db| {
-                db.query_row(
-                "SELECT p.path,s.provider,s.resume_id,s.model,s.reasoning_effort FROM ai_sessions s
+        let ctx = self.with_db(|db| {
+            db.query_row(
+                "SELECT p.path,s.provider,s.resume_id,s.model,s.reasoning_effort,s.account FROM ai_sessions s
                  JOIN projects p ON p.id=s.project_id
                  WHERE p.id=? AND s.id=? AND p.hidden=0 AND s.hidden=0",
                 params![p, s],
                 |r| {
                     Ok(SessionContext {
+                        account: r
+                            .get::<_, Option<String>>(5)?
+                            .map(|s| serde_json::from_str(&s))
+                            .transpose()
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
                         root: r.get(0)?,
                         provider: r.get(1)?,
-                        resume: r.get(2)?, model:r.get(3)?, reasoning_effort:r.get(4)?,
+                        resume: r.get(2)?,
+                        model: r.get(3)?,
+                        reasoning_effort: r.get(4)?,
                     })
                 },
             )
             .optional()?
             .ok_or_else(missing)
-            })?;
+        })?;
         if directory(&ctx.root)? != ctx.root {
             return Err(unavailable());
         }
@@ -443,10 +414,7 @@ impl ProjectStore {
                 params![resume, session],
             )? != 1
             {
-                return Err(StorageError::new(
-                    "resume_unavailable",
-                    "Native session identity changed",
-                ));
+                return Err(StorageError::new("resume_unavailable", "Native session identity changed"));
             }
             Ok(())
         })

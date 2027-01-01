@@ -98,7 +98,7 @@ pub(super) async fn models(io: &codex_pool::Instance) -> Result<Vec<crate::Model
 pub(super) async fn run(input: &Input, io: &mut Stream) -> Result<()> {
     let instance = tokio::select! {
         _=input.cancel.cancelled()=>return Ok(()),
-        result=input.pool.get(&input.executable,&input.remote,Some(&input.ctx.root))=>result?,
+        result=input.pool.get(&input.executable,&input.remote,Some(&input.ctx.root), &input.account)=>result?,
     };
     let server = &*instance;
     let cached = input.ctx.resume.as_ref().and_then(|id| {

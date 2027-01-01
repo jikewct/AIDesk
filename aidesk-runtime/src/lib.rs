@@ -2,6 +2,7 @@
 #[path = "config/agent.rs"]
 mod agent_config;
 mod ai_service;
+mod provider_account_service;
 
 /// AI 双向流握手版本，客户端、服务端和启动日志共用。
 pub const AI_PROTOCOL_VERSION: u32 = 2;

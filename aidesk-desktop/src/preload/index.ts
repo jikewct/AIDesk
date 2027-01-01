@@ -51,6 +51,8 @@ const desktop: Desktop = {
     : undefined,
   openWebLink: (url) => ipcRenderer.invoke('window:open-web-link', url),
   viewer: {
+    logSettings: (level) => ipcRenderer.invoke('viewer:log-settings', level),
+    openLogDirectory: () => ipcRenderer.invoke('viewer:open-log-directory'),
     invite: () => ipcRenderer.invoke('viewer:invite'),
     cancelInvite: () => ipcRenderer.invoke('viewer:cancel-invite'),
     assist: (code) => ipcRenderer.invoke('viewer:assist', code),
@@ -63,15 +65,20 @@ const desktop: Desktop = {
     }
   },
   ai: {
-    usage: (owner, provider) => ipcRenderer.invoke('ai:usage', owner, provider),
+    accountRequest: (owner, action, params = {}) =>
+      ipcRenderer.invoke('ai:account', owner, action, params),
+    openAccountLogin: (owner, id) => ipcRenderer.invoke('ai:account-open-login', owner, id),
+    usage: (owner, provider, account) => ipcRenderer.invoke('ai:usage', owner, provider, account),
     opened: (c) => ipcRenderer.invoke('ai:opened', c),
     providers: (c) => ipcRenderer.invoke('ai:providers', c),
     list: (c) => ipcRenderer.invoke('ai:list', c),
-    create: (c, title, p, config) => ipcRenderer.invoke('ai:create', c, title, p, config),
+    create: (c, title, p, config, account) =>
+      ipcRenderer.invoke('ai:create', c, title, p, config, account),
     rename: (c, title) => ipcRenderer.invoke('ai:rename', c, title),
     remove: (c) => ipcRenderer.invoke('ai:remove', c),
     send: (c, options) => ipcRenderer.invoke('ai:send', c, options),
-    models: (c, p, refresh = false) => ipcRenderer.invoke('ai:models', c, p, refresh),
+    models: (c, p, refresh = false, account) =>
+      ipcRenderer.invoke('ai:models', c, p, refresh, account),
     configure: (c, config) => ipcRenderer.invoke('ai:configure', c, config),
     outline: (c, q) => ipcRenderer.invoke('ai:outline', c, q),
     history: (c, q) => ipcRenderer.invoke('ai:history', c, q),

@@ -2,7 +2,7 @@ mod common;
 #[path = "common/pair.rs"]
 mod pairing;
 use aidesk_runtime::{Chat, ConfigPatch, Host, HostStartupOptions, Provider, RemoteError, RuntimeClient, SendOptions};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{env, fs, io::Read, process::Command, time::Duration};
 
@@ -12,6 +12,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("app-server") => fake_codex(),
+        Some("-c") if args.iter().any(|a| a == "login") => fake_login(),
         Some("-p") => fake_claude(&args),
         Some("--help") => {
             println!("--effort <level> low high");
@@ -49,6 +50,42 @@ fn receive() -> Result<Value> {
 fn send(v: Value) {
     println!("{v}")
 }
+fn fixture_account_id() -> Option<String> {
+    let home = std::path::PathBuf::from(env::var_os("CODEX_HOME")?);
+    let owned = home.parent().is_some_and(|p| p.join(".aidesk-managed-account").is_file())
+        || home.ancestors().nth(2).is_some_and(|p| p.join(".aidesk-managed-account").is_file());
+    if !owned {
+        return None;
+    }
+    let auth: Value = serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()?;
+    auth["tokens"]["account_id"].as_str().map(str::to_owned)
+}
+fn fake_login() -> Result<()> {
+    use std::io::Write;
+    let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+    let account_dir = home.ancestors().nth(2).unwrap();
+    ensure!(account_dir.join(".aidesk-managed-account").is_file());
+    let mode = fs::read_to_string(account_dir.join("fixture-login-mode")).unwrap_or_default();
+    if mode == "fail" {
+        anyhow::bail!("fixture login failure");
+    }
+    if mode == "wait" {
+        eprintln!("https://auth.openai.com/codex/device");
+        println!("ABCD-1234");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    let identity = if mode == "mismatch" { "wrong-workspace" } else { account_dir.file_name().unwrap().to_str().unwrap() };
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(home.join("auth.json"))?;
+    write!(file, "{}", json!({"tokens":{"account_id":identity,"access_token":"account-fixture-secret"}}))?;
+    Ok(())
+}
 fn fake_codex() -> Result<()> {
     ensure!(receive()?["method"] == "initialize");
     send(json!({"id":1,"result":{}}));
@@ -59,7 +96,10 @@ fn fake_codex() -> Result<()> {
         let id = &req["id"];
         let params = &req["params"];
         match req["method"].as_str().unwrap() {
-            "account/read" => send(json!({"id":id,"result":{"account":{"email":"tester@example.org","planType":"plus"}}})),
+            "account/read" => {
+                let email = fixture_account_id().map(|id| format!("{id}@fixture.example")).unwrap_or_else(|| "tester@example.org".into());
+                send(json!({"id":id,"result":{"account":{"email":email,"planType":"plus"}}}));
+            }
             "account/rateLimits/read" => send(json!({"id":id,"result":{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1900000000},"secondary":{"usedPercent":16,"windowDurationMins":10080}},"ordinaryUsageAllowed":false}})),
             "model/list" if params["cursor"].is_null() => send(
                 json!({"id":id,"result":{"data":[{"id":"one","model":"fixture","displayName":"Fixture","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"}],"nextCursor":"more"}}),
@@ -110,7 +150,9 @@ fn fake_codex() -> Result<()> {
                         ensure!(params["model"] == "fixture");
                         ensure!(params["effort"] == if text == "hello" { "high" } else { "low" });
                     }
-                    let answer = if text == "pid" {
+                    let answer = if text == "account" {
+                        fixture_account_id().unwrap_or_else(|| "system".into())
+                    } else if text == "pid" {
                         std::process::id().to_string()
                     } else if *continued {
                         "continued".into()
@@ -618,6 +660,7 @@ async fn exercise() -> Result<()> {
             .flatten()
             .any(|e| e.path().extension().is_some_and(|x| x == "partial"))
     );
+    exercise_accounts(&client, &p.id, &target).await.context("multi-account exercise")?;
     let waiting = ai
         .session(&p.id, &sessions[1].0)
         .send("wait", SendOptions::default())
@@ -762,5 +805,79 @@ async fn exercise() -> Result<()> {
             .any(|e| e["fields"]["message"] == "ai.remote_connected"
                 && e["span"]["connection_id"] == connection)
     );
+    Ok(())
+}
+async fn wait_login(ai: &aidesk_runtime::AiClient<'_>, id: &str, expected: &str) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let state = ai.account_request("login.get", json!({"login_id":id})).await?;
+            if state["state"] == expected {
+                return Ok(state);
+            }
+            if state["state"] == "failed" && expected != "failed" {
+                anyhow::bail!("login failed: {state}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?
+}
+async fn exercise_accounts(client: &RuntimeClient, project: &str, data_dir: &std::path::Path) -> Result<()> {
+    use aidesk_types::{AccountSelection, AiConfig};
+    let ai = client.ai(None);
+    let mut accounts = Vec::new();
+    for auto_add in [true, false] {
+        let op = uuid::Uuid::new_v4();
+        let params = json!({"operation_id":op,"device_code":!auto_add,"auto_add":auto_add});
+        let task = ai.account_request("login.start", params.clone()).await?;
+        assert_eq!(ai.account_request("login.start", params).await?["login_id"], task["login_id"]);
+        let id = task["login_id"].as_str().unwrap();
+        if !auto_add {
+            wait_login(&ai, id, "waiting_confirmation").await?;
+            ai.account_request("login.confirm", json!({"login_id":id})).await?;
+        }
+        wait_login(&ai, id, "completed").await?;
+        accounts.push(task["account_id"].as_str().unwrap().to_owned());
+    }
+    let selections: Vec<_> = accounts.iter().map(|id| AccountSelection::Managed { account_id: id.clone() }).collect();
+    let config = AiConfig { model: None, reasoning_effort: None };
+    let one = ai.create_session(project, Provider::Codex, &selections[0], &config).await?;
+    let two = ai.create_session(project, Provider::Codex, &selections[1], &config).await?;
+    let sid1 = one["session_id"].as_str().unwrap();
+    let sid2 = two["session_id"].as_str().unwrap();
+    let a = ai.session(project, sid1);
+    let b = ai.session(project, sid2);
+    let (x, y) = tokio::try_join!(a.send("account", SendOptions::default()), b.send("account", SendOptions::default()))?;
+    let (answer_a, answer_b) = tokio::try_join!(consume(&a, x.turn_id, 0, "turn.completed"), consume(&b, y.turn_id, 0, "turn.completed"))?;
+    assert_eq!(answer_a, accounts[0]);
+    assert_eq!(answer_b, accounts[1]);
+    assert_eq!(a.history(json!({"turn_id":x.turn_id})).await?["turns"][0]["account"], json!(selections[0]));
+    assert_eq!(code(a.configure_account(&selections[1]).await.unwrap_err()), "account_locked");
+    ai.account_request("default.set", json!({"account":selections[1]})).await?;
+    let next = a.send("account", SendOptions::default()).await?;
+    assert_eq!(consume(&a, next.turn_id, 0, "turn.completed").await?, accounts[0]);
+    let hold = b.send("wait", SendOptions::default()).await?;
+    assert_eq!(code(ai.account_request("logout", json!({"account_id":accounts[1]})).await.unwrap_err()), "busy");
+    b.cancel(&hold.turn_id).await?;
+    consume(&b, hold.turn_id, 0, "turn.cancelled").await?;
+    let dir = data_dir.join("provider-accounts/codex").join(&accounts[0]);
+    let auth = fs::read(dir.join("home/auth.json"))?;
+    fs::write(dir.join("fixture-login-mode"), "mismatch")?;
+    let reauth = ai.account_request("login.start", json!({"operation_id":uuid::Uuid::new_v4(),"account_id":accounts[0]})).await?;
+    let failed = wait_login(&ai, reauth["login_id"].as_str().unwrap(), "failed").await?;
+    assert_eq!(failed["error_code"], "account_identity_mismatch");
+    assert_eq!(fs::read(dir.join("home/auth.json"))?, auth);
+    fs::write(dir.join("fixture-login-mode"), "wait")?;
+    let task = ai.account_request("login.start", json!({"operation_id":uuid::Uuid::new_v4(),"account_id":accounts[0],"device_code":true})).await?;
+    let login_id = task["login_id"].as_str().unwrap();
+    wait_login(&ai, login_id, "waiting_authorization").await?;
+    ai.account_request("login.cancel", json!({"login_id":login_id})).await?;
+    wait_login(&ai, login_id, "cancelled").await?;
+    assert_eq!(fs::read(dir.join("home/auth.json"))?, auth);
+    for id in accounts {
+        ai.account_request("remove", json!({"account_id":id})).await?;
+    }
+    assert_eq!(code(a.send("account", SendOptions::default()).await.unwrap_err()), "account_deleted");
+    assert_eq!(ai.account_request("list", json!({})).await?["default_account"], json!({"kind":"system"}));
     Ok(())
 }

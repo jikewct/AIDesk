@@ -1,6 +1,6 @@
 import { report, type Reporter } from './diagnostics.js'
 export type { Diagnostic } from './diagnostics.js'
-export { startViewer, type ViewerState, type DesktopResolution } from './viewer.js'
+export { startViewer, type ViewerLogLevel, type ViewerState, type DesktopResolution } from './viewer.js'
 import { aiClient } from './ai.js'
 export type * from './ai.js'
 import { AIConnection } from './stream.js'

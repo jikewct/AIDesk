@@ -1,7 +1,15 @@
+import { observeAccounts } from '../../store/provider-accounts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Gauge, RefreshCw } from 'lucide-react'
-import type { AIProvider, UsageWindow } from '@aidesk/runtime-sdk'
+import type {
+  AIProvider,
+  UsageWindow,
+  AccountSelection,
+  ProviderAccount,
+  ProviderAccounts
+} from '@aidesk/runtime-sdk'
 import type { Machine } from '../../../../shared/api'
+import { useDesk } from '../../store/workspace'
 import { FloatingPopup } from '../ui/FloatingPopup'
 import { ProviderIcon } from '../chat/ProviderIcon'
 import { providerName } from '../chat/ProviderPicker'
@@ -9,7 +17,12 @@ import { countdown, period, usageProviders, useUsage } from './useUsage'
 import './usage.css'
 
 type Usage = ReturnType<typeof useUsage>
-type Props = { machine: Machine; provider: AIProvider }
+type Props = {
+  machine: Machine
+  provider: AIProvider
+  account?: AccountSelection
+  accountGeneration?: number
+}
 function tone(percent: number) {
   return percent >= 95 ? 'critical' : percent >= 80 ? 'warning' : 'normal'
 }
@@ -49,7 +62,7 @@ function UsageDetails({
         <button
           title={'刷新 ' + providerName(provider) + ' 使用量'}
           disabled={!usage.online || usage.loading}
-          onClick={() => void usage.refresh()}
+          onClick={usage.refreshManually}
         >
           <RefreshCw className={usage.loading ? 'spin' : ''} />
         </button>
@@ -94,6 +107,103 @@ function UsageDetails({
         ))}
       </section>
     </>
+  )
+}
+
+export function AccountMeters({
+  machine,
+  account,
+  showIdentity = false
+}: {
+  machine: Machine
+  account?: ProviderAccount
+  showIdentity?: boolean
+}) {
+  // 账户列表可能很长，仅为可见行启动额度查询。
+  const row = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
+    observer.observe(row.current!)
+    return () => observer.disconnect()
+  }, [])
+  const usage = useUsage(
+    machine,
+    'codex',
+    account ? { kind: 'managed', account_id: account.id } : { kind: 'system' },
+    account?.auth_generation,
+    visible
+  )
+  const limits = usage.data?.limits
+  const windows =
+    (limits?.find((l) => l.id === 'codex') ?? limits?.find((l) => l.windows.length))?.windows ?? []
+  return (
+    <div ref={row} className="account-meters">
+      {showIdentity && usage.data?.account && <small>{usage.data.account}</small>}
+      {usage.error ? (
+        <button title={usage.error} disabled={usage.loading} onClick={() => void usage.refresh()}>
+          重试额度查询
+        </button>
+      ) : windows.length ? (
+        windows.map((w, i) => (
+          <span className={tone(w.used_percent)} key={i} title={exact(w)}>
+            {period(w)}
+            <progress aria-label={period(w) + '已用'} max="100" value={w.used_percent} />
+            <b>已用 {w.used_percent}%</b>
+          </span>
+        ))
+      ) : usage.data ? (
+        '暂无额度'
+      ) : (
+        '查询中…'
+      )}
+    </div>
+  )
+}
+
+function UsageAccounts({ machine, account }: Pick<Props, 'machine' | 'account'>) {
+  const scope = useDesk((s) => (machine.id === 'local' ? undefined : s.account?.scope))
+  const [list, setList] = useState<ProviderAccounts>()
+  useEffect(() => {
+    setList(undefined)
+    if (!machine.endpointId) return
+    return observeAccounts(
+      { machineId: machine.id, endpointId: machine.endpointId, scope },
+      (v) => {
+        if (v) setList(v)
+      }
+    )
+  }, [machine.id, machine.endpointId, scope])
+  const ready = list?.accounts.filter((a) => a.state === 'ready') ?? []
+  if (!ready.length || !list) return null
+  const selected = account ?? list.default_account
+  return (
+    <div className="usage-accounts">
+      <strong>账户</strong>
+      {[undefined, ...ready].map((a) => (
+        <div key={a?.id ?? 'system'} className="usage-account-line">
+          <span>
+            {(selected.kind === 'managed' ? selected.account_id === a?.id : !a) && '✓ '}
+            {a?.display_name ?? '系统默认'}
+          </span>
+          <AccountMeters machine={machine} account={a} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ManageAccounts({ machine }: { machine: Machine }) {
+  return (
+    <button
+      className="usage-manage"
+      onClick={() =>
+        window.dispatchEvent(new CustomEvent('manage-provider-accounts', { detail: machine.id }))
+      }
+    >
+      管理账户…
+      <ChevronRight />
+    </button>
   )
 }
 
@@ -187,6 +297,8 @@ function UsageRow({
       {selected && (
         <div ref={detail} className="floating-popup usage-flyout">
           <UsageDetails usage={usage} provider={provider} />
+          <UsageAccounts machine={machine} />
+          <ManageAccounts machine={machine} />
         </div>
       )}
     </div>
@@ -202,11 +314,15 @@ function UsagePanel({
 }: {
   machine: Machine
   anchor: HTMLElement
-  initial?: { usage: Usage; provider: AIProvider }
+  initial?: { usage: Usage; provider: AIProvider; account?: AccountSelection }
   close: () => void
   model?: string
 }) {
   const [selected, select] = useState<AIProvider>()
+  useEffect(() => {
+    window.addEventListener('manage-provider-accounts', close)
+    return () => window.removeEventListener('manage-provider-accounts', close)
+  }, [close])
   // 允许鼠标沿斜线从较短的列表移到详情下半部。
   const dismiss = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(dismiss.current), [])
@@ -246,6 +362,8 @@ function UsagePanel({
           ))}
         </div>
       )}
+      {initial && <UsageAccounts machine={machine} account={initial.account} />}
+      <ManageAccounts machine={machine} />
     </FloatingPopup>
   )
 }
@@ -271,17 +389,32 @@ export function DeviceUsage({ machine }: { machine: Machine }) {
 
 export function ChatUsage(props: Props & { model?: string; running: boolean }) {
   if (!usageProviders.includes(props.provider)) return null
-  return <ChatSummary key={props.machine.endpointId + ':' + props.provider} {...props} />
+  return (
+    <ChatSummary
+      key={
+        props.machine.endpointId +
+        ':' +
+        props.provider +
+        ':' +
+        JSON.stringify(props.account) +
+        ':' +
+        props.accountGeneration
+      }
+      {...props}
+    />
+  )
 }
 
 function ChatSummary({
   machine,
   provider,
   model,
+  account,
+  accountGeneration,
   running
 }: Props & { model?: string; running: boolean }) {
   const [anchor, show] = useState<HTMLElement | null>(null)
-  const usage = useUsage(machine, provider)
+  const usage = useUsage(machine, provider, account, accountGeneration)
   const previous = useRef(running)
   useEffect(() => {
     if (previous.current && !running) void usage.refresh()
@@ -328,7 +461,7 @@ function ChatSummary({
         <UsagePanel
           machine={machine}
           model={model}
-          initial={{ usage, provider }}
+          initial={{ usage, provider, account }}
           anchor={anchor}
           close={() => show(null)}
         />

@@ -23,7 +23,12 @@ export function App() {
   }, [view])
   const mounted = (owner: WorkspaceView) => view === owner || visited.includes(owner)
   const [update, setUpdate] = useState<UpdateStatus>()
-  const [settings, showSettings] = useState(false)
+  const [settings, showSettings] = useState<boolean | string>(false)
+  useEffect(() => {
+    const manage = (event: Event) => showSettings((event as CustomEvent<string>).detail)
+    window.addEventListener('manage-provider-accounts', manage)
+    return () => window.removeEventListener('manage-provider-accounts', manage)
+  }, [])
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ',' && !document.querySelector('dialog[open]')) {
@@ -57,6 +62,7 @@ export function App() {
       {!settings && <UpdateNotice status={update} />}
       {settings && (
         <SettingsDialog
+          providerMachine={typeof settings === 'string' ? settings : undefined}
           updateStatus={update}
           close={() => {
             showSettings(false)

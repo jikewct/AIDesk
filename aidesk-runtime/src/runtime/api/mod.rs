@@ -6,6 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod accounts;
+
 mod ai;
 pub(crate) mod device;
 mod history;
@@ -18,6 +20,7 @@ pub(crate) struct RuntimeApi {
     pub(crate) cursors: history::Cursors,
     pub weak_rc_service: std::sync::Weak<aidesk_rc::RcService>,
     pub shutdown_notification: Arc<tokio::sync::Notify>,
+    pub provider_accounts: Arc<crate::provider_account_service::ProviderAccountService>,
     pub ai_service: Arc<crate::ai_service::AIService>,
     pub device_manager: Arc<Devices>,
     pub permission_service: Arc<PermissionService>,
@@ -44,6 +47,13 @@ impl RuntimeApi {
     ) -> Self {
         let project_db_path = device_manager.identity().key_path.with_file_name("projects.db");
         let project_service = Arc::new(ProjectService::new(aidesk_storage::ProjectStore::new(project_db_path)));
+        let pool = Arc::new(aidesk_agent::Pool::default());
+        let provider_accounts = Arc::new(crate::provider_account_service::ProviderAccountService::new(
+            device_manager.identity().key_path.parent().unwrap().to_path_buf(),
+            project_service.storage(),
+            pool.clone(),
+        ));
+        provider_accounts.start_observing();
         let account_access = aidesk_agent::provider::Access::Account {
             codex: agent_config.account_codex.unwrap_or(true),
             claude: agent_config.account_claude.unwrap_or(true),
@@ -52,7 +62,10 @@ impl RuntimeApi {
         Self {
             startup_config,
             permission_service,
+            provider_accounts: provider_accounts.clone(),
             ai_service: Arc::new(crate::ai_service::AIService::new(
+                provider_accounts,
+                pool,
                 Arc::new(super::sessions::ProjectSessions(project_service.clone())),
                 project_service.history(),
                 agent_config.launchers,

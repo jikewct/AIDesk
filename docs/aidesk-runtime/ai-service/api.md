@@ -32,6 +32,8 @@
 17. [`ai.session.respond`](#17-aisessionrespond)
 18. [`ai.session.outline`](#18-aisessionoutline)
 
+账户扩展通过 `provider_accounts` 特性协商，新增账户方法及现有方法的 `account` 字段见[提供方账户接口](accounts.md)。旧的基础握手不能调用账户方法或发送账户选择。
+
 ## 1. `ai.connect`
 
 在本机 IPC 上协商 V2 并选定目标。选择远端时由本机 Host 解析设备码并校验身份。版本不兼容返回 unsupported_version，身份变化返回 conflict，未获授权返回 forbidden。

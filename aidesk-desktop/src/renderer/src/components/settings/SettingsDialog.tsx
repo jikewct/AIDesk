@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
+  Blocks,
   ChevronRight,
+  Monitor,
   RotateCcw,
   Search,
   Settings,
@@ -10,9 +12,10 @@ import {
 } from 'lucide-react'
 import { defaults, terminalOptions, useTerminalSettings } from '../../store/terminal-settings'
 import { version } from '../../../../../package.json'
-import type { UpdateStatus } from '../../../../shared/api'
+import type { UpdateStatus, ViewerLogSettings } from '../../../../shared/api'
 import { UpdateNotice } from '../update/UpdateNotice'
 import './settings.css'
+import { ProviderAccounts } from './ProviderAccounts'
 
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -158,11 +161,76 @@ function WindowsService() {
   )
 }
 
+const logChoices = {
+  off: ['关闭', '不创建新会话日志文件。'],
+  error: ['错误', '仅记录连接和会话错误。'],
+  warn: ['警告', '记录错误、异常和恢复提示。'],
+  info: ['信息', '记录连接过程和主动调整的设置。'],
+  debug: ['调试', '记录画质变化、主机反馈、网络地址和性能统计。'],
+  trace: ['追踪', '额外记录任务、控制流和更密集的性能统计。']
+} as const
+
+function ViewerLogs() {
+  const [settings, setSettings] = useState<ViewerLogSettings>()
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    window.desk.viewer.logSettings().then(setSettings, () => setError('无法读取日志设置。'))
+  }, [])
+  async function change(level: ViewerLogSettings['level']) {
+    setSaving(true)
+    setError('')
+    try {
+      setSettings(await window.desk.viewer.logSettings(level))
+    } catch {
+      setError('无法保存日志设置。')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <>
+      {settings && (
+        <>
+          <Row title="日志级别" hint={logChoices[settings.level][1]}>
+            <select
+              aria-label="远程桌面日志级别"
+              disabled={saving}
+              value={settings.level}
+              onChange={(e) => void change(e.target.value as ViewerLogSettings['level'])}
+            >
+              {Object.entries(logChoices).map(([value, [name]]) => (
+                <option key={value} value={value}>
+                  {value.toUpperCase()} · {name}{value === 'debug' ? '（默认）' : ''}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row title="日志保存目录" hint={settings.directory}>
+            <button className="reset" onClick={() => {
+              setError('')
+              void window.desk.viewer.openLogDirectory().catch(() => setError('无法打开日志目录。'))
+            }}>打开日志目录</button>
+          </Row>
+          <Row title="恢复默认级别" hint="新会话将使用 DEBUG。">
+            <button className="reset" disabled={saving || settings.level === 'debug'} onClick={() => void change('debug')}>
+              <RotateCcw />恢复默认设置
+            </button>
+          </Row>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </>
+  )
+}
+
 export function SettingsDialog({
   close,
+  providerMachine,
   updateStatus
 }: {
   close: () => void
+  providerMachine?: string
   updateStatus?: UpdateStatus
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -396,6 +464,14 @@ export function SettingsDialog({
       )
     }
   ]
+  const providerGroups = [
+    {
+      title: 'Codex 账户',
+      hint: '管理执行设备上的多个 Codex 登录身份。',
+      keywords: 'codex 账户 登录 多账户 默认 额度',
+      body: <ProviderAccounts initialMachine={providerMachine} />
+    }
+  ]
   const generalGroups = [
     {
       title: '软件更新',
@@ -424,16 +500,26 @@ export function SettingsDialog({
         ]
       : [])
   ]
-  const [page, setPage] = useState('通用')
+  const viewerGroups = [{
+    title: '远程桌面日志',
+    hint: '每个窗口单独保存日志。修改仅对新建会话生效，分享前请检查设备和网络信息。',
+    keywords: '诊断 级别 文件 目录 off error warn info debug trace 调试 追踪',
+    body: <ViewerLogs />
+  }]
+  const [page, setPage] = useState(providerMachine ? 'AI 提供商' : '通用')
   const keyword = query.trim().toLowerCase()
   const heading = keyword ? '搜索结果' : page
   const groups = keyword
-    ? [...generalGroups, ...terminalGroups].filter((group) =>
+    ? [...generalGroups, ...providerGroups, ...viewerGroups, ...terminalGroups].filter((group) =>
         [group.title, group.hint, group.keywords].join(' ').toLowerCase().includes(keyword)
       )
     : page === '通用'
       ? generalGroups
-      : terminalGroups
+      : page === 'AI 提供商'
+        ? providerGroups
+        : page === '远程桌面'
+          ? viewerGroups
+          : terminalGroups
 
   function openPage(name: string) {
     search('')
@@ -457,7 +543,15 @@ export function SettingsDialog({
           <Settings />
           通用
         </button>
+        <button aria-pressed={heading === 'AI 提供商'} onClick={() => openPage('AI 提供商')}>
+          <Blocks />
+          AI 提供商
+        </button>
         <small>工作区</small>
+        <button aria-pressed={heading === '远程桌面'} onClick={() => openPage('远程桌面')}>
+          <Monitor />
+          远程桌面
+        </button>
         <button aria-pressed={heading === '终端'} onClick={() => openPage('终端')}>
           <SquareTerminal />
           终端

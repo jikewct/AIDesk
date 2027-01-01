@@ -242,3 +242,72 @@
   margin: 0 -8px -8px;
   padding: 0 8px 8px;
 }
+.usage-popup .usage-manage {
+  width: 100%;
+  margin-top: 8px;
+  border-top: 1px solid #eee;
+  border-radius: 0;
+  padding: 10px 6px 4px;
+  justify-content: space-between;
+}
+.account-meters {
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #666;
+}
+.account-meters > span {
+  display: grid;
+  grid-template-columns: 30px minmax(36px, 72px) 60px;
+  gap: 7px;
+  align-items: center;
+}
+.account-meters b {
+  text-align: right;
+  font-weight: 500;
+}
+.account-meters progress {
+  width: 100%;
+  height: 5px;
+  appearance: none;
+  border: 0;
+}
+.account-meters progress::-webkit-progress-bar {
+  background: #eee;
+  border-radius: 5px;
+}
+.account-meters progress::-webkit-progress-value {
+  background: #099873;
+  border-radius: 5px;
+}
+.account-meters .critical {
+  color: #cf4240;
+}
+.account-meters .critical progress::-webkit-progress-value {
+  background: #d94645;
+}
+.account-meters .warning progress::-webkit-progress-value {
+  background: #df8c1e;
+}
+.usage-accounts {
+  margin-top: 12px;
+  padding: 0 5px;
+  max-height: 210px;
+  overflow: auto;
+}
+.usage-account-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+.usage-account-line > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.usage-account-line .account-meters {
+  flex: none;
+  width: 145px;
+}

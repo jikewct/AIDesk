@@ -40,6 +40,10 @@ UUID 本身不携带设备地址。客户端跨设备收藏建议保存 `endpoin
 
 以下类型用于 [RPC 返回值](api.md) 和[增量推送](streaming.md)。使用 TypeScript 记法说明 JSON 类型，字段名与线上报文一致。`?` 表示字段可缺省，`null` 表示未设置、未知或尚未发生。时间为 Unix 毫秒，计数器为非负安全整数。V1 的时间和主键需按原格式转换。
 
+### 提供方账户
+
+`AccountSelection` 为 `{kind:"system"}` 或 `{kind:"managed",account_id:string}`，ID 只在执行 Runtime 内有效。会话和受理轮次包含 `account`，新轮次另含 `auth_generation`；旧事件中缺省为未知，不能推断成当前默认账户。新建时未指定账户才解析目标 Runtime 默认值，已有原生线程不可换账户。存储迁移至版本 3，原有已绑定提供方的会话显式使用系统默认，原生 ID 和日志文件不变。详情见[账户接口](accounts.md)。
+
 ### 提供方、模型与配置
 
 ```typescript

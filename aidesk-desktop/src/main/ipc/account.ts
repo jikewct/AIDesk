@@ -48,7 +48,7 @@ export function bindAccount(
   let account: AccountSnapshot['account'] = null
   const remotes = new Map<string, RuntimeDevice>()
   const onlineNames = new Map<string, string>()
-  const viewers = bindViewers(win, runtimeBin, client.dataDir, (owner) => {
+  const viewers = bindViewers(win, runtimeBin, client.dataDir, register, (owner) => {
     const id = owner.endpointId
     if (
       !account ||
@@ -58,7 +58,9 @@ export function bindAccount(
       !remotes.has(id)
     )
       return
-    return onlineNames.get(id)
+    const name = onlineNames.get(id)
+    const device = remotes.get(id)
+    return name && device ? { name, code: device.code } : undefined
   })
   register('viewer:invite', () => client.assistance.issue())
   register('viewer:cancel-invite', () => client.assistance.cancel())
