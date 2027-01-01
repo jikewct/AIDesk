@@ -17,10 +17,9 @@ Host、账号设备、项目、AI 和远控命令的执行路径见[总体架构
 `--server`、`--no-proxy` 只配置新启动的 Host，不覆盖已经运行的 Host。
 大厅只连接已运行的 Host。当前需要手动启动 Host，没有自动启动或系统服务。
 Host 未运行时明确报错，不自动启动临时账号服务或生成身份。
-`identity` 仍可独立离线初始化身份。Viewer 窗口仍由用户桌面侧创建：Windows 使用大厅进程内 Viewer，
-其它平台保留用户侧子进程；本次不将窗口启动迁入 Host。
+`identity` 仍可独立离线初始化身份。启用 `desktop` 后，CLI 的 `view <设备码>` 在当前进程打开 `viewer_node`，AIDesk Desktop 通过 SDK 启动托管子进程。Host 只提供身份和线路服务。
 
-桌面宿主通过 `aidesk-rc::desktop_bridge::DesktopHost` 接入 Viewer／分屏窗口启动、终端按钮和大厅会话状态回调。
+桌面宿主通过 `aidesk-rc::desktop_bridge::DesktopHost` 接入分屏窗口和终端按钮。
 rc 不再硬编码 Runtime 的内部启动命令，具体职责和验收范围见[桌面会话桥接](session-bridge.md)。
 
 ## 编译与 adrt 别名
@@ -257,7 +256,7 @@ adrt lobby
 重复运行 `adrt lobby` 会唤醒已有窗口。关闭窗口隐藏到托盘，退出大厅后 Host 继续运行。
 不同目录的大厅互相独立，不共用设备身份。
 
-大厅的远程桌面复用 rc 查看器，并通过 ADRT 内部入口继承本机身份和 IPC；
+AIDesk 大厅不启动查看器。需要远程桌面时请使用 AIDesk Desktop 或 `adrt view <设备码>`。
 终端使用 `__rc-shell`。数据目录可以包含空格，启动子进程不依赖 `adrt` shell 别名。
 两端仍需有效路由。Host 根据账号设备目录授权，无需打开大厅。
 

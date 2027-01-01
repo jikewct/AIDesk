@@ -20,7 +20,7 @@ pub use remote_control::embedded::privacy_cover;
 #[cfg(feature = "desktop")]
 pub use remote_control::embedded::{audio_agent, host_process};
 #[cfg(feature = "desktop")]
-pub use terminal::EmbeddedView;
+pub use embedded::{Viewer, ViewerDesktop, ViewerOptions};
 pub use terminal::{CopyOptions, ExecOptions, GuiRequest, ShellKind, ShotOptions};
 
 /// Verified account membership, separate from persisted remote-control grants.

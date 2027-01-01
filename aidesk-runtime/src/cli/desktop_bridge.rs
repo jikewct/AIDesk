@@ -129,20 +129,27 @@ mod tests {
     fn viewer_launch_keeps_arguments_literal_and_rejects_other_commands() -> Result<()> {
         let arguments = vec![
             "view".into(),
-            "01".repeat(32),
-            "--name".into(),
-            "Desk ; $(literal)".into(),
-            "--key".into(),
-            "C:/data with spaces/device.key".into(),
-            "--proof-stdin".into(),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+            "--name=Desk ; $(literal)".into(),
+            "--display=-Display 2".into(),
+            "--parent=42".into(),
+            "--popout-pipe".into(),
         ];
-        let command = RuntimeDesktop.viewer_command(&arguments)?;
+        use clap::Parser;
+        let mut command = RuntimeDesktop.viewer_command(&arguments)?;
+        let key = Path::new("C:/data with spaces/device.key");
+        command.arg("--key").arg(key);
+        let options = aidesk_rc::ViewerOptions::try_parse_from(command.get_args())?;
+        assert_eq!(options.key, key);
+        assert_eq!(options.name.as_deref(), Some("Desk ; $(literal)"));
+        assert_eq!(options.display.as_deref(), Some("-Display 2"));
+        assert!(options.popout_pipe && options.uses_stdin());
         let actual: Vec<_> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(actual[0], "__rc-view");
-        assert_eq!(actual[1..], arguments[1..]);
+        assert_eq!(actual[1..arguments.len()], arguments[1..]);
         assert!(RuntimeDesktop.viewer_command(&[]).is_err());
         assert!(RuntimeDesktop.viewer_command(&["shell".into()]).is_err());
         Ok(())

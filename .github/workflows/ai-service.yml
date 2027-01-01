@@ -32,6 +32,8 @@ jobs:
       - run: cargo test --locked -p aidesk-runtime --features desktop --test remote_flow
         env:
           AIDESK_TEST_DESKTOP_TRANSFER: '1'
+      - name: Check standalone remote-control with its default Viewer
+        run: cargo check --locked --manifest-path third_party/remote-control/Cargo.toml -p remote-control --bin remote-control
       - name: Verify embedded and native rc authorization
         run: >-
           cargo test --locked --manifest-path third_party/remote-control/Cargo.toml

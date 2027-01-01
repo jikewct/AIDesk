@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-#[cfg(feature = "desktop")]
-pub use remote_control::embedded::EmbeddedView;
 pub use remote_control::embedded::{
     CpCliOpts as CopyOptions, ExecCliOpts as ExecOptions, GuiReq as GuiRequest, ShellKind,
 };

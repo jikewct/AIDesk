@@ -1,6 +1,4 @@
 use crate::RuntimeClient;
-#[cfg(feature = "desktop")]
-use aidesk_rc::EmbeddedView;
 use aidesk_rc::{CopyOptions, ExecOptions, GuiRequest, ShotOptions};
 use anyhow::Result;
 
@@ -89,12 +87,30 @@ impl RuntimeClient {
     }
 
     #[cfg(feature = "desktop")]
-    /// 启动 Viewer 前核对本机密钥路径，避免窗口连接到其他身份的节点。
-    pub fn view(&self, command: EmbeddedView) -> Result<()> {
-        anyhow::ensure!(
-            command.key()? == self.identity().key_path,
-            "viewer key does not match the local node identity"
-        );
-        command.run(self.create_rc_node_request_callback())
+    /// Desktop 和 CLI 在解析端点、处理父进程生命周期后共用此入口。
+    pub fn prepare_viewer(&self, options: aidesk_rc::ViewerOptions) -> Result<aidesk_rc::Viewer> {
+        aidesk_rc::Viewer::before_run(options, &self.identity().key_path, self.create_rc_node_request_callback())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn view(&self, options: aidesk_rc::ViewerOptions, managed: bool) -> Result<()> {
+        let viewer = self.prepare_viewer(options)?;
+        // 只有托管窗口独占 stdin。父进程退出时通知当前 Viewer，交给正常清理路径回收连接。
+        let (stop_tx, stop) = tokio::sync::watch::channel(false);
+        if managed {
+            std::thread::Builder::new().name("viewer-parent".into()).spawn(move || {
+                use std::io::Read;
+                let _ = std::io::stdin().read(&mut [0]);
+                stop_tx.send_replace(true);
+            })?;
+        }
+        viewer.run(aidesk_rc::ViewerDesktop {
+            stop,
+            viewer_command: aidesk_rc::desktop_bridge::viewer_command,
+            open_terminal: aidesk_rc::desktop_bridge::open_terminal,
+        })
     }
 }
+
+#[cfg(all(test, feature = "desktop"))]
+mod viewer_node_tests;

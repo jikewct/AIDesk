@@ -377,15 +377,14 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 ### 11.1 回调具体发生在哪里
 
-这里有三种不同的通信。以点击大厅中某台设备为例：
+AIDesk Desktop 和 CLI 共用 [viewer_node 连接流程](viewer.md)，通信分为三类。
 
-1. **同进程函数调用。** [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
-2. **本机 Host IPC。** rc 调用大厅传入的 `NodeRequest` 闭包。闭包内部通过本地 IPC 把节点请求交给已运行的 Host，例如 `dial-proof`。Host 返回路由和证明，实际是否允许控制仍由对端 rc 判断。这里没有创建窗口的要求。
-3. **子进程管道。** [非 Windows 大厅](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 确实会启动用户侧 Viewer。父进程用 stdin 传临时会话密钥与证明，用 stdout 接收状态，再在父进程内调用回调。管道也是进程间通信，但不经过 Host 的 JSON 接口。
+1. **进程内回调。** [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) 安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。[RuntimeClient::view](../../aidesk-runtime/src/runtime/client/command.rs) 通过 `ViewerDesktop` 注入分屏命令、终端回调和停止信号。
+2. **本机 Host IPC。** Viewer 通过本次会话的 `NodeRequest` 请求 `dial` 获取连接候选，使用本地已有身份为临时公钥签发证明。对端决定是否允许控制。
+3. **子进程管道。** Desktop 启动 `__rc-view --managed`，从 stdout 读取 `@status`。父进程关闭 stdin 时，Viewer 收到停止信号并清理会话。分离窗口单独使用授权管道。
 
 | 现有桌面回调 | 输入 | 输出与实际作用 |
 | --- | --- | --- |
-| `session_event` | `{ target: EndpointId, phase: SessionPhase }` | `()`。当前 Runtime 实现写 stderr。建议向 UI 事件队列投递后立即返回，避免从后台线程重入 GUI |
 | `viewer_command` | rc 生成的参数列表 | 未启动的 `Command`，映射到当前程序的 `__rc-view`。用户侧 rc 负责启动、观察、取消和回收 |
 | `open_terminal` | `key_path, target` | `()`，在当前用户桌面打开终端。可能启动用户进程 |
 
@@ -393,9 +392,9 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 | 比较项 | A · UI 在本地打开 Viewer，节点请求走 IPC（采用） | B · UI 发打开请求，Host 负责启动 Viewer |
 | --- | --- | --- |
-| 进程复用 | Windows 大厅主窗口及直接 view 可复用发起进程，其他路径沿用现有子进程 | 如果每次由 Host spawn，会增加启动和回收路径。若转给已存在的 UI，则仍可复用进程，但需额外反向通道 |
+| 进程复用 | CLI 在当前进程运行窗口，Desktop 每个受管窗口使用独立子进程 | 如果每次由 Host spawn，会增加启动和回收路径。若转给已存在的 UI，则仍可复用进程，但需额外反向通道 |
 | 窗口与焦点 | 发起方知道当前用户、窗口、主线程和显示器 | 需要选择目标登录会话、定位 UI、协调焦点和退出 |
-| 状态与故障 | 直接接收本地状态。进程内 Viewer 异常可能影响大厅，子进程隔离更好 | 便于集中跟踪，但需维护会话归属、进程失联与清理 |
+| 状态与故障 | Desktop 读取子进程状态和退出码，CLI 直接返回运行结果 | 便于集中跟踪，但需维护会话归属、进程失联与清理 |
 | UI 全部退出后 | 自有窗口按现有生命周期关闭，Host 继续在线 | 若要求会话独立存活，需要独立用户侧 Viewer 或代理，不能只靠 Host 持有状态 |
 | 系统服务适配 | 控制端窗口始终由用户侧创建 | 服务无法可靠地直接显示用户窗口，需要额外的会话代理 |
 | 适用需求 | 用户主动点击、CLI 诊断、绝大多数主 UI 场景 | 仅在外部程序要求唤起另一个已运行 UI 或跨 UI 接管时考虑转发 |
@@ -406,22 +405,20 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 ```mermaid
 sequenceDiagram
-    participant U as Lobby 或主 UI
+    participant U as AIDesk Desktop 或 CLI
     participant V as 用户侧 rc 与 Viewer
     participant H as 常驻 Host
     participant R as 对端 Node
-    opt 账号设备码入口
+    alt CLI view
         U->>H: device.get
         H-->>U: endpoint 和名称
+        U->>V: 当前进程调用 RuntimeClient.view
+    else Desktop
+        U->>V: 启动 __rc-view --managed
     end
-    U->>V: 本地 open_view
-    V->>H: NodeRequest 获取路由与证明
-    H-->>V: 连接所需数据
-    alt Windows 大厅主窗口或直接 view
-        V->>V: 在当前进程运行 Viewer
-    else 现有非 Windows 大厅
-        V->>V: 用户侧创建子进程并接管管道
-    end
+    V->>H: NodeRequest 请求 dial
+    H-->>V: 路由候选和限制
+    V->>V: 使用本地身份签发临时公钥证明
     V->>R: 建立连接并请求授权
     R-->>V: 等待或允许或拒绝
     V-->>U: 本地事件更新界面
@@ -440,7 +437,7 @@ sequenceDiagram
 | `handle.on_session_event(callback).await` | `{ local_id, target, phase }` | `()`，仅更新所属 UI |
 | 现有直接 `view` | `device_code, view_only, addr[], no_public, display?, fps?, mbps?, seconds?` | 当前命令进程运行窗口，正常退出返回 0 |
 
-`open_view` 在用户侧启动独立的桌面版 `aidesk-runtime __rc-view`，每个进程拥有自己的 GUI 主线程。默认查找调用程序同目录下的二进制，可用 `ViewOptions.executable` 指定绝对路径。直接 `view` 和大厅继续沿用上面的调用流程。Host 不启动窗口。
+`open_view` 在用户侧启动独立的桌面版 `aidesk-runtime __rc-view`，每个进程拥有自己的 GUI 主线程。默认查找调用程序同目录下的二进制，可用 `ViewOptions.executable` 指定绝对路径。CLI 的 `view` 在当前进程运行窗口。Host 不启动窗口。
 
 同一调用进程每个目标只允许一个受管窗口。用 `handle.next_event().await` 逐条读取，或用 `on_session_event` 在调用任务中分发。事件含 local_id、target 和 phase。状态包括 Connecting、Waiting、Connected、Paused、Closed、Failed、Cancelled。关闭请求可重复发送，丢弃句柄也会请求关闭。子进程通过 stdin 管道关闭检测父进程退出；等待清理超时后强制结束。回收后释放目标并发限制并发送唯一终态。
 

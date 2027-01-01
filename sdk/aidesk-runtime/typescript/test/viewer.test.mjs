@@ -17,7 +17,9 @@ test(
       `#!/usr/bin/env node
 const fs = require('node:fs')
 fs.writeFileSync(${JSON.stringify(join(dir, 'argv.json'))}, JSON.stringify(process.argv.slice(2)))
-console.log('@status connected')
+for (const status of ['connecting', 'waiting', 'connected', 'first_frame', 'route', 'paused', 'resumed']) {
+  console.log('@status ' + status)
+}
 process.stdin.resume()
 process.stdin.on('end', () => process.exit(0))
 `,
@@ -34,7 +36,7 @@ process.stdin.on('end', () => process.exit(0))
           'Device name',
           (state, error) => {
             phases.push(state)
-            if (state === 'connected') viewer.close()
+            if (state === 'connected' && phases.includes('paused')) viewer.close()
             if (state === 'closed') resolve()
             if (state === 'failed') reject(Error(error))
           },
@@ -47,7 +49,7 @@ process.stdin.on('end', () => process.exit(0))
       if (resolution)
         assert.deepEqual(args.slice(-2), ['--desktop-resolution', resolution])
       else assert.ok(!args.includes('--desktop-resolution'))
-      assert.deepEqual(phases, ['connected', 'closed'])
+      assert.deepEqual(phases, ['connecting', 'connecting', 'connected', 'paused', 'connected', 'closed'])
     }
     assert.throws(
       () =>

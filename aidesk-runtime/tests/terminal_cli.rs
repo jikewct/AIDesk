@@ -107,18 +107,21 @@ fn viewer_reports_missing_build_or_host_and_keeps_internal_commands_hidden() -> 
             .args(["__rc-view", &"01".repeat(32)])
             .output()?;
         ensure!(output.status.code() == Some(255));
-        ensure!(String::from_utf8_lossy(&output.stderr).contains("requires --key"));
+        let error = String::from_utf8_lossy(&output.stderr);
+        ensure!(error.contains("--key"), "{error}");
 
-        for options in [
-            &["--proof-stdin"][..],
-            &["--private-display", "--display", "1"],
+        for (options, expected) in [
+            (&["--proof-stdin"][..], "unexpected argument"),
+            (&["--private-display", "--display", "1"], "reserves stdin"),
+            (&["--display", "1", "--parent", "42", "--popout-pipe"], "reserves stdin"),
         ] {
             let output = Command::new(binary)
                 .args(["__rc-view", "--managed", &"01".repeat(32)])
+                .args(["--key", "device.key"])
                 .args(options)
                 .output()?;
             let error = String::from_utf8_lossy(&output.stderr);
-            ensure!(!output.status.success() && error.contains("reserves stdin"), "{error}");
+            ensure!(!output.status.success() && error.contains(expected), "{error}");
         }
     }
     Ok(())

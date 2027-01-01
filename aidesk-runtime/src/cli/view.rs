@@ -61,6 +61,7 @@ pub(super) use viewer::execute_internal_command;
 mod viewer {
     use super::ViewArgs;
     use crate::cli::Command;
+    use aidesk_rc::ViewerOptions;
     use aidesk_runtime::RuntimeClient;
     use anyhow::Result;
     use clap::Parser;
@@ -87,7 +88,7 @@ mod viewer {
                     args.extend([flag.into(), path.into_os_string()]);
                 }
             }
-            runtime_client.view(aidesk_rc::EmbeddedView::try_parse_from(args)?)?;
+            runtime_client.view(ViewerOptions::try_parse_from(args)?, false)?;
             Ok(0)
         }
     }
@@ -109,13 +110,10 @@ mod viewer {
         // 托管模式用标准输入感知父进程退出，不能同时从这里读取脚本。
         let managed = arguments.first().is_some_and(|a| a == "--managed");
         let arguments = &arguments[usize::from(managed)..];
-        let command = aidesk_rc::EmbeddedView::try_parse_from(std::iter::once(std::ffi::OsString::from("view")).chain(arguments.iter().cloned()))?;
+        let command = ViewerOptions::try_parse_from(std::iter::once(std::ffi::OsString::from("view")).chain(arguments.iter().cloned()))?;
         anyhow::ensure!(!managed || !command.uses_stdin(), "managed viewer reserves stdin for parent lifetime");
-        let runtime_client = RuntimeClient::connect_using_device_key_path(command.key()?.to_owned())?;
-        if managed {
-            aidesk_rc::embedded::watch_viewer_parent()?;
-        }
-        runtime_client.view(command)?;
+        let runtime_client = RuntimeClient::connect_using_device_key_path(command.key.clone())?;
+        runtime_client.view(command, managed)?;
         Ok(0)
     }
 
