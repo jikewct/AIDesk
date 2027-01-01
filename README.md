@@ -25,13 +25,13 @@ AIDesk/
 │   ├── aidesk-server/               账号服务、管理后台与部署指南
 │   ├── aidesk-relay/                中继配置与运行指南
 │   └── protocols/                   按服务和协议组织的接口说明与报文样例
-├── third_party/remote-control/      独立维护的远控 Git 子模块
+├── remote-control/                  远控源码，保留独立 Cargo 工作区
 ├── tests/                           独立集成测试与兼容性验证
 │   ├── aidesk-desktop/              Electron 冒烟测试与模拟设备
 │   ├── aidesk-runtime/              SDK 与真实 Host 联调
 │   ├── aidesk-server/               已部署服务验收
 │   ├── publishing/                  多仓库发布流程测试
-│   └── remote-control/              远控子模块兼容性测试
+│   └── remote-control/              远控接口兼容性测试
 ├── scripts/                         跨项目构建、联调与发布工具
 ├── deploy/aidesk-server/            Dockerfile、Compose 配置与启动脚本
 ├── Cargo.toml                       Rust 工作区成员及共享依赖
@@ -53,11 +53,11 @@ npm run setup
 npm run dev
 ```
 
-已有工作区迁移后也需在根目录重新安装依赖。若旧目录内的子模块有本地修改，请先保存再更新。`npm run dev` 编译并托管本次 Host，关闭 UI 或按 Ctrl+C 会一并停止 Host。已有 Host 时默认拒绝启动。保存工作后可用 `npm run dev -- --restart` 正常退出同目录托盘并接管 Host（也支持 `--restart-host`），或用 `npm run dev:isolated` 启动独立的临时环境。详见[开发模式说明](docs/aidesk-desktop/README.md#启动)。
+已有工作区迁移后也需在根目录重新安装依赖。`npm run dev` 编译并托管本次 Host，关闭 UI 或按 Ctrl+C 会一并停止 Host。已有 Host 时默认拒绝启动。保存工作后可用 `npm run dev -- --restart` 正常退出同目录托盘并接管 Host（也支持 `--restart-host`），或用 `npm run dev:isolated` 启动独立的临时环境。详见[开发模式说明](docs/aidesk-desktop/README.md#启动)。
 
 | 根目录命令 | 用途 |
 | --- | --- |
-| `npm run setup` | 检出固定版本的子模块并按根锁文件执行 npm ci |
+| `npm run setup` | 按根锁文件执行 npm ci |
 | `npm run dev`、`npm run dev:isolated` | 构建桌面 Runtime，启动常规或隔离开发环境 |
 | `npm run helper:install` | 在 Windows 上编译并手动安装或更新桌面服务和 Helper，需管理员授权 |
 | `npm run dev:ui`、`npm start` | 仅启动 UI 开发服务器、预览已构建的 UI |

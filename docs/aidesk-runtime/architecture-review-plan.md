@@ -100,7 +100,7 @@ Runtime 从 DeviceService 获取已准备的身份后转换传入。RcService �
 
 ### 3.5 底层知道上层内部启动命令：需要反转回调
 
-证据：`third_party/remote-control/apps/remote-control/src/embedded.rs::open_terminal`
+证据：`remote-control/apps/remote-control/src/embedded.rs::open_terminal`
 使用 current_exe 和 `__rc-shell` 组装上层进程启动参数。
 这是运行时契约耦合，即使底层 Cargo 没有 aidesk-runtime 依赖也成立。
 

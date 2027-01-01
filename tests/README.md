@@ -11,6 +11,6 @@
 | [aidesk-runtime](aidesk-runtime/) | TypeScript SDK 连接真实 Host，使用临时数据和模拟账号服务 | `npm run test:host` |
 | [aidesk-server](aidesk-server/) | 已部署服务的就绪状态、管理员登录、查询与退出 | 按[部署说明](../docs/aidesk-server/deployment.md)准备服务后运行 `python3 tests/aidesk-server/smoke.py` |
 | [publishing](publishing/) | 临时 Git 仓库中的发布流程 | `python3 -m unittest discover -s tests/publishing` |
-| [remote-control](remote-control/README.md) | 第三方远控接口兼容性 | `cargo test --locked -p aidesk-remote-control-tests` |
+| [remote-control](remote-control/README.md) | 远控接口兼容性 | `cargo test --locked -p aidesk-remote-control-tests` |
 
 Cargo 自动发现的集成测试保留在各 crate 的 `tests/` 中，桌面端与 SDK 的单元测试由各包运行。根目录 `npm test` 的默认范围见[开发说明](../README.md#开发)。兼容性测试包属于 Cargo 工作区，需单独指定或使用 `cargo test --workspace`。

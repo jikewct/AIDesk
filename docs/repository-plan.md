@@ -4,7 +4,7 @@
 
 ## 构建与目录
 
-根目录 package.json 统一开发与验收入口。npm workspace 管理 [aidesk-desktop](aidesk-desktop/README.md) 和 [sdk/aidesk-runtime/typescript](aidesk-runtime/typescript-sdk.md)，依赖版本锁定在根 package-lock.json。根目录 [Cargo 工作区](rust-workspace.md) 管理 aidesk-runtime、aidesk-server、aidesk-relay、Runtime 内部库和兼容性测试。[独立测试](../tests/README.md)按项目或功能归档，服务端部署工具位于 `deploy/aidesk-server/`，远控子模块位于 third_party/remote-control。
+根目录 package.json 统一开发与验收入口。npm workspace 管理 [aidesk-desktop](aidesk-desktop/README.md) 和 [sdk/aidesk-runtime/typescript](aidesk-runtime/typescript-sdk.md)，依赖版本锁定在根 package-lock.json。根目录 [Cargo 工作区](rust-workspace.md) 管理 aidesk-runtime、aidesk-server、aidesk-relay、Runtime 内部库和兼容性测试。[独立测试](../tests/README.md)按项目或功能归档，服务端部署工具位于 `deploy/aidesk-server/`，远控源码位于 `remote-control/`，与 AIDesk 一起提交，保留独立的 Cargo 工作区。
 
 [桌面构建脚本](../scripts/desktop.mjs) 读取 Cargo 输出中的可执行文件路径，传给 Electron 和 SDK 测试。SDK 独立构建，Electron 类型检查前生成 SDK 产物。组合测试复用同一份 SDK 构建。跨仓库维护工具归入根 scripts，[发布脚本](publishing.md) 保留旧入口转发。
 
@@ -37,5 +37,5 @@ Rust 新业务沿用 project_service 和 ai_service 的分层。出现独立消�
 | --- | --- |
 | 桌面端、SDK | 类型检查、单元测试、SDK 协议测试。主进程或 SDK 变化加真实 Host 测试 |
 | Runtime、共享协议、跨端构建脚本 | 默认测试、相关 Rust 集成测试、SDK 真实 Host 测试和隔离 smoke。项目重点跑 projects，生命周期重点跑 host_lifecycle、host_stop |
-| Cargo 公共配置、子模块指针 | 覆盖受影响的 Rust 包和第三方兼容性测试，desktop 与无 desktop 配置分开记录结果 |
+| Cargo 公共配置、远控源码 | 覆盖受影响的 Rust 包和远控兼容性测试，desktop 与无 desktop 配置分开记录结果 |
 | Server、Relay、部署 | 保留现有 Server Compose 工作流，独立验证 Relay 构建和测试。公共依赖变化也触发对应任务 |

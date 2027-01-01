@@ -2,7 +2,7 @@
   "name": "aidesk-monorepo",
   "private": true,
   "scripts": {
-    "setup": "git submodule update --init --recursive && npm ci",
+    "setup": "npm ci",
     "dev": "node scripts/desktop.mjs dev",
     "helper:install": "node scripts/desktop.mjs helper:install",
     "upgrade:host": "node scripts/desktop.mjs upgrade-host",

@@ -16,8 +16,8 @@
 | AuthClient | 调用账号设备 HTTP API | [client.rs](../../aidesk-runtime/crates/aidesk-device/src/client.rs)：`AuthClient` |
 | PermissionService | 按本机身份和当前账号设备关系决定访问权限 | [授权规则](permission-service.md) |
 | RcService | 启动和管理 rc Node，通过[适配器](../../aidesk-runtime/crates/aidesk-rc/src/authorization.rs)映射操作并调用统一校验函数 | [lib.rs](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs)：`RcService::start_with_authorization/request_handler/account_peer_sync` |
-| rc Node | 设备路由、身份凭证、授权、连接池、远控会话和状态 | [node/request.rs](../../third_party/remote-control/apps/remote-control/src/node/request.rs)：`Node::request`；[node/hosting.rs](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) |
-| RuntimeClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[embedded.rs](../../third_party/remote-control/apps/remote-control/src/embedded.rs) |
+| rc Node | 设备路由、身份凭证、授权、连接池、远控会话和状态 | [node/request.rs](../../remote-control/apps/remote-control/src/node/request.rs)：`Node::request`；[node/hosting.rs](../../remote-control/apps/remote-control/src/node/hosting.rs) |
+| RuntimeClient / rc embedded | CLI 远控命令适配，调用 rc 客户端能力并注入本地 IPC 回调 | [command.rs](../../aidesk-runtime/src/runtime/client/command.rs)、[embedded.rs](../../remote-control/apps/remote-control/src/embedded.rs) |
 | DesktopHost | 用户桌面侧窗口、终端和会话回调桥接 | [desktop_bridge.rs](../../aidesk-runtime/src/cli/desktop_bridge.rs)：`viewer_command/open_terminal/session_event` |
 | aidesk-server | 提供账号、设备目录及在线记录 API，不转发终端或桌面数据 | [lib.rs](../../aidesk-server/src/lib.rs)、[devices.rs](../../aidesk-server/src/devices.rs) |
 
@@ -128,7 +128,7 @@ Host::start_runtime_host
 | --- | --- | --- |
 | [本机 IPC](../../aidesk-runtime/src/runtime/transport/ipc.rs) | `listen_for_local_ipc_connections` → `handle_local_ipc_connection` → `read_authenticated_ipc_request` → `dispatch_local_ipc_request` | JSON 调用 `handle_local_json_request`，AI 握手调用 `handle_local_ai_connection`，rc 文本调用 `handle_local_rc_command` |
 | [跨设备项目与 AI](../../aidesk-runtime/crates/aidesk-rc/src/project.rs) | rc 的 `accept_loop` 协商到 `aidesk/project/1` 后进入 `handle_application_quic_connection` | 首字节为零进入 `handle_remote_ai_stream`，其余进入 `handle_remote_project_request`，按文件任务前缀或项目 JSON 分发 |
-| [本机远控数据代理](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) | 首次收到 `term-proxy` 时才调用 `ensure_term_proxy` 创建监听器 | `term_proxy_loop` → `handle_term_proxy_conn` |
+| [本机远控数据代理](../../remote-control/apps/remote-control/src/node/hosting.rs) | 首次收到 `term-proxy` 时才调用 `ensure_term_proxy` 创建监听器 | `term_proxy_loop` → `handle_term_proxy_conn` |
 
 **AI 订阅**　`AiSubscription::subscribe_to_session` 调用 `attach_to_session_stream`。同一目标优先复用连接。新建连接时，`Connection::connect_to_ai_stream` 先通过 `load_connection_info_from_descriptor` 读取本机 IPC 描述文件，再调用 `connect_authenticated_stream` 连接并发送令牌，最后发起 `ai.connect` 握手。断线重连时通过同一个订阅入口恢复游标。
 
@@ -236,7 +236,7 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 详见 [Viewer 连接流程与调试指南](viewer.md)，包含入口分流、首拨、握手、重连和退出时的函数链接与断点。
 
-[查看器入口](../../third_party/remote-control/apps/remote-control/src/view/mod.rs)在拨号前准备设备身份、运行时和线路。各入口的资源来源如下。
+[查看器入口](../../remote-control/apps/remote-control/src/view/mod.rs)在拨号前准备设备身份、运行时和线路。各入口的资源来源如下。
 
 | 入口 | 身份与线路 | 运行时和端点 |
 | --- | --- | --- |
@@ -247,9 +247,9 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 原生 CLI 显式指定 `--key`、`--addr`、`--via`、`--relay` 或 `--standalone` 时跳过节点发现。已收到的拒绝、无效签名和损坏的计划会导致启动失败。`--no-public` 在首次拨号和线路刷新时都有效。是否可以刷新线路、探测直连和上报直连地址取决于线路来源。
 
-1. [prepare_and_run_viewer](../../third_party/remote-control/apps/remote-control/src/view/connection.rs) 启动一次首拨，同时准备输入队列、时间基准、画质和解码能力。Windows 同步启动独立的窗口线程和渲染线程。macOS 和 Linux 等握手给出画面尺寸后在主线程建窗。
+1. [prepare_and_run_viewer](../../remote-control/apps/remote-control/src/view/connection.rs) 启动一次首拨，同时准备输入队列、时间基准、画质和解码能力。Windows 同步启动独立的窗口线程和渲染线程。macOS 和 Linux 等握手给出画面尺寸后在主线程建窗。
 2. `run_core` 接收首拨结果，按需重试，再用最终端点的证明发送 Hello。窗口提前关闭时取消首拨，释放自建端点，保留借用端点。
-3. [run_connected](../../third_party/remote-control/apps/remote-control/src/view/session.rs) 接管连接和控制流，完成应用层握手、接入画面并启动重连监督。切换连接时复用窗口、输入队列和渲染线程。退出时先停止会话服务，再回收端点，最后由运行时的所有者决定何时释放运行时。
+3. [run_connected](../../remote-control/apps/remote-control/src/view/session.rs) 接管连接和控制流，完成应用层握手、接入画面并启动重连监督。切换连接时复用窗口、输入队列和渲染线程。退出时先停止会话服务，再回收端点，最后由运行时的所有者决定何时释放运行时。
 
 ### 项目与会话管理
 
@@ -344,13 +344,13 @@ Runtime 无需始终和账号下每台设备保持远控会话。平时节点保
 
 ### embedded 如何借用 Node 的连接池
 
-[rc embedded](../../third_party/remote-control/apps/remote-control/src/embedded.rs) 是链接进调用进程的 Rust 接口，由 `aidesk_rc::embedded` 重新导出。后台 Host 中的 rc Node 则长期持有设备身份和连接池。短命的 CLI 进程无法直接使用另一个进程内的 QUIC 连接对象，因此 Node 提供只监听本机回环地址的 `term-proxy`，把一次本地 TCP 会话接到一个远端 QUIC 双向流。
+[rc embedded](../../remote-control/apps/remote-control/src/embedded.rs) 是链接进调用进程的 Rust 接口，由 `aidesk_rc::embedded` 重新导出。后台 Host 中的 rc Node 则长期持有设备身份和连接池。短命的 CLI 进程无法直接使用另一个进程内的 QUIC 连接对象，因此 Node 提供只监听本机回环地址的 `term-proxy`，把一次本地 TCP 会话接到一个远端 QUIC 双向流。
 
 | 通道 | 建立方式 | 承载内容 |
 | --- | --- | --- |
 | Runtime IPC | Host 启动时发布 `node-ipc.json`，客户端通过 [create_rc_node_request_callback](../../aidesk-runtime/src/runtime/client/mod.rs) 回调访问 | 用 IPC 令牌请求 `term-proxy`，取得代理地址和独立的代理令牌 |
-| 本地代理 | [ensure_term_proxy](../../third_party/remote-control/apps/remote-control/src/node/request.rs) 首次绑定 `127.0.0.1:0`，系统分配端口。后续查询复用监听地址和令牌 | 每次操作新建 TCP 连接，依次写入 32 字节代理令牌、32 字节目标端点和一个 term OPEN 帧 |
-| 跨设备连接 | [handle_term_proxy_conn](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) 按目标取池中连接或新建连接，打开独立双向流 | Node 用自身设备身份发送 OPEN，之后双向搬运 term 帧。远端仍须检查权限 |
+| 本地代理 | [ensure_term_proxy](../../remote-control/apps/remote-control/src/node/request.rs) 首次绑定 `127.0.0.1:0`，系统分配端口。后续查询复用监听地址和令牌 | 每次操作新建 TCP 连接，依次写入 32 字节代理令牌、32 字节目标端点和一个 term OPEN 帧 |
+| 跨设备连接 | [handle_term_proxy_conn](../../remote-control/apps/remote-control/src/node/hosting.rs) 按目标取池中连接或新建连接，打开独立双向流 | Node 用自身设备身份发送 OPEN，之后双向搬运 term 帧。远端仍须检查权限 |
 
 例如，连续运行两次 `desktop shot`，两个 CLI 进程各自建立本地 TCP 连接，Node 可以在同一条 QUIC 连接上先后打开两个流。第一个 CLI 退出后，Node 仍可保留连接供第二次使用。代理只理解 rc 的 term 协议，不接受任意主机和端口。它也不负责[桌面窗口桥接](session-bridge.md)。
 
@@ -398,10 +398,10 @@ desktop::execute_command → execute_shot → RemoteContext::resolve
 
 相关源码：
 
-- [term/cli.rs](../../third_party/remote-control/apps/remote-control/src/term/cli.rs)：`gui_call`、`shot`。
-- [term/client.rs](../../third_party/remote-control/apps/remote-control/src/term/client.rs)：`try_connect_pooled`、`open_session`、`connect`。
-- [node/hosting.rs](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs)：`handle_term_proxy_conn`、`open_pooled_term_stream`、`serve_term`、`serve_desktop`。
-- [term/host.rs](../../third_party/remote-control/apps/remote-control/src/term/host.rs)：`serve_gui`、`serve_shell`、`serve_exec`、`serve_put`、`serve_get`。
+- [term/cli.rs](../../remote-control/apps/remote-control/src/term/cli.rs)：`gui_call`、`shot`。
+- [term/client.rs](../../remote-control/apps/remote-control/src/term/client.rs)：`try_connect_pooled`、`open_session`、`connect`。
+- [node/hosting.rs](../../remote-control/apps/remote-control/src/node/hosting.rs)：`handle_term_proxy_conn`、`open_pooled_term_stream`、`serve_term`、`serve_desktop`。
+- [term/host.rs](../../remote-control/apps/remote-control/src/term/host.rs)：`serve_gui`、`serve_shell`、`serve_exec`、`serve_put`、`serve_get`。
 
 ## 6. 远控协议与桌面桥接
 
@@ -417,8 +417,8 @@ desktop::execute_command → execute_shot → RemoteContext::resolve
 QUIC 可以直连，也可按网络情况回退 relay；账号服务器不承担远控数据转发。
 
 协议定义：
-[term/protocol.rs](../../third_party/remote-control/apps/remote-control/src/term/protocol.rs)、
-[rc-proto/proto.rs](../../third_party/remote-control/crates/rc-proto/src/proto.rs)。
+[term/protocol.rs](../../remote-control/apps/remote-control/src/term/protocol.rs)、
+[rc-proto/proto.rs](../../remote-control/crates/rc-proto/src/proto.rs)。
 
 桌面构建还有隐藏入口 `__rc-view`、`__rc-shell`、`audio-agent`，以及仅 macOS 的 `privacy-cover`。
 `__rc-view`、`__rc-shell` 使用已准备的 endpoint_id，经本地 Runtime 校验身份，不再查询设备码。

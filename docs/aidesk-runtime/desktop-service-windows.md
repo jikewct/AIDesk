@@ -101,7 +101,7 @@ Host 保存连接前的模式（包括刷新率），同一显示器的连接可
 从仓库根目录运行 `npm test` 和 `npm run smoke`。Windows 另外运行：
 
 ```powershell
-cargo test --manifest-path third_party/remote-control/Cargo.toml --locked -p remote-control --no-default-features --features desktop,embedded --lib desktop_broker --target-dir target
+cargo test --manifest-path remote-control/Cargo.toml --locked -p remote-control --no-default-features --features desktop,embedded --lib desktop_broker --target-dir target
 ```
 
 真机测试包括：普通桌面操作；已连接时锁屏；锁屏状态新建连接；鼠标移动/点击与键盘输入；解锁后恢复 WGC；UAC；停止/重启服务；检查文件、终端和 AI 仍以用户身份运行。不要将登录密码写入脚本、命令行或日志。

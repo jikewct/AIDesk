@@ -53,9 +53,8 @@ cargo test -p aidesk-remote-control-tests --test rc_node_lifecycle --locked
 系统退出信号、本机 IPC 注册或服务交接流程。节点使用 rc 默认监听策略，
 不限定回环地址；测试关闭 LAN 发现和公共 relay，也不配置其他设备。
 
-为公开这些接口，submodule 中将原应用入口实现移到 lib.rs，二进制入口转调 run_cli，
+为公开这些接口，`remote-control/` 中将原应用入口实现移到 lib.rs，二进制入口转调 run_cli，
 导出 Node、NodeOptions，并修正 macOS 非 desktop 构建的条件编译。
-这些 fork 改动需要提交到 rc fork，再更新父仓库的 submodule 指针，才能在新 clone 中复现。
 
 第四步验证两个真实 Node 的设备发现以外的连接流程，无须修改 rc 源码。
 

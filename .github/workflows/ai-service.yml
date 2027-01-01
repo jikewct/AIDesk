@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'aidesk-runtime/**'
-      - 'third_party/remote-control'
+      - 'remote-control/**'
       - 'aidesk-desktop/**'
       - 'sdk/aidesk-runtime/**'
       - 'tests/aidesk-runtime/**'
@@ -22,8 +22,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -34,7 +32,7 @@ jobs:
           AIDESK_TEST_DESKTOP_TRANSFER: '1'
       - name: Verify embedded and native rc authorization
         run: >-
-          cargo test --locked --manifest-path third_party/remote-control/Cargo.toml
+          cargo test --locked --manifest-path remote-control/Cargo.toml
           -p remote-control --no-default-features --features embedded --lib --
           embedding_policy_replaces_grants account_membership_auto_accepts
           terminal_and_admin_writes_require

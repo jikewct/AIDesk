@@ -11,10 +11,9 @@ Compose 文件位于 `deploy/aidesk-server/`，所有命令从仓库根目录执
 ## 一键启动
 
 云服务器需安装 Docker Engine、Compose v2 插件（支持 `up --wait`）、Git 和 OpenSSL。
-检出代码时包含 submodule，然后从仓库根目录执行：
+检出代码后，从仓库根目录执行以下命令。
 
 ```bash
-git submodule update --init --recursive
 ./deploy/aidesk-server/up.sh
 ```
 

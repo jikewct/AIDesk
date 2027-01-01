@@ -13,8 +13,7 @@ on:
       - 'aidesk-runtime/crates/*/Cargo.toml'
       - 'aidesk-relay/Cargo.toml'
       - 'tests/remote-control/Cargo.toml'
-      - 'third_party/remote-control'
-      - '.gitmodules'
+      - 'remote-control/**'
       - 'Cargo.lock'
       - '.github/workflows/server-compose.yml'
 
@@ -29,8 +28,6 @@ jobs:
       COMPOSE_FILE: deploy/aidesk-server/compose.yaml
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Build and start stack
         run: ./deploy/aidesk-server/up.sh
       - name: Verify APIs and idempotent administrator bootstrap

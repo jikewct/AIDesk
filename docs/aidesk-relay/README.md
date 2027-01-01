@@ -1,8 +1,8 @@
 # AIDesk Relay
 
-直接使用 `third_party/remote-control` 中的 rc-relay 实现。
+直接使用 `remote-control` 中的 rc-relay 实现。
 `aidesk-relay` 仅将入口转调到 `rc_relay::cli::main()`，不另写中继协议或成员管理逻辑。
-也可直接部署原 rc-relay 二进制；完整配置及部署方式见 [rc-relay 说明](../../third_party/remote-control/apps/rc-relay/README.md)。
+也可直接部署原 rc-relay 二进制；完整配置及部署方式见 [rc-relay 说明](../../remote-control/apps/rc-relay/README.md)。
 
 ```bash
 cargo build -p aidesk-relay --locked

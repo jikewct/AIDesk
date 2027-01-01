@@ -7,8 +7,8 @@ command -v docker >/dev/null 2>&1 || { echo 'Docker is required.' >&2; exit 1; }
 docker compose version >/dev/null
 docker info >/dev/null 2>&1 || { echo 'Docker daemon is not running or is inaccessible.' >&2; exit 1; }
 command -v openssl >/dev/null 2>&1 || { echo 'OpenSSL is required to initialize secrets.' >&2; exit 1; }
-test -f third_party/remote-control/Cargo.toml || {
-  echo 'Initialize the rc submodule: git submodule update --init --recursive' >&2
+test -f remote-control/Cargo.toml || {
+  echo 'Missing remote-control/Cargo.toml. Check the AIDesk source checkout.' >&2
   exit 1
 }
 

@@ -21,7 +21,7 @@ default-members = [
     "aidesk-runtime/crates/aidesk-storage",
     "aidesk-runtime/crates/aidesk-agent",
 ]
-exclude = ["third_party/remote-control"]
+exclude = ["remote-control"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,18 +43,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 aidesk-device = { path = "aidesk-runtime/crates/aidesk-device" }
-rc-ident = { path = "third_party/remote-control/crates/rc-ident" }
-rc-net = { path = "third_party/remote-control/crates/rc-net" }
-rc-node = { path = "third_party/remote-control/crates/rc-node" }
-rc-proto = { path = "third_party/remote-control/crates/rc-proto" }
-rc-relay = { path = "third_party/remote-control/apps/rc-relay", default-features = false }
+rc-ident = { path = "remote-control/crates/rc-ident" }
+rc-net = { path = "remote-control/crates/rc-net" }
+rc-node = { path = "remote-control/crates/rc-node" }
+rc-proto = { path = "remote-control/crates/rc-proto" }
+rc-relay = { path = "remote-control/apps/rc-relay", default-features = false }
 
 # Cargo uses patches from the root workspace. Keep these aligned with the
-# pinned remote-control workspace for packages used by AIDesk.
+# remote-control workspace for packages used by AIDesk.
 [patch.crates-io]
-iroh = { path = "third_party/remote-control/vendor/iroh" }
-iroh-relay = { path = "third_party/remote-control/vendor/iroh-relay" }
-netdev = { path = "third_party/remote-control/vendor/netdev" }
-netwatch = { path = "third_party/remote-control/vendor/netwatch" }
-noq-proto = { path = "third_party/remote-control/vendor/noq-proto" }
-winit = { path = "third_party/remote-control/vendor/winit" }
+iroh = { path = "remote-control/vendor/iroh" }
+iroh-relay = { path = "remote-control/vendor/iroh-relay" }
+netdev = { path = "remote-control/vendor/netdev" }
+netwatch = { path = "remote-control/vendor/netwatch" }
+noq-proto = { path = "remote-control/vendor/noq-proto" }
+winit = { path = "remote-control/vendor/winit" }

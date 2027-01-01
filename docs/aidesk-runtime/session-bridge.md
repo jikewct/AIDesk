@@ -17,13 +17,13 @@
 
 ## 回调如何接入
 
-[cli::run](../../aidesk-runtime/src/cli/mod.rs) 在桌面构建中通过 [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs)，在 `lobby`、`view` 和 `__rc-view` 入口调用 [desktop_bridge::install](../../aidesk-runtime/src/cli/desktop_bridge.rs)。它把实现了 `DesktopHost` 的 `RuntimeDesktop` 注册到 [rc 的进程内 OnceLock](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs)。每个进程只能安装一次。Viewer 子进程有独立的内存，因此也要安装，才能继续打开分屏或终端。
+[cli::run](../../aidesk-runtime/src/cli/mod.rs) 在桌面构建中通过 [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs)，在 `lobby`、`view` 和 `__rc-view` 入口调用 [desktop_bridge::install](../../aidesk-runtime/src/cli/desktop_bridge.rs)。它把实现了 `DesktopHost` 的 `RuntimeDesktop` 注册到 [rc 的进程内 OnceLock](../../remote-control/apps/remote-control/src/embedded/desktop_bridge.rs)。每个进程只能安装一次。Viewer 子进程有独立的内存，因此也要安装，才能继续打开分屏或终端。
 
 这里的 `DesktopHost` 指桌面程序提供的回调接口，后台 `runtime::Host` 则拥有设备身份、IPC 和节点。rc 持有会话，AIDesk 决定如何调用本机应用。这样 rc 无需依赖 AIDesk 的命令行结构。调用回调本身不经过 TCP。
 
 ### 从大厅打开 Viewer 子进程
 
-以 macOS 和 Linux 大厅为例，具体调用见 [lobby/backend.rs](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 和 [内部命令入口](../../aidesk-runtime/src/cli/view.rs)。
+以 macOS 和 Linux 大厅为例，具体调用见 [lobby/backend.rs](../../remote-control/apps/remote-control/src/lobby/backend.rs) 和 [内部命令入口](../../aidesk-runtime/src/cli/view.rs)。
 
 1. 大厅准备目标端点和 Viewer 参数，rc 调用 `viewer_command`。AIDesk 检查首个参数为 `view`，把它映射为当前可执行文件的 `__rc-view` 子命令，逐项保留其余参数。
 2. 回调返回尚未启动的 Command。rc 补齐密钥路径、配置标准流、启动并跟踪子进程。会话证明经标准输入交付，状态由标准输出回传。

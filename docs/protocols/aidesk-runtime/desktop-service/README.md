@@ -21,7 +21,7 @@
 
 成功响应的数据长度必须等于 width × height × 4，并与本次请求尺寸完全一致。单边最多 16384，总像素最多 16777216。Host 使用自己请求的尺寸确定接收上限，再验证头部与精确长度，不按对端自报尺寸分配缓冲区。错误响应的宽、高、行长度均为 0，错误文本最多 4096 字节。截断、额外字节、未知格式或错误尺寸均拒绝处理。
 
-共享样例见 [v2.json](../../../../third_party/remote-control/docs/protocols/desktop-service/v2.json)，编码／解码测试直接使用该文件。1080p 完整响应为 8294424 字节；这部分数据只经过本机管道，Host → Viewer 仍使用 H.264／HEVC 视频。
+共享样例见 [v2.json](../../../../remote-control/docs/protocols/desktop-service/v2.json)，编码／解码测试直接使用该文件。1080p 完整响应为 8294424 字节；这部分数据只经过本机管道，Host → Viewer 仍使用 H.264／HEVC 视频。
 
 ## 更新要求
 

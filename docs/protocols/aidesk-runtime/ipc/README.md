@@ -6,9 +6,9 @@
 
 | 入口 | 启动时机 | 接收和处理 |
 | --- | --- | --- |
-| [serve_endpoint](../../../../third_party/remote-control/apps/remote-control/src/node/lifecycle.rs) | 节点创建或重建 iroh 端点时 | `accept_loop` 接收跨设备 QUIC 连接，`network_loop` 观察地址变化，启用 LAN 时 `discovery::respond` 应答 UDP 查询 |
+| [serve_endpoint](../../../../remote-control/apps/remote-control/src/node/lifecycle.rs) | 节点创建或重建 iroh 端点时 | `accept_loop` 接收跨设备 QUIC 连接，`network_loop` 观察地址变化，启用 LAN 时 `discovery::respond` 应答 UDP 查询 |
 | [LocalIpcServer::bind_and_start_listening](../../../../aidesk-runtime/src/runtime/transport/ipc.rs) | Host 注册好远端回调后 | 绑定回环 TCP 并发布 `node-ipc.json`。由 `listen_for_local_ipc_connections` 接收连接，`handle_local_ipc_connection` 读首帧并鉴权 |
-| [ensure_term_proxy](../../../../third_party/remote-control/apps/remote-control/src/node/request.rs) | 首次收到 rc 文本命令 `term-proxy` 时 | 独立回环 TCP 通过 `term_proxy_loop` 和 `handle_term_proxy_conn` 复用节点远程连接池 |
+| [ensure_term_proxy](../../../../remote-control/apps/remote-control/src/node/request.rs) | 首次收到 rc 文本命令 `term-proxy` 时 | 独立回环 TCP 通过 `term_proxy_loop` 和 `handle_term_proxy_conn` 复用节点远程连接池 |
 
 监听器遇到系统调用中断、连接中止或连接重置时继续接收。其他 `accept` 错误先通知 Host，再等待已有连接收尾。监听任务意外退出也会唤醒 Host。CLI 清理资源后以非零状态退出。单个连接的鉴权或报文错误只影响该连接。
 

@@ -13,22 +13,19 @@ Runtime 已接入账号、设备管理 CLI、前台通信节点 `host`、`exec`/
 | `aidesk-runtime/crates/aidesk-rc` | RcService，使用 DeviceService 身份管理嵌入式 Node 启停 |
 | `aidesk-runtime/crates/aidesk-device` | HTTP 账号客户端、DeviceService 和会话存储，详见 [DeviceService 设计](aidesk-runtime/device-service.md) 和 [客户端说明](aidesk-runtime/device-client.md) |
 | `tests/remote-control` | 独立 rc 兼容性测试包，其他第三方测试按项目另建目录 |
-| `third_party/remote-control` | rc fork 的 submodule，保留独立 workspace |
+| `remote-control` | 仓库内的远控源码，保留独立 Cargo 工作区和锁文件 |
 
 ## 获取与构建
 
 ```bash
 # 在 AIDesk 仓库根目录执行
-git submodule update --init --recursive
 cargo build --workspace --locked
 ```
 
-项目通信、大厅面板和同账号授权已包含在锁定的 rc 提交中，无需手动应用补丁。
-从旧版本升级时，若子模块中仍有手动应用的补丁，先用 `git -C third_party/remote-control diff` 核对并保存本地改动，再更新子模块。
+普通 Git 检出已包含远控源码。AIDesk 使用根目录的 Cargo 工作区，通过路径依赖引用 `remote-control/` 下的包。单独开发远控应用时从 `remote-control/` 目录运行 Cargo，以使用该工作区的构建配置。
 
 ```bash
 git pull --ff-only
-git submodule update --init --recursive
 cargo check --workspace --all-targets --locked
 cargo fmt -p aidesk-device -p aidesk-rc -p aidesk-runtime -p aidesk-server -p aidesk-relay -p aidesk-remote-control-tests -- --check
 ```
@@ -43,7 +40,7 @@ cargo fmt -p aidesk-device -p aidesk-rc -p aidesk-runtime -p aidesk-server -p ai
 ## 测试范围
 
 ```bash
-# 默认应用和业务库，不包含第三方兼容性测试包
+# 默认应用和业务库，不包含远控兼容性测试包
 cargo test --locked
 # 独立运行 rc 兼容性测试
 cargo test -p aidesk-remote-control-tests --locked
@@ -59,9 +56,7 @@ cargo test --workspace --locked
 
 ## rc 版本管理
 
-submodule 来源为 https://github.com/jikewct/remote-control.git，初始固定提交为
-`715d07e04d670ad345625e9e109559986c1a08ab`，对应 rc 1.5.0。
-实际使用的版本以 Git 记录的 submodule 提交为准，不自动跟随分支更新。
+远控源码从 [remote-control 的 c137ce26 快照](https://github.com/jikewct/remote-control/tree/c137ce2638670a08e781fc82e4175c988c114fb3) 导入，保留[原许可证](../remote-control/LICENSE)。后续源码与 AIDesk 在同一仓库提交。
 
 根 Cargo.toml 显式配置当前依赖图所需的六项 vendor 补丁。
 winit 的 vendor 补丁用于可选的 `desktop` 构建；默认仍为 headless host。
@@ -71,13 +66,10 @@ rc 自身的 profile 和 .cargo/config.toml 不会自动应用于本 workspace�
 其中 noq 1.4.0 与 vendored noq-proto 1.4.0 配套。
 直接删除锁文件或全量更新依赖可能选中接口不兼容的版本，依赖升级需要重新构建验证。
 
-升级时先在 rc fork 完成同步与验证，再在 submodule 中检出选定提交，
-核对根补丁配置、更新本仓库 Cargo.lock 并执行上述构建检查。
-将 submodule 新提交指针、补丁配置和锁文件一并提交。
-后续的库接口提取改动应先提交到 rc fork，再更新本仓库指针。
+更新公共依赖时，核对两个工作区的补丁配置，按需更新各自的锁文件并验证受影响的 AIDesk 包。
 
-当前通过 path 依赖使用 rc 的公共库。为生命周期测试，submodule 中已增加
+当前通过 path 依赖使用 rc 的公共库。为生命周期测试，远控工作区中已增加
 remote-control 的 library target 和 Node 最小公开接口，尚未完成 Node 与应用的全面解耦，
 独立文件服务接口尚未提取，`cp` 复用终端协议中的文件传输。终端和桌面操作命令通过
 `embedded` feature 适配 AIDesk 身份和本地 IPC，
-未启用该 feature 时保留 rc 原有入口。fork 改动未提交时，父仓库的 submodule 指针无法保存这些源码改动。
+未启用该 feature 时保留 rc 原有入口。

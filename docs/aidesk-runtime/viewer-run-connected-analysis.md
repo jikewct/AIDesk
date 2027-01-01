@@ -2,7 +2,7 @@
 
 > 本文保留重构前的逐行源码快照。当前入口、窗口创建时机和资源归属见 [Viewer 连接流程](runtime-command-architecture.md#viewer-连接流程)。
 
-本文依据 2026-12-31 的工作区源码，分析 `third_party/remote-control/apps/remote-control/src/view/session.rs` 的 L155–L1293。子模块 HEAD 为 `b5997931`，工作区存在未提交改动，因此以本文记录的源码快照为准。函数源码 SHA-256：`6229cd6678178775eb333410dfe646dc4eea4f7273ed4e0ceb65650eef106e0c`。
+本文依据 2026-12-31 的工作区源码，分析 `remote-control/apps/remote-control/src/view/session.rs` 的 L155–L1293。子模块 HEAD 为 `b5997931`，工作区存在未提交改动，因此以本文记录的源码快照为准。函数源码 SHA-256：`6229cd6678178775eb333410dfe646dc4eea4f7273ed4e0ceb65650eef106e0c`。
 
 先解释整体结构，再提供所有源码行及逐条语句解读。跨多行的调用、类型和条件表达式合在一起说明；空行、原有注释和纯闭合括号保留在代码中。这里的分析没有修改 RC 子模块源码，也没有运行远程连接或开启窗口。
 
@@ -1921,12 +1921,12 @@ ReleaseAll 的入队与等待 100ms 都不等于远端确认释放；发送失�
 
 ## 11. 对照源码入口
 
-- [当前分析函数 session.rs](../../third_party/remote-control/apps/remote-control/src/view/session.rs)：握手后的整个会话。
-- [connection.rs](../../third_party/remote-control/apps/remote-control/src/view/connection.rs)：run_core、run_windows、拨号、端点与路由管理。
-- [control.rs](../../third_party/remote-control/apps/remote-control/src/view/control.rs)：控制读、DPI 恢复、首帧/静默看门狗、旧输入清理。
-- [view/mod.rs](../../third_party/remote-control/apps/remote-control/src/view/mod.rs)：Shared、WindowState 相关上下文、run 入口。
-- [Windows window/mod.rs](../../third_party/remote-control/apps/remote-control/src/window/mod.rs)：create、create_instance、reveal、run_loop。
-- [mac/viewer.rs](../../third_party/remote-control/apps/remote-control/src/mac/viewer.rs)：macOS 原生窗口创建和事件循环。
+- [当前分析函数 session.rs](../../remote-control/apps/remote-control/src/view/session.rs)：握手后的整个会话。
+- [connection.rs](../../remote-control/apps/remote-control/src/view/connection.rs)：run_core、run_windows、拨号、端点与路由管理。
+- [control.rs](../../remote-control/apps/remote-control/src/view/control.rs)：控制读、DPI 恢复、首帧/静默看门狗、旧输入清理。
+- [view/mod.rs](../../remote-control/apps/remote-control/src/view/mod.rs)：Shared、WindowState 相关上下文、run 入口。
+- [Windows window/mod.rs](../../remote-control/apps/remote-control/src/window/mod.rs)：create、create_instance、reveal、run_loop。
+- [mac/viewer.rs](../../remote-control/apps/remote-control/src/mac/viewer.rs)：macOS 原生窗口创建和事件循环。
 - [Runtime CLI view.rs](../../aidesk-runtime/src/cli/view.rs)：公开 view 与 __rc-view 内部命令入口。
 - [Runtime remote_service/viewer.rs](../../aidesk-runtime/src/remote_service/viewer.rs)：open_view 启动托管 Viewer 子进程的位置。
 

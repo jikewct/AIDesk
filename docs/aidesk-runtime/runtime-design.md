@@ -87,7 +87,7 @@ flowchart TD
 
 **删掉的路径**：移除 `lobby::prepare` 的服务构造、`Lobby::new/attached` 双分支、`owned`、启动失败后二次附着和停止 Host 的逻辑。将 原 `lobby/node.rs` 剩余的 IPC 适配合回 [lobby.rs](../../aidesk-runtime/src/lobby/mod.rs)。大厅仍需要主线程事件循环和目录刷新执行器。保留 rc 自身的大厅单实例锁。配置参数 `--server`、`--no-proxy` 只配置新 Host，大厅仅用 `--data-dir` 定位实例。同步更新 README、IPC.md 与 CLI 帮助。
 
-**与现有 rc 对接**：[LobbyOptions](../../third_party/remote-control/apps/remote-control/src/embedded.rs) 仍要求 `key, connect, shutdown`。首版从已验证客户端取得路径，`connect` 只返回 NodeRequest，`shutdown` 传入幂等空操作。不要为此修改 rc 接口。未启动时 CLI 明确提示先运行 `adrt host` 并退出。主 UI 可显示重试按钮，均不创建密钥或启动节点。
+**与现有 rc 对接**：[LobbyOptions](../../remote-control/apps/remote-control/src/embedded.rs) 仍要求 `key, connect, shutdown`。首版从已验证客户端取得路径，`connect` 只返回 NodeRequest，`shutdown` 传入幂等空操作。不要为此修改 rc 接口。未启动时 CLI 明确提示先运行 `adrt host` 并退出。主 UI 可显示重试按钮，均不创建密钥或启动节点。
 
 **Host 重启**：rc 将 NodeRequest 保存到 OnceLock。首版允许提示重开大厅。若要自动恢复，让固定回调引用可替换的已验证客户端，断线后重新发现地址和 token，核对数据目录、endpoint 与服务地址，重新拉取快照。只恢复读取，执行、点击、复制等结果未知的操作不自动重发。不能假设现有 Viewer 必然随 Host 重启恢复。
 
@@ -379,9 +379,9 @@ Rust 接口直接读取 rc 的元数据和图像帧。CLI 继续输出文本、J
 
 这里有三种不同的通信。以点击大厅中某台设备为例：
 
-1. **同进程函数调用。** [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../third_party/remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
+1. **同进程函数调用。** [prepare_command_environment](../../aidesk-runtime/src/cli/platform.rs) 在桌面入口安装 [RuntimeDesktop](../../aidesk-runtime/src/cli/desktop_bridge.rs)。rc 通过 [DesktopHost](../../remote-control/apps/remote-control/src/embedded/desktop_bridge.rs) 调用该对象。这个 trait 名中的 Host 指提供窗口能力的应用，与后台 `adrt host` 是两个角色。调用本身不启动进程，也不发网络请求。
 2. **本机 Host IPC。** rc 调用大厅传入的 `NodeRequest` 闭包。闭包内部通过本地 IPC 把节点请求交给已运行的 Host，例如 `dial-proof`。Host 返回路由和证明，实际是否允许控制仍由对端 rc 判断。这里没有创建窗口的要求。
-3. **子进程管道。** [非 Windows 大厅](../../third_party/remote-control/apps/remote-control/src/lobby/backend.rs) 确实会启动用户侧 Viewer。父进程用 stdin 传临时会话密钥与证明，用 stdout 接收状态，再在父进程内调用回调。管道也是进程间通信，但不经过 Host 的 JSON 接口。
+3. **子进程管道。** [非 Windows 大厅](../../remote-control/apps/remote-control/src/lobby/backend.rs) 确实会启动用户侧 Viewer。父进程用 stdin 传临时会话密钥与证明，用 stdout 接收状态，再在父进程内调用回调。管道也是进程间通信，但不经过 Host 的 JSON 接口。
 
 | 现有桌面回调 | 输入 | 输出与实际作用 |
 | --- | --- | --- |
@@ -481,7 +481,7 @@ flowchart LR
 
 控制端是人在本机看远端画面，Viewer 随用户操作启动。被控端是别人连到本机，可能需要本机截屏、注入输入、显示同意弹窗、获取剪贴板或启动终端。**即使本机从来不打开 Viewer，被控端仍可能依赖用户桌面。** Lobby 关闭后，已经登录的用户应仍可接收需要确认的请求。
 
-现有 [RcService](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs) 启动内嵌 Node。[rc hosting](../../third_party/remote-control/apps/remote-control/src/node/hosting.rs) 包含桌面是否可见、弹窗与授权判断。[host_process](../../third_party/remote-control/apps/remote-control/src/embedded.rs) 在 macOS 桌面构建中还涉及权限请求和主运行循环。因此不能直接将现有二进制以 SYSTEM 或 root 身份注册为后台服务，并假设现有桌面、凭据和命令行为保持不变。
+现有 [RcService](../../aidesk-runtime/crates/aidesk-rc/src/lib.rs) 启动内嵌 Node。[rc hosting](../../remote-control/apps/remote-control/src/node/hosting.rs) 包含桌面是否可见、弹窗与授权判断。[host_process](../../remote-control/apps/remote-control/src/embedded.rs) 在 macOS 桌面构建中还涉及权限请求和主运行循环。因此不能直接将现有二进制以 SYSTEM 或 root 身份注册为后台服务，并假设现有桌面、凭据和命令行为保持不变。
 
 | 需求 | 推荐部署 | 边界 |
 | --- | --- | --- |
