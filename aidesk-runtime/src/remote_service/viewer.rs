@@ -36,12 +36,14 @@ pub struct ViewOptions {
 
 impl ViewOptions {
     #[doc(hidden)]
-    pub fn arguments(self, endpoint_id: &str, name: &str, key: &Path) -> Vec<OsString> {
+    pub fn arguments(self, endpoint_id: &str, name: &str, device_code: &str, key: &Path) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![
             endpoint_id.into(),
             "--key".into(),
             key.as_os_str().to_owned(),
             format!("--name={name}").into(),
+            // 设备码仅用于会话日志，按字符串传递以保留前导零。
+            format!("--device-code={device_code}").into(),
         ];
         for addr in self.addr {
             args.extend(["--addr".into(), addr.to_string().into()]);
@@ -130,7 +132,7 @@ impl RemoteService<'_> {
         let mut command = Command::new(exe);
         command
             .args(["__rc-view", "--managed"])
-            .args(options.arguments(&device.endpoint_id, &device.name, self.key));
+            .args(options.arguments(&device.endpoint_id, &device.name, &device.device_code, self.key));
         launch(target, command)
     }
 }

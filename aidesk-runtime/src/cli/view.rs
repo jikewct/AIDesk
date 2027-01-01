@@ -77,7 +77,7 @@ mod viewer {
                 ..Default::default()
             };
             let mut args = vec![std::ffi::OsString::from("view")];
-            args.extend(options.arguments(endpoint_id, name, &runtime_client.identity().key_path));
+            args.extend(options.arguments(endpoint_id, name, &self.device_code, &runtime_client.identity().key_path));
             for (flag, path) in [("--csv", self.csv), ("--script", self.script)] {
                 if let Some(path) = path {
                     args.extend([flag.into(), path.into_os_string()]);

@@ -232,6 +232,23 @@ cli::run → RuntimeClient → JSON IPC → RuntimeApi → Devices → DeviceSer
 
 [RemoteContext::resolve](../../aidesk-runtime/src/cli/remote.rs) 校验十位设备码，通过 `RuntimeClient::remote().resolve` 查询设备并核对返回的设备码，释放 CLI 的 Tokio 运行时后调用 rc。参数转换分别见 [终端](../../aidesk-runtime/src/cli/terminal.rs)、[文件](../../aidesk-runtime/src/cli/copy.rs)、[桌面](../../aidesk-runtime/src/cli/desktop.rs)、[Viewer](../../aidesk-runtime/src/cli/view.rs)。
 
+### Viewer 连接流程
+
+[查看器入口](../../third_party/remote-control/apps/remote-control/src/view/mod.rs)在拨号前准备设备身份、运行时和线路。各入口的资源来源如下。
+
+| 入口 | 身份与线路 | 运行时和端点 |
+| --- | --- | --- |
+| Windows 进程内大厅 | 大厅提供已查询的计划和节点，注册独立窗口及事件回调 | 借用大厅运行时，节点按计划决定能否复用端点 |
+| AIDesk Runtime 的 `view <code>` | `EmbeddedView::run` 用指定的回调查询线路，使用当前数据目录的设备密钥 | 查看器创建运行时和端点 |
+| 原生 `remote-control view <id>` | 默认向本机节点发送 `dial-proof`，验证临时公钥对应的签名并读取线路。节点不可用时使用本地密钥和静态线路 | 查看器创建运行时和端点 |
+| 带 `--proof-stdin` 的子窗口 | 从标准输入读取会话密钥和证明，继承父窗口传入的线路，允许向节点刷新 | 子进程创建运行时和端点 |
+
+原生 CLI 显式指定 `--key`、`--addr`、`--via`、`--relay` 或 `--standalone` 时跳过节点发现。已收到的拒绝、无效签名和损坏的计划会导致启动失败。`--no-public` 在首次拨号和线路刷新时都有效。是否可以刷新线路、探测直连和上报直连地址取决于线路来源。
+
+1. [prepare_and_run_viewer](../../third_party/remote-control/apps/remote-control/src/view/connection.rs) 启动一次首拨，同时准备输入队列、时间基准、画质和解码能力。Windows 同步启动独立的窗口线程和渲染线程。macOS 和 Linux 等握手给出画面尺寸后在主线程建窗。
+2. `run_core` 接收首拨结果，按需重试，再用最终端点的证明发送 Hello。窗口提前关闭时取消首拨，释放自建端点，保留借用端点。
+3. [run_connected](../../third_party/remote-control/apps/remote-control/src/view/session.rs) 接管连接和控制流，完成应用层握手、接入画面并启动重连监督。切换连接时复用窗口、输入队列和渲染线程。退出时先停止会话服务，再回收端点，最后由运行时的所有者决定何时释放运行时。
+
 ### 项目与会话管理
 
 [项目 CLI](../../aidesk-runtime/src/cli/project.rs) → [ProjectClient::call](../../aidesk-runtime/src/runtime/client/project.rs) → 普通 JSON IPC → [route_project_request](../../aidesk-runtime/src/runtime/routing/project.rs)。
